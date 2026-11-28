@@ -100,6 +100,72 @@ func TestJoinEndsWithItsLastCaller(t *testing.T) {
 	})
 }
 
+// TestJoinTurnsAwayAnEndedCaller: a caller whose context has already ended
+// gets its own error and starts nothing, not even its hold, so no call can
+// finish before it looks and hand it a result.
+func TestJoinTurnsAwayAnEndedCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group[int]
+		var held, calls atomic.Int32
+		hold := func() func() { held.Add(1); return func() {} }
+		fn := func(context.Context) (int, error) { calls.Add(1); return 7, nil }
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		got, err := g.JoinHolding(ctx, "k", hold, fn)
+		synctest.Wait()
+		if got != 0 || !errors.Is(err, context.Canceled) {
+			t.Errorf("a caller that had left got %d, %v; want its own cancel", got, err)
+		}
+		if held.Load() != 0 || calls.Load() != 0 {
+			t.Errorf("a caller that had left took %d holds and ran fn %d times, want none", held.Load(), calls.Load())
+		}
+	})
+}
+
+// TestJoinTurnsAwayAnEndedCallerFromACallInFlight: an ended caller leaves a
+// call in flight alone: it gets its own cancel, the call's count of waiting
+// callers is unchanged, and the live caller still gets the result.
+func TestJoinTurnsAwayAnEndedCallerFromACallInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group[int]
+		var calls atomic.Int32
+		release := make(chan struct{})
+		fn := func(ctx context.Context) (int, error) {
+			calls.Add(1)
+			select {
+			case <-release:
+				return 42, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		var got int
+		var err error
+		done := make(chan struct{})
+		go func() {
+			got, err = g.Join(context.Background(), "k", fn)
+			close(done)
+		}()
+		synctest.Wait()
+		ended, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := g.Join(ended, "k", fn); !errors.Is(err, context.Canceled) {
+			t.Errorf("an ended caller got %v, want its own cancel", err)
+		}
+		if n := g.Waiting("k"); n != 1 {
+			t.Errorf("Waiting(k) = %d after an ended caller came and went, want 1", n)
+		}
+		close(release)
+		<-done
+		if err != nil || got != 42 {
+			t.Errorf("the live caller got %d, %v; want the shared 42", got, err)
+		}
+		if n := calls.Load(); n != 1 {
+			t.Errorf("fn ran %d times, want once", n)
+		}
+	})
+}
+
 // TestJoinRecoversAPanic: a panic in the shared call reaches every waiter as
 // ErrPanicked rather than taking the process down.
 func TestJoinRecoversAPanic(t *testing.T) {
@@ -261,6 +327,60 @@ func TestJoinHoldingHoldsForTheCallsLife(t *testing.T) {
 		<-doneB
 		if gotB != 7 || released.Load() != 1 {
 			t.Errorf("after the call ended: value %d, released %d; want 7 and 1", gotB, released.Load())
+		}
+	})
+}
+
+// TestJoinHoldingSurvivesAPanickingHold: hold runs outside the group's lock,
+// so a caller can join while it runs. A hold that panics goes on panicking in
+// the caller that started the call, every caller that joined gets
+// ErrPanicked, and the next caller starts a call of its own.
+func TestJoinHoldingSurvivesAPanickingHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group[int]
+		inHold, proceed := make(chan struct{}), make(chan struct{})
+		hold := func() func() {
+			if !g.mu.TryLock() {
+				panic("hold ran under the group's lock")
+			}
+			g.mu.Unlock()
+			close(inHold)
+			<-proceed
+			panic("boom")
+		}
+		var recovered any
+		startDone := make(chan struct{})
+		go func() {
+			defer close(startDone)
+			defer func() { recovered = recover() }()
+			g.JoinHolding(context.Background(), "k", hold, func(context.Context) (int, error) { return 1, nil })
+		}()
+		select {
+		case <-inHold:
+		case <-startDone:
+			t.Fatalf("the hold could not wait for a joiner: %v", recovered)
+		}
+		var joinErr error
+		joinDone := make(chan struct{})
+		go func() {
+			_, joinErr = g.Join(context.Background(), "k", func(context.Context) (int, error) { return 2, nil })
+			close(joinDone)
+		}()
+		synctest.Wait()
+		if n := g.Waiting("k"); n != 2 {
+			t.Errorf("Waiting(k) = %d with a caller joined during the hold, want 2", n)
+		}
+		close(proceed)
+		<-startDone
+		<-joinDone
+		if recovered != "boom" {
+			t.Errorf("the starting caller recovered %v, want the hold's panic", recovered)
+		}
+		if !errors.Is(joinErr, ErrPanicked) {
+			t.Errorf("a caller that joined during the hold got %v, want ErrPanicked", joinErr)
+		}
+		if got, err := g.Join(context.Background(), "k", func(context.Context) (int, error) { return 3, nil }); err != nil || got != 3 {
+			t.Errorf("a caller after the panic got %d, %v; want a call of its own", got, err)
 		}
 	})
 }

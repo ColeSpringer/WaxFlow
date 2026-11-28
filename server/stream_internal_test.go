@@ -443,3 +443,22 @@ func TestOnlyARefusedWriteMarksAVariant(t *testing.T) {
 		t.Error("a forgotten variant is still known to refuse writes")
 	}
 }
+
+// TestAnEndedRequestTakesNoUncachedTurn: a request whose context has already
+// ended gets its own error and never takes a turn, even a free one, so it
+// starts no run for a listener that has left. A free turn and an ended context
+// are both ready, so the loop covers either pick of the select.
+func TestAnEndedRequestTakesNoUncachedTurn(t *testing.T) {
+	var u uncachedTurns
+	key := cache.NewKey("lib/a.wav|0", "hls", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 64 {
+		if turn, err := u.enter(ctx, key, time.Minute); turn != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("an ended request got a turn %t, err %v; want its own cancel", turn != nil, err)
+		}
+	}
+	if n := len(u.keys); n != 0 {
+		t.Errorf("%d variants left with a turn, want none", n)
+	}
+}

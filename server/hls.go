@@ -1140,7 +1140,8 @@ type uncachedTurn struct {
 }
 
 // enter waits for key's turn, for ctx to end, or for limit to pass, which is
-// answered as a full pool is.
+// answered as a full pool is. A request whose ctx has ended by the time it
+// wins the turn gives it back, so no run starts for a listener that has left.
 func (u *uncachedTurns) enter(ctx context.Context, key cache.Key, limit time.Duration) (*uncachedTurn, error) {
 	u.mu.Lock()
 	turn := u.keys[key]
@@ -1157,6 +1158,11 @@ func (u *uncachedTurns) enter(ctx context.Context, key cache.Key, limit time.Dur
 	defer late.Stop()
 	select {
 	case turn.held <- struct{}{}:
+		// A free turn and an ended ctx are both ready, and select picks either.
+		if err := ctx.Err(); err != nil {
+			u.leave(key, turn)
+			return nil, err
+		}
 		return turn, nil
 	case <-ctx.Done():
 		u.forget(key, turn)
