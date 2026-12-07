@@ -423,14 +423,14 @@ func mp3InMKATrimmed(frames [][]byte, rate, channels, endTrim int) []byte {
 		for _, b := range body {
 			n += len(b)
 		}
-		out = append(out, 0x01, 0, 0, byte(n>>32), byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+		out = binary.BigEndian.AppendUint64(out, 0x01<<56|uint64(n))
 		for _, b := range body {
 			out = append(out, b...)
 		}
 		return out
 	}
 	ms := uint64(len(frames)-1) * 1152 * 1000 / uint64(rate)
-	ns := uint64((endTrim*1_000_000_000 + rate/2) / rate)
+	ns := (uint64(endTrim)*1_000_000_000 + uint64(rate)/2) / uint64(rate)
 	block := append([]byte{0x81, 0, 0, 0x80}, frames[len(frames)-1]...)
 	cluster := el(0x1F43B675, el(0xE7, binary.BigEndian.AppendUint64(nil, ms)),
 		el(0xA0, el(0xA1, block), el(0x75A2, binary.BigEndian.AppendUint64(nil, ns))))

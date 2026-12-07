@@ -77,7 +77,7 @@ func MP3InMKA(frames [][]byte, rate, channels int) []byte {
 				out = append(out, v)
 			}
 		}
-		out = append(out, 0x01, 0, 0, byte(n>>32), byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+		out = binary.BigEndian.AppendUint64(out, 0x01<<56|uint64(n))
 		for _, b := range body {
 			out = append(out, b...)
 		}
@@ -87,7 +87,7 @@ func MP3InMKA(frames [][]byte, rate, channels int) []byte {
 		return el(id, binary.BigEndian.AppendUint64(nil, v))
 	}
 	f64 := binary.BigEndian.AppendUint64(nil, math.Float64bits(float64(rate)))
-	delayNs := (MP3CarrierDelay*1_000_000_000 + rate/2) / rate
+	delayNs := (MP3CarrierDelay*1_000_000_000 + uint64(rate)/2) / uint64(rate)
 
 	head := el(0x1A45DFA3,
 		num(0x4286, 1), num(0x42F7, 1), num(0x42F2, 4), num(0x42F3, 8),
@@ -96,7 +96,7 @@ func MP3InMKA(frames [][]byte, rate, channels int) []byte {
 	tracks := el(0x1654AE6B, el(0xAE,
 		num(0xD7, 1), num(0x73C5, 1), num(0x83, 2),
 		el(0x86, []byte("A_MPEG/L3")),
-		num(0x56AA, uint64(delayNs)),
+		num(0x56AA, delayNs),
 		el(0xE1, el(0xB5, f64), num(0x9F, uint64(channels)))))
 	body := append(info, tracks...)
 	perFrame := 1152
