@@ -36,7 +36,7 @@ junk-last seek 1024 landed 0, then 0 0 99a0865b
 junk-last seek 1536 landed 0, then 0 0 99a0865b
 junk-last seek warnings 0
 zero-middle file 2828 bytes: 64 bytes zeroed at 1414
-zero-middle open refused malformed-input: ogg: page checksum mismatch at offset 58
+zero-middle open refused malformed-input: vorbis: comment header lacks the type/signature
 cut-tail file 2728 bytes: the last 100 bytes cut
 cut-tail open samples=0 exact=true
 cut-tail packets 1

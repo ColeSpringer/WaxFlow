@@ -1,6 +1,7 @@
 package wv_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -40,45 +41,103 @@ func FuzzDemux(f *testing.F) {
 	f.Add(footerIntoFirstBlock(f))
 	// A block behind the stream that passes for a tag and is none.
 	f.Add(append(fixture(f, "sine-s16.wv"), overlappingTag()...))
+	// Blocks whose marker or size is damaged, each read where its header
+	// places it, and ones that do not decode.
+	addDamaged(f)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		testutil.DemuxFuzz{
-			Open: func(src container.Source, strict bool) (container.Demuxer, error) {
-				return wv.NewDemuxer(src, &container.DemuxerOptions{Strict: strict})
-			},
-			// A block is at least its 32-byte header, so packet production is
-			// bounded by the input.
-			MaxPackets: func(raw []byte) int64 { return int64(len(raw))/32 + 4 },
-			Targets:    []int64{0, 1000, 1 << 40},
-			SeekPTS:    true,
-			// Landing past the target is only legitimate when the stream
-			// itself starts after it.
-			LateLanding: true,
-			ExactLength: true,
-			// An open checks the index at the head and the tail, so a read
-			// holds more than it called exact only past a block between that
-			// steps back (counted, less the block behind the first where the
-			// head check read it), or where a total and tail that agree made
-			// it exact alone and the read never delivered that tail block.
-			OpenLength: true,
-			LongerWhen: func(d container.Demuxer) bool {
-				w := d.(*wv.Demuxer)
-				return w.BacksForTest() > 0 || w.TailUnreadForTest()
-			},
-			After: measureLeavesTheRead,
-		}.Run(t, data)
+		demuxFuzz(0).Run(t, data)
 	})
+}
+
+// FuzzDemuxBehindATag is FuzzDemux on a source a tag led, where a first
+// block whose marker is damaged may open the stream.
+func FuzzDemuxBehindATag(f *testing.F) {
+	f.Add(fixture(f, "seek-mono.wv"))
+	addDamaged(f)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		demuxFuzz(10).Run(t, data)
+	})
+}
+
+// addDamaged seeds f with named streams under every damage the read is held
+// to, with a total and without one.
+func addDamaged(f *testing.F) {
+	for _, total := range []bool{true, false} {
+		raw := namedFile(f, total)
+		starts := blockStarts(f, raw)
+		for _, s := range namedShapes() {
+			if s.name != "clean" {
+				f.Add(s.make(raw, starts))
+			}
+		}
+	}
+}
+
+// FuzzFindStart holds FindStart to its answer on arbitrary windows: inside
+// the window, at the first whole block header or in front of it.
+func FuzzFindStart(f *testing.F) {
+	raw := namedFile(f, true)
+	f.Add(raw)
+	f.Add(marked(raw, 0))
+	f.Add(append(bytes.Repeat([]byte{0xAA}, 100), marked(raw, 0)...))
+	f.Add(flipped(marked(raw, 0), 0))
+	f.Add(setSize(raw, 0, 100))
+	f.Fuzz(func(t *testing.T, window []byte) {
+		at, ok := wv.FindStart(window)
+		if !ok {
+			return
+		}
+		if at < 0 || at+wavpack.BlockHeaderLen > len(window) {
+			t.Fatalf("FindStart = %d in a window of %d bytes", at, len(window))
+		}
+		if first, ok := wv.FindStart(window[at:]); !ok || first != 0 {
+			t.Fatalf("FindStart = %d, and from there %d, %v: want the same start", at, first, ok)
+		}
+	})
+}
+
+// demuxFuzz is the hostile-input contract the demuxer is held to, over a
+// source cut out base bytes into its file.
+func demuxFuzz(base int64) testutil.DemuxFuzz {
+	return testutil.DemuxFuzz{
+		Open: func(src container.Source, strict bool) (container.Demuxer, error) {
+			return wv.NewDemuxer(src, &container.DemuxerOptions{Strict: strict, Base: base})
+		},
+		// A block is at least its 32-byte header, so packet production is
+		// bounded by the input.
+		MaxPackets: func(raw []byte) int64 { return int64(len(raw))/32 + 4 },
+		Targets:    []int64{0, 1000, 1 << 40},
+		SeekPTS:    true,
+		// Landing past the target is only legitimate when the stream
+		// itself starts after it.
+		LateLanding: true,
+		ExactLength: true,
+		// An open checks the index at the head and the tail, so a read
+		// holds more than it called exact only past a block between that
+		// steps back (counted, less the block behind the first where the
+		// head check read it), or where a total and tail that agree made
+		// it exact alone and the read never delivered that tail block.
+		OpenLength: true,
+		LongerWhen: func(d container.Demuxer) bool {
+			w := d.(*wv.Demuxer)
+			return w.BacksForTest() > 0 || w.TailUnreadForTest()
+		},
+		After: func(t testing.TB, raw []byte, d container.Demuxer, strict bool) {
+			measureLeavesTheRead(t, raw, base, strict)
+		},
+	}
 }
 
 // measureLeavesTheRead holds a measure to its contract: it fails on nothing
 // a source that reads gives it, answers an exact length as the open stated
 // it, and leaves the read what it is without one, packet for packet.
-func measureLeavesTheRead(t testing.TB, raw []byte, _ container.Demuxer, strict bool) {
+func measureLeavesTheRead(t testing.TB, raw []byte, base int64, strict bool) {
 	if strict {
 		return
 	}
 	read := func(measure bool) (pkts []container.Packet, end error) {
-		d, err := wv.NewDemuxer(container.BytesSource(raw), nil)
+		d, err := wv.NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Base: base})
 		if err != nil {
 			t.Fatalf("a second open failed: %v", err)
 		}

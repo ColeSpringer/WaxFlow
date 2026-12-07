@@ -1,8 +1,8 @@
-// Package id3 parses the byte length of an ID3v2 tag, from its header at the
-// front of a stream or from the footer of one appended to the back. The MP3
-// and ADTS demuxers skip a leading tag on the way to the first audio frame and
-// the trailer package peels an appended one off the end; sharing one parser
-// keeps those hostile-input paths in sync.
+// Package id3 reads where an ID3v2 tag ends: the length its header or an
+// appended tag's footer declares, and, walking its frames, where its frames
+// and padding end. Format detection, the demuxers that step over a leading
+// tag, the pass over tags between MPEG streams and the trailer peel share it,
+// so those hostile-input paths agree.
 package id3
 
 // HeaderLen is the fixed size of an ID3v2 header, and of the footer that

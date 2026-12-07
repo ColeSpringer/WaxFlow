@@ -191,11 +191,12 @@ func TestASkipTheBlocksBearOutIsAHole(t *testing.T) {
 }
 
 // TestAHoleBehindJunkIsOneWarning: bytes a resync steps over in front of a
-// skip are the same damage, said once.
+// skip are the same damage, said once. The block's header is gone whole, so
+// nothing places it in the stream.
 func TestAHoleBehindJunkIsOneWarning(t *testing.T) {
 	raw := append([]byte(nil), fixture(t, "seek-mono.wv")...)
 	at := blockStarts(t, raw)[10]
-	copy(raw[at:], "xxxx")
+	clear(raw[at : at+wavpack.BlockHeaderLen])
 	d := open(t, raw)
 	pkts, end := readAll(t, d)
 	if end != io.EOF || len(pkts) != 19 {
@@ -748,7 +749,8 @@ func TestABlockInFrontOfTheTailIsOneAReadStepsTo(t *testing.T) {
 // stays where it was, so the next call refuses too.
 func TestAStrictRefusalAtAHoleRefusesAgain(t *testing.T) {
 	raw := append([]byte(nil), fixture(t, "seek-mono.wv")...)
-	copy(raw[blockStarts(t, raw)[10]:], "xxxx")
+	at := blockStarts(t, raw)[10]
+	clear(raw[at : at+wavpack.BlockHeaderLen])
 	d, err := wv.NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Strict: true})
 	if err != nil {
 		t.Fatal(err)

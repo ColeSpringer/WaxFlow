@@ -17,15 +17,19 @@ import (
 
 // overrunTail is three muxed blocks whose middle one states 8 bytes more than
 // it holds, so it ends inside the last block's header: the tail scan finds
-// the last block, and a read never reaches it.
+// the last block, and a read never reaches it. The last block states another
+// stream version, so the middle one's samples lead into no block inside it
+// and its size is read as it states itself.
 func overrunTail(t *testing.T) []byte {
 	t.Helper()
 	track, blocks := muxBlocks(t, 3*wavpack.BlockSamples, -1)
 	var dst seekBuf
 	writeAll(t, &dst, track, blocks, nil)
 	raw := dst.Buf
-	at := blockStarts(t, raw)[1]
+	starts := blockStarts(t, raw)
+	at := starts[1]
 	binary.LittleEndian.PutUint32(raw[at+4:], binary.LittleEndian.Uint32(raw[at+4:])+8)
+	binary.LittleEndian.PutUint16(raw[starts[2]+8:], wavpack.MinStreamVersion)
 	return raw
 }
 

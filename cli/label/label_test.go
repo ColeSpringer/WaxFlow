@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	waxlabel "github.com/colespringer/waxlabel"
+	wlerr "github.com/colespringer/waxlabel/waxerr"
 
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/cli/label"
@@ -185,21 +191,79 @@ func TestUnwritableTextIsRepairedNotFailed(t *testing.T) {
 	}
 }
 
-// TestOversizedTagBlockIsARefusalNotBadMetadata pins the bucket for tag
-// content past a format's structural limit, which waxlabel v1.9.0 gave its
-// own sentinel (content-too-large). FLAC caps a metadata block at 16 MiB, so
-// a comment block past that is the picture cell's shape: well-formed
-// metadata this output cannot take, not metadata wrong in itself.
-func TestOversizedTagBlockIsARefusalNotBadMetadata(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sine-s16.wav"))
-	if err != nil {
-		t.Fatal(err)
+// TestMachineCommentDoesNotFailTheWrite: a comment described as iTunNORM is
+// SoundCheck state, which no writer stores as a comment. It used to fail the
+// whole metadata pass; the COMMENT edit is dropped and logged, the rest lands.
+func TestMachineCommentDoesNotFailTheWrite(t *testing.T) {
+	path := writeEncoded(t, "mp3", "out.mp3")
+	var buf bytes.Buffer
+	m := label.NewLogged(slog.New(slog.NewTextHandler(&buf, nil)))
+	if err := m.Apply(t.Context(), path, &meta.Info{
+		Tags:         map[string][]string{"TITLE": {"survives"}, "COMMENT": {" 00000A2C 00000A2C"}},
+		CommentItems: []meta.TextItem{{Text: " 00000A2C 00000A2C", Description: "iTunNORM"}},
+	}, nil); err != nil {
+		t.Fatalf("Apply failed over a machine comment: %v", err)
 	}
-	path := filepath.Join(t.TempDir(), "out.flac")
-	writeFLAC(t, raw, path)
+	info := readBack(t, path, "mp3")
+	if got := info.Tags["TITLE"]; !slices.Equal(got, []string{"survives"}) {
+		t.Errorf("TITLE = %q, want [survives]", got)
+	}
+	if got := info.Tags["COMMENT"]; len(got) != 0 {
+		t.Errorf("COMMENT = %q, want the machine comment left out", got)
+	}
+	if !strings.Contains(buf.String(), "metadata dropped") {
+		t.Errorf("the drop was not logged; got %q", buf.String())
+	}
+}
 
-	err = label.New().Apply(t.Context(), path,
-		&meta.Info{Tags: map[string][]string{"COMMENT": {strings.Repeat("x", 17<<20)}}}, nil)
+// TestOversizedItemIsDroppedNotFailed: one value or one picture past what
+// FLAC stores for one (a 16 MiB metadata block) is an item no writer stores
+// as given, so it is dropped and logged and the rest of the edit lands. It
+// used to fail the whole metadata pass.
+func TestOversizedItemIsDroppedNotFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info *meta.Info
+	}{
+		{"a value", &meta.Info{Tags: map[string][]string{"COMMENT": {strings.Repeat("x", 17<<20)}}}},
+		{"a picture", &meta.Info{Pictures: []meta.Picture{{MIME: "image/png", Front: true, Data: oversizedPNG()}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeEncoded(t, "flac", "out.flac")
+			tc.info.Tags = maps.Clone(tc.info.Tags)
+			if tc.info.Tags == nil {
+				tc.info.Tags = map[string][]string{}
+			}
+			tc.info.Tags["TITLE"] = []string{"survives"}
+			var buf bytes.Buffer
+			m := label.NewLogged(slog.New(slog.NewTextHandler(&buf, nil)))
+			if err := m.Apply(t.Context(), path, tc.info, nil); err != nil {
+				t.Fatalf("Apply failed over one item FLAC cannot store: %v", err)
+			}
+			info := readBack(t, path, "flac")
+			if got := info.Tags["TITLE"]; !slices.Equal(got, []string{"survives"}) {
+				t.Errorf("TITLE = %q, want [survives]", got)
+			}
+			if len(info.Tags["COMMENT"]) != 0 || len(info.Pictures) != 0 {
+				t.Errorf("the oversized item was written: %d comments, %d pictures", len(info.Tags["COMMENT"]), len(info.Pictures))
+			}
+			if !strings.Contains(buf.String(), "metadata dropped") {
+				t.Errorf("the drop was not logged; got %q", buf.String())
+			}
+		})
+	}
+}
+
+// TestOversizedTagBlockIsARefusalNotBadMetadata pins the bucket for tag
+// content past a limit its items share. Two values of 9 MiB each fit a FLAC
+// metadata block alone and not together, which no single drop answers, so
+// the library still refuses the edit: well-formed metadata this output
+// cannot take, not metadata wrong in itself.
+func TestOversizedTagBlockIsARefusalNotBadMetadata(t *testing.T) {
+	path := writeEncoded(t, "flac", "out.flac")
+	big := strings.Repeat("x", 9<<20)
+	err := label.New().Apply(t.Context(), path,
+		&meta.Info{Tags: map[string][]string{"COMMENT": {big}, "DESCRIPTION": {big}}}, nil)
 	if err == nil {
 		t.Fatal("Apply wrote a comment block past FLAC's limit; this cell covers nothing")
 	}
@@ -208,27 +272,56 @@ func TestOversizedTagBlockIsARefusalNotBadMetadata(t *testing.T) {
 	}
 }
 
-// TestOversizedPictureIsARefusalNotBadMetadata pins the bucket for a picture
-// the destination format cannot store. FLAC caps a metadata block at 16 MiB,
-// so a larger cover is the same shape as a chapter count past the format's
-// limit: well-formed metadata this output cannot take (unsupported), not
-// metadata that is wrong in itself (invalid request). The tag library agrees
-// since v1.4.1, which classifies ErrPictureTooLarge with the write refusals.
-func TestOversizedPictureIsARefusalNotBadMetadata(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sine-s16.wav"))
-	if err != nil {
-		t.Fatal(err)
+// TestPrepareRefusalBuckets pins the code of each refusal Prepare keeps under
+// the drop options. A refusal of pictures past a limit they share (covers that
+// fit an Ogg comment packet alone and not together, past 256 MiB) and of a
+// part of the file the read limits cut short have no fixture of a sane size,
+// so the classifier is held to the sentinels directly.
+func TestPrepareRefusalBuckets(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want waxerr.Code
+	}{
+		{wlerr.ErrFragmented, waxerr.CodeUnsupportedFormat},
+		{wlerr.ErrUnsupportedFormat, waxerr.CodeUnsupportedFormat},
+		{wlerr.ErrUnsupportedTag, waxerr.CodeUnsupportedFormat},
+		{wlerr.ErrPictureTooLarge, waxerr.CodeUnsupportedFormat},
+		{wlerr.ErrContentTooLarge, waxerr.CodeUnsupportedFormat},
+		{wlerr.ErrSizeTooLarge, waxerr.CodeUnsupportedFormat},
+		{wlerr.ErrInvalidData, waxerr.CodeInvalidRequest},
+	} {
+		err := label.PrepareError(fmt.Errorf("%w: detail", tc.err))
+		if got := waxerr.CodeOf(err); got != tc.want {
+			t.Errorf("%v: code = %q, want %q", tc.err, got, tc.want)
+		}
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%v: the cause is lost: %v", tc.err, err)
+		}
 	}
-	path := filepath.Join(t.TempDir(), "out.flac")
-	writeFLAC(t, raw, path)
+}
 
-	err = label.New().Apply(t.Context(), path,
-		&meta.Info{Pictures: []meta.Picture{{MIME: "image/png", Front: true, Data: oversizedPNG()}}}, nil)
-	if err == nil {
-		t.Fatal("Apply embedded a picture past FLAC's block limit; this cell covers nothing")
-	}
-	if got := waxerr.CodeOf(err); got != waxerr.CodeUnsupportedFormat {
-		t.Errorf("code = %q, want %q (%v)", got, waxerr.CodeUnsupportedFormat, err)
+// TestMachineKeyLintReadsNativeNames pins the demotion of the iTunes machine
+// tags to the names the warning carries as data, never its prose.
+func TestMachineKeyLintReadsNativeNames(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w    waxlabel.Warning
+		note bool
+	}{
+		{"a machine name, any wording", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey,
+			Message: "reworded: no key", NativeNames: []string{"iTunSMPB"}}, true},
+		{"two machine names", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey,
+			NativeNames: []string{"iTunNORM", "iTunes_CDDB_1"}}, true},
+		{"a machine name beside another", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey,
+			NativeNames: []string{"iTunSMPB", "my tag"}}, false},
+		{"iTun in the message alone", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey,
+			Message: `invalid tag key: "iTunSMPB"`}, false},
+		{"another code", waxlabel.Warning{Code: waxlabel.WarnValueDropped,
+			NativeNames: []string{"iTunSMPB"}}, false},
+	} {
+		if got := label.MachineKeyLint(tc.w); got != tc.note {
+			t.Errorf("%s: a note = %v, want %v", tc.name, got, tc.note)
+		}
 	}
 }
 
@@ -449,7 +542,7 @@ func readBack(t *testing.T, path, hint string) *meta.Info {
 }
 
 // encode is the engine's output in a format, untagged, as bytes.
-func encode(t *testing.T, format string) []byte {
+func encode(t testing.TB, format string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sine-s16.wav"))
 	if err != nil {
@@ -676,25 +769,209 @@ func TestFillerLanguageIsNotAQualifier(t *testing.T) {
 	}
 }
 
-// TestOpaqueLegacyContentWarns is the other side of the legacy notes: a
-// legacy block holding more than text has content the floor cannot carry, and
-// a note saying the block is "preserved" would be the only word on it.
-func TestOpaqueLegacyContentWarns(t *testing.T) {
-	src := append(encode(t, "flac"), apev2(apeItem{key: "Cover Art (Front)", value: "c.png\x00" + string(smallPNG()), binary: true})...)
-	info, err := label.New().Read(t.Context(), container.BytesSource(src), "flac", meta.ReadOptions{})
+// id3Frame is one ID3v2.3 frame.
+func id3Frame(id string, body ...[]byte) []byte {
+	b := slices.Concat(body...)
+	return slices.Concat([]byte(id), binary.BigEndian.AppendUint32(nil, uint32(len(b))), []byte{0, 0}, b)
+}
+
+// id3v23 is an ID3v2.3 tag holding frames.
+func id3v23(frames ...[]byte) []byte {
+	body := slices.Concat(frames...)
+	n := len(body)
+	return slices.Concat([]byte{'I', 'D', '3', 3, 0, 0, byte(n >> 21 & 0x7f), byte(n >> 14 & 0x7f), byte(n >> 7 & 0x7f), byte(n & 0x7f)}, body)
+}
+
+// id3Text is a frame of a language, a description and a text, as COMM and
+// USLT are.
+func id3Text(id, lang, desc, text string) []byte {
+	return id3Frame(id, []byte{0}, []byte(lang+desc+"\x00"+text))
+}
+
+// id3Pic is an APIC frame of a PNG in the role typ.
+func id3Pic(typ byte, body string) []byte {
+	return id3Frame("APIC", []byte("\x00image/png\x00"), []byte{typ}, []byte("legacy\x00"), smallPNG(), []byte(body))
+}
+
+// id3Chap is a CHAP frame from start to end ms holding a TIT2 title.
+func id3Chap(id string, start, end uint32, title string) []byte {
+	times := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, start), end)
+	return id3Frame("CHAP", []byte(id+"\x00"), times, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		id3Frame("TIT2", []byte{0}, []byte(title)))
+}
+
+// strayRich is a FLAC stream behind a stray ID3v2 tag holding a cover,
+// chapters, synced lyrics and qualified comments and lyrics, an iTunNORM
+// machine comment among them.
+func strayRich(flac []byte) []byte {
+	sylt := id3Frame("SYLT", []byte("\x00eng\x02\x01desc\x00"),
+		[]byte("la\x00"), binary.BigEndian.AppendUint32(nil, 0), []byte("li\x00"), binary.BigEndian.AppendUint32(nil, 100))
+	toc := id3Frame("CTOC", []byte("toc\x00\x03\x02c1\x00c2\x00"))
+	return append(id3v23(
+		id3Frame("TIT2", []byte{0}, []byte("legacy title")),
+		id3Pic(3, "front"),
+		id3Text("COMM", "deu", "cdesc", "legacy comment"),
+		id3Text("COMM", "eng", "iTunNORM", " 00000A2C 00000A2C"),
+		id3Text("USLT", "fra", "ldesc", "legacy lyrics"),
+		id3Text("USLT", "eng", "", "plain lyrics"),
+		toc, id3Chap("c2", 100, 300, "two"), id3Chap("c1", 0, 100, "one"),
+		sylt,
+	), flac...)
+}
+
+// TestLegacyContentIsCarried: what a legacy block holds beside its values
+// (a stray ID3v2 tag's cover, chapters and lyrics, an APEv2 tag's covers)
+// came out of a transcode lost, with a warning. The source's own tags win
+// each kind they hold.
+func TestLegacyContentIsCarried(t *testing.T) {
+	read := func(t *testing.T, src []byte, pictures bool) *meta.Info {
+		t.Helper()
+		info, err := label.New().Read(t.Context(), container.BytesSource(src), "flac", meta.ReadOptions{Pictures: pictures})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	types := func(pics []meta.Picture) []uint8 {
+		var out []uint8
+		for _, p := range pics {
+			out = append(out, p.Type)
+		}
+		return out
+	}
+	t.Run("an APEv2 cover behind a FLAC stream", func(t *testing.T) {
+		src := append(encode(t, "flac"), apev2(
+			apeItem{key: "Cover Art (Front)", value: "c.png\x00" + string(smallPNG()), binary: true},
+			apeItem{key: "Cover Art (Back)", value: "b.png\x00" + string(smallPNG()) + "b", binary: true})...)
+		info := read(t, src, true)
+		if got := types(info.Pictures); !slices.Equal(got, []uint8{3, 4}) {
+			t.Fatalf("picture types = %v, want the front and back covers", got)
+		}
+		if !info.Pictures[0].Front || !bytes.Equal(info.Pictures[0].Data, smallPNG()) {
+			t.Errorf("front cover = %+v, want the APEv2 front cover", info.Pictures[0])
+		}
+		if !read(t, src, false).HasPictures {
+			t.Error("without payloads, HasPictures is false over a carried cover")
+		}
+	})
+	t.Run("the source's own cover wins its role", func(t *testing.T) {
+		path := writeEncoded(t, "flac", "own.flac")
+		own := append(smallPNG(), "own"...)
+		if err := label.New().Apply(t.Context(), path, &meta.Info{
+			Pictures: []meta.Picture{{MIME: "image/png", Type: 3, Front: true, Data: own}},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		flac, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := append(id3v23(id3Pic(3, "front"), id3Pic(4, "back")), flac...)
+		info := read(t, src, true)
+		if got := types(info.Pictures); !slices.Equal(got, []uint8{3, 4}) {
+			t.Fatalf("picture types = %v, want the FLAC front cover and the legacy back cover", got)
+		}
+		if !bytes.Equal(info.Pictures[0].Data, own) {
+			t.Error("the legacy front cover replaced the source's own")
+		}
+	})
+	t.Run("a stray ID3v2 tag's content", func(t *testing.T) {
+		info := read(t, strayRich(encode(t, "flac")), true)
+		if got := types(info.Pictures); !slices.Equal(got, []uint8{3}) {
+			t.Errorf("picture types = %v, want the legacy front cover", got)
+		}
+		want := []container.Chapter{{Start: 0, End: 100 * time.Millisecond, Title: "one"},
+			{Start: 100 * time.Millisecond, End: 300 * time.Millisecond, Title: "two"}}
+		if !slices.Equal(info.Chapters, want) {
+			t.Errorf("chapters = %+v, want %+v in start order", info.Chapters, want)
+		}
+		if len(info.Synced) != 1 || len(info.Synced[0].Lines) != 2 || info.Synced[0].Lines[1].Text != "li" {
+			t.Errorf("synced = %+v, want the one set of two lines", info.Synced)
+		}
+		if got := info.Tags["COMMENT"]; !slices.Equal(got, []string{"legacy comment"}) {
+			t.Errorf("COMMENT = %q, want the legacy comment and no machine one", got)
+		}
+		if want := []meta.TextItem{{Text: "legacy comment", Description: "cdesc", Language: "deu"}}; !slices.Equal(info.CommentItems, want) {
+			t.Errorf("comments = %+v, want %+v", info.CommentItems, want)
+		}
+		// "eng" is ID3's filler for a text given no language: it reads as none.
+		if want := []meta.TextItem{{Text: "legacy lyrics", Description: "ldesc", Language: "fra"}, {Text: "plain lyrics"}}; !slices.Equal(info.LyricsItems, want) {
+			t.Errorf("lyrics = %+v, want %+v", info.LyricsItems, want)
+		}
+		// Carried onto a fresh MP3, the content lands.
+		out := writeEncoded(t, "mp3", "out.mp3")
+		if err := label.New().Apply(t.Context(), out, info, nil); err != nil {
+			t.Fatal(err)
+		}
+		back := readBack(t, out, "mp3")
+		if len(back.Pictures) != 1 || len(back.Chapters) != 2 || len(back.Synced) != 1 ||
+			!slices.Equal(back.CommentItems, info.CommentItems) {
+			t.Errorf("the MP3 holds %d pictures, %d chapters, %d synced sets and comments %+v",
+				len(back.Pictures), len(back.Chapters), len(back.Synced), back.CommentItems)
+		}
+	})
+	t.Run("the source's own chapters win", func(t *testing.T) {
+		path := writeEncoded(t, "flac", "own.flac")
+		if err := label.New().Apply(t.Context(), path, &meta.Info{
+			Chapters: []container.Chapter{{Start: 0, Title: "own"}},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		flac, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := read(t, strayRich(flac), false)
+		if len(info.Chapters) != 1 || info.Chapters[0].Title != "own" {
+			t.Errorf("chapters = %+v, want the FLAC's own one", info.Chapters)
+		}
+		if !info.HasPictures {
+			t.Error("without payloads, HasPictures is false over a legacy cover")
+		}
+	})
+	// A stray tag of a cover alone holds no value, so the family view lists
+	// nothing legacy and only the opaque flag says the block is there.
+	t.Run("a stray ID3v2 tag of a cover alone", func(t *testing.T) {
+		src := append(id3v23(id3Pic(3, "front")), encode(t, "flac")...)
+		doc, err := waxlabel.Parse(t.Context(), container.BytesSource(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(doc.Families(), func(f waxlabel.FamilyValue) bool { return f.Legacy }) {
+			t.Fatal("the fixture lists a legacy value; this cell covers nothing")
+		}
+		if got := types(read(t, src, true).Pictures); !slices.Equal(got, []uint8{3}) {
+			t.Errorf("picture types = %v, want the legacy front cover", got)
+		}
+		if !read(t, src, false).HasPictures {
+			t.Error("without payloads, HasPictures is false over a legacy cover")
+		}
+	})
+}
+
+// TestUncarriedLegacyContentWarns: a binary APEv2 item that is no cover is
+// legacy content nothing carries, and a note saying the block is "preserved"
+// would be the only word on it.
+func TestUncarriedLegacyContentWarns(t *testing.T) {
+	src := append(encode(t, "flac"), apev2(apeItem{key: "Title", value: "ape title"},
+		apeItem{key: "Blob", value: "\x00\x01\x02binary", binary: true})...)
+	info, err := label.New().Read(t.Context(), container.BytesSource(src), "flac", meta.ReadOptions{Pictures: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(info.Warnings, func(w string) bool { return strings.Contains(w, "legacy tag block holds more") }) {
-		t.Errorf("a cover only a legacy tag holds drew no warning: warnings %v, notes %v", info.Warnings, info.Notes)
+		t.Errorf("a binary item only a legacy tag holds drew no warning: warnings %v, notes %v", info.Warnings, info.Notes)
+	}
+	if len(info.Pictures) != 0 || info.HasPictures {
+		t.Errorf("a binary item read as %d pictures", len(info.Pictures))
 	}
 }
 
-// TestUnwritableTimesAndCountsDoNotFailTheWrite pins the refusals Prepare
-// keeps even under the drop option, each of which cost the whole edit: a
-// chapter time no writer stores (refused since waxlabel v1.9.0, adjusted
-// silently before), a chapter list past a one-byte count, and more synced
-// lyrics sets than the output's one.
+// TestUnwritableTimesAndCountsDoNotFailTheWrite pins what each of these
+// costs, which used to be the whole edit: a chapter time no writer stores is
+// moved to one it does, and a chapter list past a one-byte count or more
+// synced lyrics sets than the output's one are dropped whole, the rest
+// written.
 func TestUnwritableTimesAndCountsDoNotFailTheWrite(t *testing.T) {
 	title := map[string][]string{"TITLE": {"survives"}}
 	t.Run("chapter times", func(t *testing.T) {
@@ -728,7 +1005,8 @@ func TestUnwritableTimesAndCountsDoNotFailTheWrite(t *testing.T) {
 		if got := info.Tags["TITLE"]; !slices.Equal(got, title["TITLE"]) || len(info.Chapters) != 0 {
 			t.Errorf("TITLE = %q with %d chapters, want the title and no chapters", got, len(info.Chapters))
 		}
-		if got := buf.String(); !strings.Contains(got, "metadata dropped") || !strings.Contains(got, "chapters=256") {
+		// The library drops the whole list with a discard warning, which Apply logs.
+		if got := buf.String(); !strings.Contains(got, "metadata dropped") || !strings.Contains(got, "256 chapters") {
 			t.Errorf("the dropped list was not logged; got %q", got)
 		}
 	})

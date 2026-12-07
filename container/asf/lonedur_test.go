@@ -142,7 +142,7 @@ func TestLoneObjectLastsItsCountedFrames(t *testing.T) {
 func TestTrackNamesTheDemuxerRevision(t *testing.T) {
 	for _, name := range []string{windowsFixture, "sine-wmav2.wma", "sine-wmav1.wma", "pro-s16.wma", "lossless-s16.wma", "voice-mono.wma"} {
 		d := open(t, fixture(t, name))
-		want := "asf-demux-3"
+		want := "asf-demux-4"
 		if got := d.Tracks()[0].DemuxerVersion; got != want || want != asf.DemuxerVersion {
 			t.Fatalf("%s: the %s track names demuxer revision %q, want %q", name, d.Tracks()[0].Codec, got, want)
 		}

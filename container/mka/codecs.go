@@ -267,10 +267,23 @@ func setupPCM(t *trackEntry) (codecSetup, error) {
 }
 
 // flacStreamInfo extracts the 34-byte STREAMINFO body from a Matroska A_FLAC
-// CodecPrivate. The canonical form is the native "fLaC" magic followed by the
-// STREAMINFO metadata block; a bare 34-byte body from a terse muxer is
-// tolerated.
+// CodecPrivate, as the tag library reads it. The canonical form is a four
+// byte marker and the STREAMINFO metadata block: the marker's bytes are not
+// checked, as ffmpeg's demuxer leaves them. A bare 34-byte body that does not
+// open with "fLaC" also reads. Two forms the library passes over still read
+// here, so no file that read before stops: the marker with a bare body, and a
+// block with no marker. The block with no marker is taken first, by its
+// header (STREAMINFO, length 34): its byte 4 is the minimum block size's high
+// byte, zero under 256, which the marker form would read as its block type.
 func flacStreamInfo(priv []byte) ([]byte, error) {
+	switch {
+	case len(priv) == flac.StreamInfoLen && string(priv[:4]) != "fLaC":
+		return append([]byte(nil), priv...), nil // bare STREAMINFO body
+	case len(priv) >= 4+flac.StreamInfoLen && priv[0]&0x7F == 0 && priv[1] == 0 && priv[2] == 0 && priv[3] == flac.StreamInfoLen:
+		return append([]byte(nil), priv[4:4+flac.StreamInfoLen]...), nil // block, no marker
+	case len(priv) >= 8+flac.StreamInfoLen && priv[4]&0x7F == 0:
+		return append([]byte(nil), priv[8:8+flac.StreamInfoLen]...), nil
+	}
 	b := priv
 	if len(b) >= 4 && string(b[:4]) == "fLaC" {
 		b = b[4:]

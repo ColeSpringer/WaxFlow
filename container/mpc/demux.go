@@ -10,9 +10,10 @@ import (
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/apev2"
 	"github.com/colespringer/waxflow/container/internal/diag"
-	"github.com/colespringer/waxflow/container/internal/id3"
+	"github.com/colespringer/waxflow/container/internal/headcopy"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -28,11 +29,13 @@ var (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
-const DemuxerVersion = "mpc-demux-2"
+const DemuxerVersion = "mpc-demux-3"
 
 // Demuxer reads one Musepack track from a native .mpc source.
 type Demuxer struct {
-	w srcwin.Window
+	// src is the raw source, for the walk of a leading tag past the window.
+	src container.Source
+	w   srcwin.Window
 	// base is the byte offset of the magic: nonzero when a tag or padding sits
 	// in front of it. SV7 word positions and SV8 seek-table entries are both
 	// measured from here.
@@ -65,7 +68,7 @@ type Demuxer struct {
 // returned Demuxer implements container.Seeker, container.Warner,
 // container.Tagger, container.Chapterer, and container.Indexer.
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
-	d := &Demuxer{w: srcwin.New(src, src.Size(), "musepack: reading stream data"), log: diag.New("musepack: ", opts)}
+	d := &Demuxer{src: src, w: srcwin.New(src, src.Size(), "musepack: reading stream data"), log: diag.New("musepack: ", opts)}
 	if err := d.parse(); err != nil {
 		return nil, err
 	}
@@ -149,20 +152,81 @@ func (d *Demuxer) parse() error {
 // findMagic locates the stream magic: at the end of a leading ID3v2 tag when
 // there is one, else within the junk allowance. A "MP+" with a stream version
 // this decoder refuses still counts as found, so the refusal can name it. A
-// leading tag that states more bytes than the data holds is refused by name.
+// leading tag whose declared size leads to no magic, past the data or inside
+// the stream, ends where its frames and padding do: the magic is looked for
+// from there, past a copy of the stream's head a tagger left ahead of it, and
+// the size is damage.
 func (d *Demuxer) findMagic() (int64, error) {
 	from := id3.Size(d.w.Peek(0, 10))
-	if end := d.w.DataEnd(); from > end {
-		return 0, malformed("leading ID3v2 tag declares %d bytes, past the %d the data holds", from, end)
+	end := d.w.DataEnd()
+	refused := malformed("not a Musepack stream")
+	if from <= end {
+		off, ok := d.magicIn(from, from+maxJunk)
+		switch {
+		case ok:
+			return off, nil
+		case d.w.Err() != nil:
+			return 0, d.w.Err()
+		case from == 0:
+			return 0, refused
+		}
+	} else {
+		refused = malformed("leading ID3v2 tag declares %d bytes, past the %d the data holds", from, end)
 	}
-	off, ok := d.magicIn(from, from+maxJunk)
+	t, _, err := id3.Walk(d.src, 0, end, magicStop)
+	if err != nil {
+		return 0, waxerr.Wrap(waxerr.CodeSourceUnreadable, "musepack: reading stream data", err)
+	}
+	at := t.ContentEnd()
+	off, ok := d.magicIn(at, at+maxJunk)
 	if !ok {
 		if d.w.Err() != nil {
 			return 0, d.w.Err()
 		}
-		return 0, malformed("not a Musepack stream")
+		return 0, refused
+	}
+	if next, ok := d.magicIn(off+1, off+maxJunk); ok && d.copies(off, next) {
+		off = next
+	}
+	if err := d.warn(0, "leading ID3v2 tag declares %d bytes, but the stream starts %d bytes in", from, off); err != nil {
+		return 0, err
 	}
 	return off, nil
+}
+
+// copies reports whether the bytes at off are a copy of the head of the
+// stream at next cut short (headcopy): the stream there is confirmed by its
+// header, and must hold its first audio.
+func (d *Demuxer) copies(off, next int64) bool {
+	b := append([]byte(nil), d.w.Peek(off, int(next-off))...)
+	head := append([]byte(nil), d.w.Peek(next, headcopy.Match)...)
+	return headcopy.Ahead(b, head, Opens(d.w.Peek(next, opensNeed)), d.audioAt(next), Whole)
+}
+
+// audioAt reports whether the stream whose magic is at off holds its first
+// audio whole within the data: for SV8, header packets that chain from the
+// magic to an audio block, no more of them than a stream's chapters and its
+// other headers; for SV7, the first frame. A stream's head cut short holds
+// none.
+func (d *Demuxer) audioAt(off int64) bool {
+	if string(d.w.BytesAt(off, 4)) != "MPCK" {
+		n, ok := sv7BitsIn(d.w.Peek(off, sv7FirstFrame/8+8), sv7FirstFrame, 20)
+		return ok && n > 0 && off+(sv7FirstFrame+20+int64(n)+31)>>5<<2 <= d.w.DataEnd()
+	}
+	pos := off + 4
+	for range maxChapters + 8 {
+		blk, ok := d.sv8Header(pos)
+		switch {
+		case !ok:
+			return false
+		case blk.key == "AP":
+			return true
+		case blk.payload > maxHeaderPacket:
+			return false
+		}
+		pos += int64(blk.hdrLen) + blk.payload
+	}
+	return false
 }
 
 // magicIn returns the first magic that starts in [from, limit). The one at
@@ -333,4 +397,14 @@ func (d *Demuxer) setLanding(index int64, st musepack.State) {
 	if index > 0 {
 		d.pending = &st
 	}
+}
+
+// magicStop is the ID3v2 walk's stop: a stream opens at b. "MPCK" and
+// "MP+" are valid frame IDs.
+func magicStop(b []byte) bool {
+	if !Match(b) {
+		return false
+	}
+	at, ok := FindStart(b)
+	return ok && at == 0
 }

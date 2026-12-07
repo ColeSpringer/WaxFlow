@@ -46,7 +46,7 @@ const (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every Ogg track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "ogg-demux-2"
+const DemuxerVersion = "ogg-demux-3"
 
 // mappingCtor pairs a BOS signature with a mapping constructor. A nil make is a
 // codec recognized (so errors can name it) but not yet decodable.
@@ -117,8 +117,17 @@ type Demuxer struct {
 	segOff   int    // byte offset of that segment within the page body
 	partial  []byte // packet reassembly across pages
 	pktPage  int64  // offset of the page the current packet began on
+	pktSeq   uint32 // and that page's sequence number
+	pktTaken int64  // and the stream's pages read in order up to it
+	taken    int64  // the stream's pages read in order
 	skipCont bool   // drop a continued packet head (after seek/resync)
 	eos      bool
+	// grouped says the read is still among the first pages of the streams
+	// that begin together: the open met damage there, and no page but a
+	// first page has been read since. A first page met then is passed over
+	// as the open passes over those in front of the damage, never taken for
+	// a chain.
+	grouped bool
 
 	running int64 // accumulated output position (accumulating mappings)
 
@@ -164,6 +173,7 @@ type page struct {
 	off     int64
 	granule int64
 	serial  uint32
+	seq     uint32 // its sequence number in its stream
 	flags   byte
 	lacing  []byte
 	body    []byte
@@ -267,6 +277,7 @@ func takePage(p *page, off int64, pg []byte) {
 	p.flags = pg[5]
 	p.granule = int64(binary.LittleEndian.Uint64(pg[6:]))
 	p.serial = binary.LittleEndian.Uint32(pg[14:])
+	p.seq = binary.LittleEndian.Uint32(pg[18:])
 	p.size = int64(len(pg))
 	p.lacing = append(p.lacing[:0], pg[headerLen:bodyAt]...)
 	p.body = append(p.body[:0], pg[bodyAt:]...)
@@ -374,18 +385,30 @@ func (d *Demuxer) advancePage() (bool, error) {
 			return false, nil // end of file
 		}
 		d.off = p.off + p.size
-		if p.serial != d.serial {
-			if p.flags&flagBOS == 0 {
-				continue // concurrent stream, not ours
-			}
+		bos := p.flags&flagBOS != 0
+		switch {
+		case bos && d.grouped:
+			// The first pages of streams that begin together lie
+			// together, in front of every other page (RFC 3533 section
+			// 4), so this one is listed as the open lists those in front
+			// of the damage, whatever its serial.
+			_, name := sniffMapping(p.body)
+			d.note(p.off, "ignoring an additional stream: %s", name)
+			continue
+		case p.serial != d.serial && !bos:
+			d.grouped = false
+			continue // concurrent stream, not ours
+		case p.serial != d.serial:
 			// A chained stream is a well-formed Ogg carrying a second
 			// logical bitstream this build plays none of; the file is not
 			// damaged for having one, so Strict must not refuse it.
 			d.note(p.off, "chained stream ignored")
 			return false, nil
 		}
+		d.grouped = false
 		d.page = p
 		d.seg, d.segOff = 0, 0
+		d.taken++
 		return true, nil
 	}
 }
@@ -427,7 +450,7 @@ func (d *Demuxer) nextPacket() ([]byte, error) {
 			}
 			d.skipCont = false
 			if len(d.partial) == 0 && !(segStart == 0 && d.page.flags&flagContinued != 0) {
-				d.pktPage = d.page.off // a fresh packet begins here
+				d.pktPage, d.pktSeq, d.pktTaken = d.page.off, d.page.seq, d.taken // a fresh packet begins here
 			}
 			if len(d.partial)+len(data) > maxPacket {
 				return nil, malformed("packet exceeds %d bytes", int64(maxPacket))
@@ -489,6 +512,8 @@ func (d *Demuxer) parse() error {
 		p       page
 		found   []string
 		haveBOS bool
+		bosSeq  uint32 // the stream's first page's sequence number
+		damaged error  // the first damage in front of the stream's first page
 	)
 	off := int64(0)
 	for i := 0; ; i++ {
@@ -496,6 +521,30 @@ func (d *Demuxer) parse() error {
 			return malformed("more than %d beginning-of-stream pages", maxBOSPages)
 		}
 		ok, err := d.readPage(off, &p)
+		if err != nil && i > 0 && waxerr.CodeOf(err) == waxerr.CodeMalformedInput {
+			if haveBOS {
+				// Bytes shaped as a page that is none, behind the stream's
+				// first page: the header read resyncs past them, as a
+				// packet read does, with a warning, and passes over the
+				// first pages it meets before any other page, as this loop
+				// does.
+				d.grouped = true
+				break
+			}
+			// Damage in front of the first page of a stream this build
+			// reads: the first pages behind it are of the same group, so
+			// the search goes on among them. Finding no stream this build
+			// reads, the open refuses on the damage.
+			if werr := d.warn(off, "damaged page, resyncing"); werr != nil {
+				return werr
+			}
+			if damaged == nil {
+				damaged = err
+			}
+			if _, ok, err = d.nextPageAt(off+1, &p); err != nil && waxerr.CodeOf(err) != waxerr.CodeSourceUnreadable {
+				return damaged
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -511,7 +560,7 @@ func (d *Demuxer) parse() error {
 				return err
 			}
 			d.mapping = m
-			d.serial = p.serial
+			d.serial, bosSeq = p.serial, p.seq
 			d.headerPackets = extra
 			if extra == detectHeaders {
 				d.headerPackets = 0
@@ -523,6 +572,9 @@ func (d *Demuxer) parse() error {
 		off = p.off + p.size
 	}
 	if !haveBOS {
+		if damaged != nil {
+			return damaged
+		}
 		if len(found) == 0 {
 			return malformed("no streams")
 		}
@@ -543,6 +595,8 @@ func (d *Demuxer) parse() error {
 	var mark container.WarningsMark                      // the findings in front of that hole's
 	late := false                                        // damage lies in front of a first frame taken for the stream's start
 	pair := false                                        // the first frame lies in front of the one the stream starts at
+	headerDamage := d.log.DamageCount()                  // what the BOS pages left
+	taken := d.taken                                     // the stream's pages read in front of the headers
 	for skipped := 0; ; skipped++ {
 		if skipped > maxHeaderPackets {
 			return malformed("more than %d header packets", maxHeaderPackets)
@@ -558,12 +612,30 @@ func (d *Demuxer) parse() error {
 			d.empty = true
 			break
 		}
-		if skipped < d.headerPackets {
+		// Past damage among the header pages, a FLAC frame ends them: the
+		// metadata blocks the damage took are none of the audio, and the
+		// frames decode without them. Opus and Vorbis require theirs (RFC
+		// 7845 section 3, Vorbis I section 4.2), so the packet where one is
+		// due is parsed as it and refused, as ffmpeg refuses.
+		_, frames := d.mapping.(*flacMapping)
+		lost := frames && d.log.DamageCount() > headerDamage && d.mapping.isAudio(pkt)
+		if skipped < d.headerPackets && !lost {
 			if err := d.mapping.parseHeader(pkt); err != nil {
 				return err
 			}
 			audioDamage, audioFrom = d.log.DamageCount(), d.page.off+d.page.size
 			continue
+		}
+		// With at most one of the stream's pages missing in front of the
+		// frame, the damage took headers alone: the headers due were on it,
+		// and audio starts a page of its own, as libFLAC writes it. The
+		// stream then starts where its first frame says, as it does whole.
+		// A missing page that held the last header and the first frame is
+		// read so too, its frame not counted. With more pages missing,
+		// frames may be gone too, and a hole from 0 stands.
+		missing := int64(d.pktSeq) - int64(bosSeq) - (d.pktTaken - taken)
+		if skipped < d.headerPackets && lost && missing >= 0 && missing <= 1 {
+			audioDamage, audioFrom = d.log.DamageCount(), d.pktPage
 		}
 		if !d.mapping.isAudio(pkt) {
 			if detect {
@@ -1836,6 +1908,7 @@ func (d *Demuxer) restartAt(off int64) {
 	d.partial = d.partial[:0]
 	d.skipCont = true
 	d.eos = false
+	d.grouped = false
 	d.havePending = false
 	if d.strayNext = -1; d.headJoined && off == d.firstData {
 		d.strayNext = d.strayFrom

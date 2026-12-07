@@ -596,6 +596,21 @@ func TestSanitizeFilenameMapsReservedCharacters(t *testing.T) {
 	}
 }
 
+// TestPieceNameFollowsTheTitleTag: a title holding a NUL is cut there in the
+// piece's TITLE tag (meta.WritableText), so the filename is cut there too
+// rather than naming the piece after text its tag does not hold.
+func TestPieceNameFollowsTheTitleTag(t *testing.T) {
+	for _, tc := range []struct{ title, want string }{
+		{"one\x00x", "01 - one.wv"},
+		{"\x00x", "01.wv"},
+		{"bad\xffbyte", "01 - bad�byte.wv"},
+	} {
+		if got := pieceName(piece{number: 1, title: tc.title}, "wv"); got != tc.want {
+			t.Errorf("pieceName(%q) = %q, want %q", tc.title, got, tc.want)
+		}
+	}
+}
+
 // TestSplitCueLeadInBecomesAPiece is the end of the same story: the lead-in
 // audio reaches the disk, named and whole. A hidden track one is a song, and
 // a split that quietly drops it loses the only copy the rip had.

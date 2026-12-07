@@ -21,19 +21,47 @@ type VBRInfo struct {
 	Delay, Padding int64
 	// Joined says the run goes on past the stream this frame counts (see
 	// Options.Joined). Frames is then the whole run's count where every
-	// joined stream stated its own, and 0 where one did not.
+	// joined stream stated its own, each later stream's metadata frame among
+	// them, and 0 where one did not.
 	Joined bool
 }
 
 // ParseVBRTag inspects a frame's payload for a Xing/Info or VBRI tag. h is
 // the frame's parsed header, frame its whole bytes.
 func ParseVBRTag(h mp3.Header, frame []byte) (VBRInfo, bool) {
-	tag := VBRInfo{Delay: -1, Padding: -1}
-
 	off := mp3.HeaderLen + h.SideInfoLen()
 	if h.Protected {
 		off += 2
 	}
+	return parseVBRTagAt(h, frame, off)
+}
+
+// ParseBareVBRTag is ParseVBRTag for a bare stream, whose writers put the
+// tag of a frame whose header says a CRC follows where it would lie with
+// none, as LAME does: that offset is tried first, then the one past the CRC.
+// It cannot misread: the CRC-less offset of a protected frame covers the side
+// information's last two bytes and the first two of the tag, which spell
+// neither magic.
+func ParseBareVBRTag(h mp3.Header, frame []byte) (VBRInfo, bool) { return parseVBRTag(h, frame, true) }
+
+// parseVBRTag is ParseBareVBRTag where bare says the frame is a bare
+// stream's, and ParseVBRTag where not.
+func parseVBRTag(h mp3.Header, frame []byte, bare bool) (VBRInfo, bool) {
+	off := mp3.HeaderLen + h.SideInfoLen()
+	if !bare || !h.Protected {
+		return ParseVBRTag(h, frame)
+	}
+	if tag, ok := parseVBRTagAt(h, frame, off); ok {
+		return tag, true
+	}
+	return parseVBRTagAt(h, frame, off+2)
+}
+
+// parseVBRTagAt reads a Xing or Info tag at off, or a VBRI tag at its fixed
+// offset.
+func parseVBRTagAt(h mp3.Header, frame []byte, off int) (VBRInfo, bool) {
+	tag := VBRInfo{Delay: -1, Padding: -1}
+
 	if len(frame) >= off+8 {
 		magic := string(frame[off : off+4])
 		if magic == "Xing" || magic == "Info" {

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
+	"maps"
 	"slices"
 	"testing"
 
@@ -48,6 +50,7 @@ func (o *walkOpts) bare() Options {
 	opts := o.options()
 	opts.Trailers = trailer.APEv2 | trailer.ID3v1 | trailer.ID3v2 | trailer.Lyrics3
 	opts.Joined = true
+	opts.Free = true
 	return opts
 }
 
@@ -153,27 +156,62 @@ func TestJoinedStreamsCountTogether(t *testing.T) {
 
 // TestAJoinedRunWithNoCountPlaysToItsEnd: a stream joined on that states no
 // counts of its own leaves the run's end unstated. The first stream's count
-// and padding are dropped, its delay stays, and the length is the walk's.
+// is dropped, each stream keeps its own trims, the ones at a join riding on
+// the frames there and the last stream's on the run's last frames, and the
+// length is the walk's.
 func TestAJoinedRunWithNoCountPlaysToItsEnd(t *testing.T) {
 	a := stream(5, 576, 1000)
+	// Streams of one frame each, whose trims take the whole of it: the first
+	// stream's end trim is what its frame holds past the delay, 47.
 	many := bytes.Repeat(stream(1, 576, 1000), maxJoins+2)
-	for name, data := range map[string][]byte{
-		"frames with no metadata frame":       slices.Concat(a, frames(4)),
-		"a metadata frame with no byte count": slices.Concat(a, xingFrame(4, true, 576, 900), frames(4)),
-		"more streams than are followed":      many,
+	for _, tc := range []struct {
+		name         string
+		data         []byte
+		padding, mid int64
+		trims        map[int][2]int64
+		samples      int64
+	}{
+		{"frames with no metadata frame", slices.Concat(a, frames(4)), 0, 471,
+			map[int][2]int64{4: {0, 471}}, 9*frameSPF - 1105 - 471},
+		{"a metadata frame with no byte count", slices.Concat(a, xingFrame(4, true, 576, 900), frames(4)), 371, 471 + frameSPF + 1105,
+			map[int][2]int64{4: {0, 471}, 5: {0, frameSPF}, 6: {1105, 0}, 9: {0, 371}}, 5*frameSPF - 1105 - 471 + 4*frameSPF - 1105 - 371},
+		{"more streams than are followed", many, 471, (maxJoins + 1) * (47 + frameSPF + 1105),
+			manyTrims(maxJoins + 2), 0},
 	} {
-		var o walkOpts
-		_, tag := beginBare(t, data, &o)
-		if !tag.Joined || tag.Frames != 0 || tag.Delay != 576 {
-			t.Errorf("%s: tag = %+v, want joined with no count and the delay", name, tag)
-		}
-		if samples, delay, padding := tag.Gapless(frameSPF); samples != -1 || delay != 576+DecoderDelay || padding != 0 {
-			t.Errorf("%s: Gapless = %d, %d, %d; want no length, the front trim, no end trim", name, samples, delay, padding)
-		}
-		if len(o.msgs) != 0 {
-			t.Errorf("%s: warnings %v", name, o.msgs)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var o walkOpts
+			w, tag := beginBare(t, tc.data, &o)
+			if !tag.Joined || tag.Frames != 0 || tag.Delay != 576 {
+				t.Errorf("tag = %+v, want joined with no count and the delay", tag)
+			}
+			if st := w.Stated(); st.Samples != -1 || st.Delay != 576+DecoderDelay || st.Padding != tc.padding || st.MidPadding != tc.mid {
+				t.Errorf("stated = %d samples, trims %d/%d, %d inside; want no length, %d/%d, %d",
+					st.Samples, st.Delay, st.Padding, st.MidPadding, 576+DecoderDelay, tc.padding, tc.mid)
+			}
+			if got := trimsOf(packets(t, w)); !maps.Equal(got, tc.trims) {
+				t.Errorf("the packets carry trims %v, want %v", got, tc.trims)
+			}
+			if tr := settled(t, w); tr.Samples != tc.samples {
+				t.Errorf("a walk settled %d samples, want %d", tr.Samples, tc.samples)
+			}
+			if len(o.msgs) != 0 {
+				t.Errorf("warnings %v", o.msgs)
+			}
+		})
 	}
+}
+
+// manyTrims is the trims n joined streams of one frame each carry: the first
+// stream's end trim, then each later one's metadata frame and its one frame,
+// which its front trim and its end trim, 1152 less 1105, take whole, so it
+// states the whole frame as its Padding.
+func manyTrims(n int) map[int][2]int64 {
+	trims := map[int][2]int64{0: {0, 47}}
+	for i := 1; i < n; i++ {
+		trims[2*i-1] = [2]int64{0, frameSPF}
+		trims[2*i] = [2]int64{0, frameSPF}
+	}
+	return trims
 }
 
 // TestAByteCountThatIsMerelyWrongDemotesNothing: only a count that ends on
@@ -325,8 +363,11 @@ func TestAJoinedCountPastTheBytesIsIgnored(t *testing.T) {
 		if !tag.Joined || tag.Frames != 0 {
 			t.Errorf("%s: tag = %+v, want joined with no count", name, tag)
 		}
-		if samples, delay, _ := tag.Gapless(frameSPF); samples != -1 || delay != 576+DecoderDelay {
-			t.Errorf("%s: Gapless = %d, %d; want no length and the front trim", name, samples, delay)
+		// The ignored count takes its stream's trims with it; the first
+		// stream's stand, its end trim at the join.
+		if st := w.Stated(); st.Samples != -1 || st.Delay != 576+DecoderDelay || st.Padding != 0 || st.MidPadding != 471+frameSPF {
+			t.Errorf("%s: stated = %d samples, trims %d/%d, %d inside; want no length, the front trim, none, %d",
+				name, st.Samples, st.Delay, st.Padding, st.MidPadding, 471+frameSPF)
 		}
 		if len(o.msgs) != 1 || o.msgs[0] != tc.msg {
 			t.Errorf("%s: findings = %v, want %q", name, o.msgs, tc.msg)
@@ -367,5 +408,194 @@ func TestJoinedStreamsThatCountTheirOwnFrame(t *testing.T) {
 		if len(o.notes) != tc.notes || len(o.msgs) != tc.msgs || (w.Truncated() != 0) != (tc.msgs != 0) {
 			t.Errorf("%s: notes %v, warnings %v, truncated %d; want %d notes and %d warnings", tc.name, o.notes, o.msgs, w.Truncated(), tc.notes, tc.msgs)
 		}
+	}
+}
+
+// packets reads every packet the run's Reader delivers and holds each to the
+// timeline: it starts where the one before it ends less that one's trims,
+// and its trims lie inside it.
+func packets(t *testing.T, w *Walker) []container.Packet {
+	t.Helper()
+	r := w.Reader()
+	var out []container.Packet
+	var pkt container.Packet
+	var next int64
+	for {
+		err := r.ReadPacket(&pkt)
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pkt.PTS != next || pkt.Skip < 0 || pkt.Padding < 0 || pkt.Skip+pkt.Padding > pkt.Dur {
+			t.Fatalf("packet %d at %d trims %d/%d of %d; want it at %d with its trims inside it",
+				len(out), pkt.PTS, pkt.Skip, pkt.Padding, pkt.Dur, next)
+		}
+		next = pkt.PTS + pkt.Dur - pkt.Skip - pkt.Padding
+		pkt.Data = nil
+		out = append(out, pkt)
+	}
+}
+
+// trimsOf maps each packet that carries a trim to its Skip and Padding.
+func trimsOf(pkts []container.Packet) map[int][2]int64 {
+	out := map[int][2]int64{}
+	for i, p := range pkts {
+		if p.Skip != 0 || p.Padding != 0 {
+			out[i] = [2]int64{p.Skip, p.Padding}
+		}
+	}
+	return out
+}
+
+// settled is the track the head states, settled by a walk to the end.
+func settled(t *testing.T, w *Walker) container.Track {
+	t.Helper()
+	r := w.Reader()
+	if err := r.Walk(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tr := w.Stated()
+	if err := r.SettleLength(&tr); err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
+// TestJoinedStreamsTrimEachAlone: each stream of a joined run takes its own
+// trims. The first stream's front trim is the track's Delay and its end trim
+// rides on its last frame; a joined stream's metadata frame is trimmed whole
+// and its front trim comes off its first frame. Where every stream is counted
+// the last one's end trim is the track's Padding, which the length caps. The
+// head states the length and the trims at the joins, a walk settles the
+// same, and every position on the timeline the trims leave maps back to the
+// frame that delivers it.
+func TestJoinedStreamsTrimEachAlone(t *testing.T) {
+	a, b, c := stream(5, 576, 1000), stream(7, 576, 1200), stream(3, 576, 1300)
+	// Alone, each plays its frames less its trims: the decoder's 529 joins
+	// the delay and comes off the padding.
+	const lenA, lenB, lenC = 5*frameSPF - 1105 - 471, 7*frameSPF - 1105 - 671, 3*frameSPF - 1105 - 771
+	ab := map[int][2]int64{4: {0, 471}, 5: {0, frameSPF}, 6: {1105, 0}}
+	abc := map[int][2]int64{4: {0, 471}, 5: {0, frameSPF}, 6: {1105, 0}, 12: {0, 671}, 13: {0, frameSPF}, 14: {1105, 0}}
+	for _, tc := range []struct {
+		name                         string
+		data                         []byte
+		trims                        map[int][2]int64
+		samples, delay, padding, mid int64
+	}{
+		{"two streams", slices.Concat(a, b), ab, lenA + lenB, 1105, 671, 471 + frameSPF + 1105},
+		{"a tag between them", slices.Concat(a, id3v2(40), b), ab, lenA + lenB, 1105, 671, 471 + frameSPF + 1105},
+		{"three streams", slices.Concat(a, b, c), abc, lenA + lenB + lenC, 1105, 771, 2*(frameSPF+1105) + 471 + 671},
+		// A first stream shorter than its own front trim plays nothing, and
+		// its trim stops at its end: the next plays alone.
+		{"a first stream shorter than its delay", slices.Concat(stream(1, 2000, 1000), b),
+			map[int][2]int64{1: {0, frameSPF}, 2: {1105, 0}}, lenB, frameSPF, 671, frameSPF + 1105},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var o walkOpts
+			w, _ := beginBare(t, tc.data, &o)
+			if st := w.Stated(); st.Samples != tc.samples || st.Delay != tc.delay || st.Padding != tc.padding || st.MidPadding != tc.mid {
+				t.Errorf("stated %d samples, trims %d/%d, %d inside; want %d, %d/%d, %d",
+					st.Samples, st.Delay, st.Padding, st.MidPadding, tc.samples, tc.delay, tc.padding, tc.mid)
+			}
+			pkts := packets(t, w)
+			if got := trimsOf(pkts); !maps.Equal(got, tc.trims) {
+				t.Errorf("the packets carry trims %v, want %v", got, tc.trims)
+			}
+			tr := settled(t, w)
+			if tr.Samples != tc.samples || tr.Padding != tc.padding || tr.MidPadding != tc.mid || !tr.MidTrimsComplete() {
+				t.Errorf("a walk settled %d samples, padding %d, %d inside at %v; want %d, %d, %d",
+					tr.Samples, tr.Padding, tr.MidPadding, tr.MidTrims, tc.samples, tc.padding, tc.mid)
+			}
+			// Every position lands on the frame that delivers it.
+			end := pkts[len(pkts)-1].PTS + frameSPF
+			for pos := int64(0); pos < end; pos += 7 {
+				k, err := w.frameOf(context.Background(), pos)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := pkts[k]
+				if pos < p.PTS || pos >= p.PTS+p.Dur-p.Skip-p.Padding {
+					t.Fatalf("position %d maps to frame %d, which delivers [%d, %d)", pos, k, p.PTS, p.PTS+p.Dur-p.Skip-p.Padding)
+				}
+			}
+			if len(o.msgs) != 0 {
+				t.Errorf("warnings %v", o.msgs)
+			}
+		})
+	}
+}
+
+// TestASeekLandsOnThePacketTimeline: a seek reports the position of the frame
+// it lands on, on the timeline the trims leave, and the read behind it
+// delivers that frame there and every frame after it as a read from the start
+// does, across a join.
+func TestASeekLandsOnThePacketTimeline(t *testing.T) {
+	data := slices.Concat(stream(9, 576, 1000), stream(9, 576, 1200))
+	var o walkOpts
+	w, _ := beginBare(t, data, &o)
+	want := packets(t, w)
+	end := want[len(want)-1].PTS + frameSPF
+	for target := int64(0); target <= end; target += 101 {
+		w, _ := beginBare(t, data, &o)
+		r := w.Reader()
+		landed, err := r.SeekSample(context.Background(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pkt container.Packet
+		land := r.cur
+		for i := land; ; i++ {
+			err := r.ReadPacket(&pkt)
+			if errors.Is(err, io.EOF) {
+				if i != int64(len(want)) {
+					t.Fatalf("a seek to %d read to EOF at frame %d of %d", target, i, len(want))
+				}
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := want[i]
+			if i == land && pkt.PTS != landed {
+				t.Fatalf("a seek to %d reported %d and read a frame at %d", target, landed, pkt.PTS)
+			}
+			if pkt.PTS != p.PTS || pkt.Skip != p.Skip || pkt.Padding != p.Padding {
+				t.Fatalf("a seek to %d read frame %d at %d trimmed %d/%d; from the start it is at %d trimmed %d/%d",
+					target, i, pkt.PTS, pkt.Skip, pkt.Padding, p.PTS, p.Skip, p.Padding)
+			}
+		}
+		if landed > target {
+			t.Fatalf("a seek to %d landed past it, at %d", target, landed)
+		}
+	}
+}
+
+// TestAJoinTheWalkStepsPastStillOpens: a join the head names opens where the
+// walk finds the joined stream, though damage the open does not read makes
+// the walk resync past its metadata frame: the first stream's last frame
+// claims more bytes than it holds, so the hop lands inside that frame and the
+// walk resyncs on the stream's first audio frame. The stream opens there with
+// its metadata frame's trims, and the length the head stated is what the
+// frames the walk keeps hold, so nothing of either stream is capped away.
+func TestAJoinTheWalkStepsPastStillOpens(t *testing.T) {
+	a, b := stream(5, 576, 1000), stream(7, 576, 1200)
+	data := slices.Concat(a, b)
+	data[5*frameLen+2] = 0xA0 // 160 kbit/s, 522 bytes: into the metadata frame
+	const lenA, lenB = 5*frameSPF - 1105 - 471, 7*frameSPF - 1105 - 671
+	var o walkOpts
+	w, tag := beginBare(t, data, &o)
+	if !tag.Joined {
+		t.Fatalf("tag = %+v, want the join named", tag)
+	}
+	if got, want := trimsOf(packets(t, w)), map[int][2]int64{4: {0, 471}, 5: {1105, 0}}; !maps.Equal(got, want) {
+		t.Errorf("the packets carry trims %v, want %v", got, want)
+	}
+	if tr := settled(t, w); tr.Samples != lenA+lenB || tr.MidPadding != 471+1105 || tr.Padding != 671 {
+		t.Errorf("a walk settled %d samples, %d inside, padding %d; want %d, %d, 671", tr.Samples, tr.MidPadding, tr.Padding, lenA+lenB, 471+1105)
+	}
+	if len(o.msgs) != 1 || o.msgs[0] != "312 unparsable bytes skipped" {
+		t.Errorf("findings %v, want the bytes stepped past", o.msgs)
 	}
 }

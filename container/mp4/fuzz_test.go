@@ -121,6 +121,17 @@ func FuzzDemux(f *testing.F) {
 		f.Add(seed)
 		f.Add(seed[:len(seed)/2])
 	}
+	// A track whose dref names another file, a dref entry that only looks
+	// like one, and a second track after the first.
+	for _, dinf := range [][]byte{
+		drefDinf(makeFullBox("url ", 0, 0, []byte("other.m4a\x00"))),
+		drefDinf(makeFullBox("urn ", 0, 0, []byte("name\x00loc\x00"))),
+		drefDinf(makeFullBox("alis", 0, 0, []byte{1, 2, 3, 4})),
+		drefDinf(makeFullBox("url ", 0, 0, []byte("other.m4a"))),
+	} {
+		f.Add(oneTrack(dinf))
+	}
+	f.Add(twoTracks(drefDinf(makeFullBox("url ", 0, 0, []byte("other.m4a\x00"))), nil))
 	// A minimal ftyp so the sniffer accepts the input and the parser runs.
 	f.Add([]byte("\x00\x00\x00\x10ftypM4A \x00\x00\x00\x00M4A mp42"))
 	// A box claiming a 64-bit largesize.

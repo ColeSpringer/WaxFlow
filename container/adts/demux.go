@@ -9,9 +9,10 @@ import (
 	"github.com/colespringer/waxflow/codec/aac"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/diag"
-	"github.com/colespringer/waxflow/container/internal/id3"
+	"github.com/colespringer/waxflow/container/internal/jointtag"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -25,7 +26,7 @@ var (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
-const DemuxerVersion = "adts-demux-2"
+const DemuxerVersion = "adts-demux-3"
 
 // Demuxer reads one AAC track from an ADTS elementary stream. It carries no
 // gapless trims (ADTS has none) and seeks early for the decoder's restart
@@ -57,6 +58,8 @@ type Demuxer struct {
 	cur        int64   // next frame number ReadPacket delivers
 
 	w srcwin.Window
+	// joints passes the tags between joined streams.
+	joints jointtag.Joints
 }
 
 // NewDemuxer parses the stream head (ID3 tags, the first frame), peels the
@@ -65,6 +68,7 @@ type Demuxer struct {
 // container.Tagger and container.Walker.
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
 	d := &Demuxer{src: src, w: srcwin.New(src, src.Size(), "adts: reading frame data"), log: diag.New("adts: ", opts)}
+	d.joints = jointtag.New(src, &d.w, "adts: ")
 	if err := d.parse(); err != nil {
 		return nil, err
 	}
@@ -325,7 +329,8 @@ func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
 // window is trimmed to the last indexed frame first, and the next header is
 // pulled in with that frame: a seek to the end walks the index without
 // reading a packet, and this is what keeps that walk at one window, sliding.
-func (d *Demuxer) extend() (bool, error) {
+// ctx ending while a joint's tags are passed is the error (jointtag.Pass).
+func (d *Demuxer) extend(ctx context.Context) (bool, error) {
 	if d.refused != nil {
 		return false, d.refused
 	}
@@ -376,23 +381,55 @@ func (d *Demuxer) extend() (bool, error) {
 		if d.w.Err() != nil {
 			return false, d.w.Err()
 		}
-		// Damage or trailing junk: resync within bounds, else end.
-		var found bool
-		cand, nh, found = d.nextFrame(next, next+maxResync)
-		if !found {
-			// A scan a read failed in found nothing, which says nothing
-			// about the bytes.
-			if d.w.Err() != nil {
-				return false, d.w.Err()
+		// Tags with the stream's frames behind them are what a file joined
+		// on here opened with, as the MP3 walk passes them, and tags that
+		// reach the end of the data end the stream, frames inside their
+		// frames theirs, where what they hold bears out their sizes
+		// (jointtag). A tag taken as long as it declares though nothing in
+		// it bears that out may hide frames: those a scan finds inside it
+		// play behind the damage.
+		var joined, found bool
+		if jointtag.OpensTag(d.w.BytesAt(next, 3)) {
+			r, err := jointtag.Pass[header](ctx, &d.joints, next, joint{d})
+			if err != nil {
+				return false, err
 			}
-			d.done = true
-			if tail := d.w.DataEnd() - next; tail > 0 {
-				return false, d.warn(next, "%d trailing bytes are not frames, dropped", tail)
+			if r.On && r.Over {
+				cand, nh, found = d.nextFrame(next, min(r.At, next+maxResync))
+				if err := d.w.Err(); err != nil {
+					return false, err
+				}
 			}
-			return false, nil
+			switch {
+			case found:
+			case r.On:
+				d.note(next, "%d bytes of ID3 tags between frames, where another stream was joined on", r.At-next)
+				cand, nh, joined = r.At, r.Frame, true
+			case r.Tags > 0 && r.At == d.w.DataEnd() && !r.Over:
+				d.done = true
+				return false, nil
+			}
 		}
-		if err := d.warn(next, "%d unparsable bytes skipped", cand-next); err != nil {
-			return false, err
+		if !joined {
+			// Damage or trailing junk: resync within bounds, else end.
+			if !found {
+				cand, nh, found = d.nextFrame(next, next+maxResync)
+			}
+			if !found {
+				// A scan a read failed in found nothing, which says nothing
+				// about the bytes.
+				if d.w.Err() != nil {
+					return false, d.w.Err()
+				}
+				d.done = true
+				if tail := d.w.DataEnd() - next; tail > 0 {
+					return false, d.warn(next, "%d trailing bytes are not frames, dropped", tail)
+				}
+				return false, nil
+			}
+			if err := d.warn(next, "%d unparsable bytes skipped", cand-next); err != nil {
+				return false, err
+			}
 		}
 	}
 	// frameAt accepts a candidate whose length runs to the end of data, since
@@ -404,6 +441,27 @@ func (d *Demuxer) extend() (bool, error) {
 	}
 	d.idx = append(d.idx, cand)
 	return true, nil
+}
+
+// joint is the stream past the tags between joined ADTS streams, as jointtag
+// asks of it: frames kin to the stream's first, none of which opens a stream
+// of its own.
+type joint struct{ d *Demuxer }
+
+func (s joint) Opens(read jointtag.Reader, at int64) (header, bool, bool) {
+	h, ok := s.d.confirmed(at, read(at, 9), read)
+	return h, ok, false
+}
+
+func (s joint) Runs(read jointtag.Reader, at, to int64) bool {
+	for at < to {
+		h, ok := parseHeader(read(at, 9))
+		if !ok || !s.d.ref.kin(h) {
+			return false
+		}
+		at += int64(h.frameLen)
+	}
+	return at == to
 }
 
 // Walk implements container.Walker: the frame index is driven to the end of
@@ -422,7 +480,7 @@ func (d *Demuxer) Walk(ctx context.Context) error {
 		if err := container.WalkCanceled(ctx, "adts: "); err != nil {
 			return err
 		}
-		grew, err := d.extend()
+		grew, err := d.extend(ctx)
 		if err != nil {
 			return err
 		}
@@ -456,7 +514,7 @@ func (d *Demuxer) frameNo(ctx context.Context, n int64) (int64, error) {
 		if err := container.WalkCanceled(ctx, "adts: "); err != nil {
 			return 0, err
 		}
-		grew, err := d.extend()
+		grew, err := d.extend(ctx)
 		if err != nil {
 			return 0, err
 		}

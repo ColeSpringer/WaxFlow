@@ -42,6 +42,21 @@ func TestMergeTitle(t *testing.T) {
 			t.Errorf("mergeTitle(%d) = %q, want %q", tc.i, got, tc.want)
 		}
 	}
+	// Each title is taken as a writer stores it, and one the repair empties
+	// falls through.
+	for _, tc := range []struct {
+		req, tag []string
+		want     string
+	}{
+		{[]string{"one\x00x"}, nil, "one"},
+		{[]string{"\x00x"}, []string{"tag\x00y"}, "tag"},
+		{[]string{"\x00"}, []string{"\x00"}, "Chapter 1"},
+		{[]string{"caf\xe9"}, nil, "caf\uFFFD"},
+	} {
+		if got := mergeTitle(0, tc.req, tc.tag); got != tc.want {
+			t.Errorf("mergeTitle(0, %q, %q) = %q, want %q", tc.req, tc.tag, got, tc.want)
+		}
+	}
 	// An index past both slices (a shorter title list than the member count)
 	// falls through cleanly rather than panicking.
 	if got := mergeTitle(5, nil, nil); got != "Chapter 6" {

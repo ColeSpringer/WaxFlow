@@ -1,0 +1,801 @@
+clean open samples=30000 exact=true truncated=0
+clean read p0 0 1500 names 0-1499
+clean read p1 1500 1500 names 1500-2999
+clean read p2 3000 1500 names 3000-4499
+clean read p3 4500 1500 names 4500-5999
+clean read p4 6000 1500 names 6000-7499
+clean read p5 7500 1500 names 7500-8999
+clean read p6 9000 1500 names 9000-10499
+clean read p7 10500 1500 names 10500-11999
+clean read p8 12000 1500 names 12000-13499
+clean read p9 13500 1500 names 13500-14999
+clean read p10 15000 1500 names 15000-16499
+clean read p11 16500 1500 names 16500-17999
+clean read p12 18000 1500 names 18000-19499
+clean read p13 19500 1500 names 19500-20999
+clean read p14 21000 1500 names 21000-22499
+clean read p15 22500 1500 names 22500-23999
+clean read p16 24000 1500 names 24000-25499
+clean read p17 25500 1500 names 25500-26999
+clean read p18 27000 1500 names 27000-28499
+clean read p19 28500 1500 names 28500-29999
+clean after the read samples=30000 exact=true truncated=0
+clean seek 100 landed 0, then 0 1500 names 0-1499
+clean seek 7510 landed 7500, then 7500 1500 names 7500-8999
+clean seek 10510 landed 10500, then 10500 1500 names 10500-11999
+clean seek 28510 landed 28500, then 28500 1500 names 28500-29999
+clean seek 30005 landed 28500, then 28500 1500 names 28500-29999
+clean measure 30000 (<nil>)
+clean media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+clean media seek 100 landed 100, then 100-4195 ending <nil>
+clean media seek 7510 landed 7510, then 7510-11605 ending <nil>
+clean media seek 10510 landed 10510, then 10510-14605 ending <nil>
+clean media seek 28510 landed 28510, then 28510-29999 ending <nil>
+clean media seek 30005 landed 30000, then  ending <nil>
+marker open samples=30000 exact=true truncated=0
+marker read p0 0 1500 names 0-1499
+marker read p1 1500 1500 names 1500-2999
+marker read p2 3000 1500 names 3000-4499
+marker read p3 4500 1500 names 4500-5999
+marker read p4 6000 1500 names 6000-7499
+marker read p5 7500 1500 names 7500-8999
+marker read p6 9000 1500 names 9000-10499
+marker read p7 10500 1500 names 10500-11999
+marker read p8 12000 1500 names 12000-13499
+marker read p9 13500 1500 names 13500-14999
+marker read p10 15000 1500 names 15000-16499
+marker read p11 16500 1500 names 16500-17999
+marker read p12 18000 1500 names 18000-19499
+marker read p13 19500 1500 names 19500-20999
+marker read p14 21000 1500 names 21000-22499
+marker read p15 22500 1500 names 22500-23999
+marker read p16 24000 1500 names 24000-25499
+marker read p17 25500 1500 names 25500-26999
+marker read p18 27000 1500 names 27000-28499
+marker read p19 28500 1500 names 28500-29999
+marker after the read samples=30000 exact=true truncated=0
+marker read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+marker seek 100 landed 0, then 0 1500 names 0-1499
+marker seek 7510 landed 7500, then 7500 1500 names 7500-8999
+marker seek 10510 landed 10500, then 10500 1500 names 10500-11999
+marker seek 28510 landed 28500, then 28500 1500 names 28500-29999
+marker seek 30005 landed 28500, then 28500 1500 names 28500-29999
+marker measure 30000 (<nil>)
+marker media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+marker media seek 100 landed 100, then 100-4195 ending <nil>
+marker media seek 7510 landed 7510, then 7510-11605 ending <nil>
+marker media seek 10510 landed 10510, then 10510-14605 ending <nil>
+marker media seek 28510 landed 28510, then 28510-29999 ending <nil>
+marker media seek 30005 landed 30000, then  ending <nil>
+marker-size open samples=30000 exact=true truncated=0
+marker-size read p0 0 1500 names 0-1499
+marker-size read p1 1500 1500 names 1500-2999
+marker-size read p2 3000 1500 names 3000-4499
+marker-size read p3 4500 1500 names 4500-5999
+marker-size read p4 6000 1500 names 6000-7499
+marker-size read p5 7500 1500 names 7500-8999
+marker-size read p6 9000 1500 names 9000-10499
+marker-size read p7 10500 1500 names 10500-11999
+marker-size read p8 12000 1500 names 12000-13499
+marker-size read p9 13500 1500 names 13500-14999
+marker-size read p10 15000 1500 names 15000-16499
+marker-size read p11 16500 1500 names 16500-17999
+marker-size read p12 18000 1500 names 18000-19499
+marker-size read p13 19500 1500 names 19500-20999
+marker-size read p14 21000 1500 names 21000-22499
+marker-size read p15 22500 1500 names 22500-23999
+marker-size read p16 24000 1500 names 24000-25499
+marker-size read p17 25500 1500 names 25500-26999
+marker-size read p18 27000 1500 names 27000-28499
+marker-size read p19 28500 1500 names 28500-29999
+marker-size after the read samples=30000 exact=true truncated=0
+marker-size read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+marker-size seek 100 landed 0, then 0 1500 names 0-1499
+marker-size seek 7510 landed 7500, then 7500 1500 names 7500-8999
+marker-size seek 10510 landed 10500, then 10500 1500 names 10500-11999
+marker-size seek 28510 landed 28500, then 28500 1500 names 28500-29999
+marker-size seek 30005 landed 28500, then 28500 1500 names 28500-29999
+marker-size measure 30000 (<nil>)
+marker-size media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+marker-size media seek 100 landed 100, then 100-4195 ending <nil>
+marker-size media seek 7510 landed 7510, then 7510-11605 ending <nil>
+marker-size media seek 10510 landed 10510, then 10510-14605 ending <nil>
+marker-size media seek 28510 landed 28510, then 28510-29999 ending <nil>
+marker-size media seek 30005 landed 30000, then  ending <nil>
+two-markers open samples=30000 exact=true truncated=0
+two-markers read p0 0 1500 names 0-1499
+two-markers read p1 1500 1500 names 1500-2999
+two-markers read p2 3000 1500 names 3000-4499
+two-markers read p3 4500 1500 names 4500-5999
+two-markers read p4 6000 1500 names 6000-7499
+two-markers read p5 7500 1500 names 7500-8999
+two-markers read p6 9000 1500 names 9000-10499
+two-markers read p7 10500 1500 names 10500-11999
+two-markers read p8 12000 1500 names 12000-13499
+two-markers read p9 13500 1500 names 13500-14999
+two-markers read p10 15000 1500 names 15000-16499
+two-markers read p11 16500 1500 names 16500-17999
+two-markers read p12 18000 1500 names 18000-19499
+two-markers read p13 19500 1500 names 19500-20999
+two-markers read p14 21000 1500 names 21000-22499
+two-markers read p15 22500 1500 names 22500-23999
+two-markers read p16 24000 1500 names 24000-25499
+two-markers read p17 25500 1500 names 25500-26999
+two-markers read p18 27000 1500 names 27000-28499
+two-markers read p19 28500 1500 names 28500-29999
+two-markers after the read samples=30000 exact=true truncated=0
+two-markers read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+two-markers read w1 damage at 26954: a block of 1500 samples opens with a damaged marker or size
+two-markers seek 100 landed 0, then 0 1500 names 0-1499
+two-markers seek 7510 landed 7500, then 7500 1500 names 7500-8999
+two-markers seek 10510 landed 10500, then 10500 1500 names 10500-11999
+two-markers seek 28510 landed 28500, then 28500 1500 names 28500-29999
+two-markers seek 30005 landed 28500, then 28500 1500 names 28500-29999
+two-markers measure 30000 (<nil>)
+two-markers media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+two-markers media seek 100 landed 100, then 100-4195 ending <nil>
+two-markers media seek 7510 landed 7510, then 7510-11605 ending <nil>
+two-markers media seek 10510 landed 10510, then 10510-14605 ending <nil>
+two-markers media seek 28510 landed 28510, then 28510-29999 ending <nil>
+two-markers media seek 30005 landed 30000, then  ending <nil>
+size-odd open samples=30000 exact=true truncated=0
+size-odd read p0 0 1500 names 0-1499
+size-odd read p1 1500 1500 names 1500-2999
+size-odd read p2 3000 1500 names 3000-4499
+size-odd read p3 4500 1500 names 4500-5999
+size-odd read p4 6000 1500 names 6000-7499
+size-odd read p5 7500 1500 names 7500-8999
+size-odd read p6 9000 1500 names 9000-10499
+size-odd read p7 10500 1500 names 10500-11999
+size-odd read p8 12000 1500 names 12000-13499
+size-odd read p9 13500 1500 names 13500-14999
+size-odd read p10 15000 1500 names 15000-16499
+size-odd read p11 16500 1500 names 16500-17999
+size-odd read p12 18000 1500 names 18000-19499
+size-odd read p13 19500 1500 names 19500-20999
+size-odd read p14 21000 1500 names 21000-22499
+size-odd read p15 22500 1500 names 22500-23999
+size-odd read p16 24000 1500 names 24000-25499
+size-odd read p17 25500 1500 names 25500-26999
+size-odd read p18 27000 1500 names 27000-28499
+size-odd read p19 28500 1500 names 28500-29999
+size-odd after the read samples=30000 exact=true truncated=0
+size-odd read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+size-odd seek 100 landed 0, then 0 1500 names 0-1499
+size-odd seek 7510 landed 7500, then 7500 1500 names 7500-8999
+size-odd seek 10510 landed 10500, then 10500 1500 names 10500-11999
+size-odd seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-odd seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-odd measure 30000 (<nil>)
+size-odd media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+size-odd media seek 100 landed 100, then 100-4195 ending <nil>
+size-odd media seek 7510 landed 7510, then 7510-11605 ending <nil>
+size-odd media seek 10510 landed 10510, then 10510-14605 ending <nil>
+size-odd media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-odd media seek 30005 landed 30000, then  ending <nil>
+size-long open samples=30000 exact=true truncated=0
+size-long read p0 0 1500 names 0-1499
+size-long read p1 1500 1500 names 1500-2999
+size-long read p2 3000 1500 names 3000-4499
+size-long read p3 4500 1500 names 4500-5999
+size-long read p4 6000 1500 names 6000-7499
+size-long read p5 7500 1500 names 7500-8999
+size-long read p6 9000 1500 names 9000-10499
+size-long read p7 10500 1500 names 10500-11999
+size-long read p8 12000 1500 names 12000-13499
+size-long read p9 13500 1500 names 13500-14999
+size-long read p10 15000 1500 names 15000-16499
+size-long read p11 16500 1500 names 16500-17999
+size-long read p12 18000 1500 names 18000-19499
+size-long read p13 19500 1500 names 19500-20999
+size-long read p14 21000 1500 names 21000-22499
+size-long read p15 22500 1500 names 22500-23999
+size-long read p16 24000 1500 names 24000-25499
+size-long read p17 25500 1500 names 25500-26999
+size-long read p18 27000 1500 names 27000-28499
+size-long read p19 28500 1500 names 28500-29999
+size-long after the read samples=30000 exact=true truncated=0
+size-long read w0 damage at 20956: a block of 1500 samples states 18060 bytes and runs into the block behind it at offset 26954
+size-long seek 100 landed 0, then 0 1500 names 0-1499
+size-long seek 7510 landed 7500, then 7500 1500 names 7500-8999
+size-long seek 10510 landed 10500, then 10500 1500 names 10500-11999
+size-long seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-long seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-long measure 30000 (<nil>)
+size-long media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+size-long media seek 100 landed 100, then 100-4195 ending <nil>
+size-long media seek 7510 landed 7510, then 7510-11605 ending <nil>
+size-long media seek 10510 landed 10510, then 10510-14605 ending <nil>
+size-long media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-long media seek 30005 landed 30000, then  ending <nil>
+size-long-exact open samples=30000 exact=true truncated=0
+size-long-exact read p0 0 1500 names 0-1499
+size-long-exact read p1 1500 1500 names 1500-2999
+size-long-exact read p2 3000 1500 names 3000-4499
+size-long-exact read p3 4500 1500 names 4500-5999
+size-long-exact read p4 6000 1500 names 6000-7499
+size-long-exact read p5 7500 1500 names 7500-8999
+size-long-exact read p6 12000 1500 lost=3000 names 12000-13499
+size-long-exact read p7 13500 1500 names 13500-14999
+size-long-exact read p8 15000 1500 names 15000-16499
+size-long-exact read p9 16500 1500 names 16500-17999
+size-long-exact read p10 18000 1500 names 18000-19499
+size-long-exact read p11 19500 1500 names 19500-20999
+size-long-exact read p12 21000 1500 names 21000-22499
+size-long-exact read p13 22500 1500 names 22500-23999
+size-long-exact read p14 24000 1500 names 24000-25499
+size-long-exact read p15 25500 1500 names 25500-26999
+size-long-exact read p16 27000 1500 names 27000-28499
+size-long-exact read p17 28500 1500 names 28500-29999
+size-long-exact after the read samples=30000 exact=true truncated=0
+size-long-exact read w0 damage at 38916: the blocks skip from sample 9000 to 12000: 3000 samples lost
+size-long-exact seek 100 landed 0, then 0 1500 names 0-1499
+size-long-exact seek 7510 landed 7500, then 7500 1500 names 7500-8999
+size-long-exact seek 10510 landed 7500, then 7500 1500 names 7500-8999
+size-long-exact seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-long-exact seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-long-exact measure 30000 (<nil>)
+size-long-exact media samples=30000 exact=true delivers 0-8999 silence 3000 12000-29999, lost 3000, truncated 0, ending <nil>
+size-long-exact media seek 100 landed 100, then 100-4195 ending <nil>
+size-long-exact media seek 7510 landed 7510, then 7510-8999 silence 2606 ending <nil>
+size-long-exact media seek 10510 landed 10510, then silence 1490 12000-14605 ending <nil>
+size-long-exact media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-long-exact media seek 30005 landed 30000, then  ending <nil>
+size-short open samples=30000 exact=true truncated=0
+size-short read p0 0 1500 names 0-1499
+size-short read p1 1500 1500 names 1500-2999
+size-short read p2 3000 1500 names 3000-4499
+size-short read p3 4500 1500 names 4500-5999
+size-short read p4 6000 1500 names 6000-7499
+size-short read p5 7500 1500 names 7500-8999
+size-short read p6 9000 1500 names 9000-10499
+size-short read p7 10500 1500 names 10500-11999
+size-short read p8 12000 1500 names 12000-13499
+size-short read p9 13500 1500 names 13500-14999
+size-short read p10 15000 1500 names 15000-16499
+size-short read p11 16500 1500 names 16500-17999
+size-short read p12 18000 1500 names 18000-19499
+size-short read p13 19500 1500 names 19500-20999
+size-short read p14 21000 1500 names 21000-22499
+size-short read p15 22500 1500 names 22500-23999
+size-short read p16 24000 1500 names 24000-25499
+size-short read p17 25500 1500 names 25500-26999
+size-short read p18 27000 1500 names 27000-28499
+size-short read p19 28500 1500 names 28500-29999
+size-short after the read samples=30000 exact=true truncated=0
+size-short read w0 damage at 20956: a block of 1500 samples states 100 bytes and runs to the block behind it; read as 5998
+size-short seek 100 landed 0, then 0 1500 names 0-1499
+size-short seek 7510 landed 7500, then 7500 1500 names 7500-8999
+size-short seek 10510 landed 10500, then 10500 1500 names 10500-11999
+size-short seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-short seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-short measure 30000 (<nil>)
+size-short media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+size-short media seek 100 landed 100, then 100-4195 ending <nil>
+size-short media seek 7510 landed 7510, then 7510-11605 ending <nil>
+size-short media seek 10510 landed 10510, then 10510-14605 ending <nil>
+size-short media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-short media seek 30005 landed 30000, then  ending <nil>
+size-past open samples=30000 exact=true truncated=0
+size-past read p0 0 1500 names 0-1499
+size-past read p1 1500 1500 names 1500-2999
+size-past read p2 3000 1500 names 3000-4499
+size-past read p3 4500 1500 names 4500-5999
+size-past read p4 6000 1500 names 6000-7499
+size-past read p5 7500 1500 names 7500-8999
+size-past read p6 9000 1500 names 9000-10499
+size-past read p7 10500 1500 names 10500-11999
+size-past read p8 12000 1500 names 12000-13499
+size-past read p9 13500 1500 names 13500-14999
+size-past read p10 15000 1500 names 15000-16499
+size-past read p11 16500 1500 names 16500-17999
+size-past read p12 18000 1500 names 18000-19499
+size-past read p13 19500 1500 names 19500-20999
+size-past read p14 21000 1500 names 21000-22499
+size-past read p15 22500 1500 names 22500-23999
+size-past read p16 24000 1500 names 24000-25499
+size-past read p17 25500 1500 names 25500-26999
+size-past read p18 27000 1500 names 27000-28499
+size-past read p19 28500 1500 names 28500-29999
+size-past after the read samples=30000 exact=true truncated=0
+size-past read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+size-past seek 100 landed 0, then 0 1500 names 0-1499
+size-past seek 7510 landed 7500, then 7500 1500 names 7500-8999
+size-past seek 10510 landed 10500, then 10500 1500 names 10500-11999
+size-past seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-past seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-past measure 30000 (<nil>)
+size-past media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+size-past media seek 100 landed 100, then 100-4195 ending <nil>
+size-past media seek 7510 landed 7510, then 7510-11605 ending <nil>
+size-past media seek 10510 landed 10510, then 10510-14605 ending <nil>
+size-past media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-past media seek 30005 landed 30000, then  ending <nil>
+header-zeroed open samples=30000 exact=true truncated=0
+header-zeroed read p0 0 1500 names 0-1499
+header-zeroed read p1 1500 1500 names 1500-2999
+header-zeroed read p2 3000 1500 names 3000-4499
+header-zeroed read p3 4500 1500 names 4500-5999
+header-zeroed read p4 6000 1500 names 6000-7499
+header-zeroed read p5 9000 1500 lost=1500 names 9000-10499
+header-zeroed read p6 10500 1500 names 10500-11999
+header-zeroed read p7 12000 1500 names 12000-13499
+header-zeroed read p8 13500 1500 names 13500-14999
+header-zeroed read p9 15000 1500 names 15000-16499
+header-zeroed read p10 16500 1500 names 16500-17999
+header-zeroed read p11 18000 1500 names 18000-19499
+header-zeroed read p12 19500 1500 names 19500-20999
+header-zeroed read p13 21000 1500 names 21000-22499
+header-zeroed read p14 22500 1500 names 22500-23999
+header-zeroed read p15 24000 1500 names 24000-25499
+header-zeroed read p16 25500 1500 names 25500-26999
+header-zeroed read p17 27000 1500 names 27000-28499
+header-zeroed read p18 28500 1500 names 28500-29999
+header-zeroed after the read samples=30000 exact=true truncated=0
+header-zeroed read w0 damage at 20956: 5998 unparsable bytes between blocks: 1500 samples lost
+header-zeroed seek 100 landed 0, then 0 1500 names 0-1499
+header-zeroed seek 7510 landed 6000, then 6000 1500 names 6000-7499
+header-zeroed seek 10510 landed 10500, then 10500 1500 names 10500-11999
+header-zeroed seek 28510 landed 28500, then 28500 1500 names 28500-29999
+header-zeroed seek 30005 landed 28500, then 28500 1500 names 28500-29999
+header-zeroed measure 30000 (<nil>)
+header-zeroed media samples=30000 exact=true delivers 0-7499 silence 1500 9000-29999, lost 1500, truncated 0, ending <nil>
+header-zeroed media seek 100 landed 100, then 100-4195 ending <nil>
+header-zeroed media seek 7510 landed 7510, then silence 1490 9000-11605 ending <nil>
+header-zeroed media seek 10510 landed 10510, then 10510-14605 ending <nil>
+header-zeroed media seek 28510 landed 28510, then 28510-29999 ending <nil>
+header-zeroed media seek 30005 landed 30000, then  ending <nil>
+body-flipped open samples=30000 exact=true truncated=0
+body-flipped read p0 0 1500 names 0-1499
+body-flipped read p1 1500 1500 names 1500-2999
+body-flipped read p2 3000 1500 names 3000-4499
+body-flipped read p3 4500 1500 names 4500-5999
+body-flipped read p4 6000 1500 names 6000-7499
+body-flipped read p5 7500 1500 names undecodable
+body-flipped read p6 9000 1500 names 9000-10499
+body-flipped read p7 10500 1500 names 10500-11999
+body-flipped read p8 12000 1500 names 12000-13499
+body-flipped read p9 13500 1500 names 13500-14999
+body-flipped read p10 15000 1500 names 15000-16499
+body-flipped read p11 16500 1500 names 16500-17999
+body-flipped read p12 18000 1500 names 18000-19499
+body-flipped read p13 19500 1500 names 19500-20999
+body-flipped read p14 21000 1500 names 21000-22499
+body-flipped read p15 22500 1500 names 22500-23999
+body-flipped read p16 24000 1500 names 24000-25499
+body-flipped read p17 25500 1500 names 25500-26999
+body-flipped read p18 27000 1500 names 27000-28499
+body-flipped read p19 28500 1500 names 28500-29999
+body-flipped after the read samples=30000 exact=true truncated=0
+body-flipped seek 100 landed 0, then 0 1500 names 0-1499
+body-flipped seek 7510 landed 7500, then 7500 1500 names undecodable
+body-flipped seek 10510 landed 10500, then 10500 1500 names 10500-11999
+body-flipped seek 28510 landed 28500, then 28500 1500 names 28500-29999
+body-flipped seek 30005 landed 28500, then 28500 1500 names 28500-29999
+body-flipped measure 30000 (<nil>)
+body-flipped media samples=30000 exact=true delivers 0-7499, lost 0, truncated 0, ending wavpack: block at sample 7500 fails its CRC
+body-flipped media seek 100 landed 100, then 100-4195 ending <nil>
+body-flipped media seek 7510 refused: wavpack: block at sample 7500 fails its CRC
+body-flipped media seek 10510 landed 10510, then 10510-14605 ending <nil>
+body-flipped media seek 28510 landed 28510, then 28510-29999 ending <nil>
+body-flipped media seek 30005 landed 30000, then  ending <nil>
+marker-flipped open samples=30000 exact=true truncated=0
+marker-flipped read p0 0 1500 names 0-1499
+marker-flipped read p1 1500 1500 names 1500-2999
+marker-flipped read p2 3000 1500 names 3000-4499
+marker-flipped read p3 4500 1500 names 4500-5999
+marker-flipped read p4 6000 1500 names 6000-7499
+marker-flipped read p5 9000 1500 lost=1500 names 9000-10499
+marker-flipped read p6 10500 1500 names 10500-11999
+marker-flipped read p7 12000 1500 names 12000-13499
+marker-flipped read p8 13500 1500 names 13500-14999
+marker-flipped read p9 15000 1500 names 15000-16499
+marker-flipped read p10 16500 1500 names 16500-17999
+marker-flipped read p11 18000 1500 names 18000-19499
+marker-flipped read p12 19500 1500 names 19500-20999
+marker-flipped read p13 21000 1500 names 21000-22499
+marker-flipped read p14 22500 1500 names 22500-23999
+marker-flipped read p15 24000 1500 names 24000-25499
+marker-flipped read p16 25500 1500 names 25500-26999
+marker-flipped read p17 27000 1500 names 27000-28499
+marker-flipped read p18 28500 1500 names 28500-29999
+marker-flipped after the read samples=30000 exact=true truncated=0
+marker-flipped read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+marker-flipped read w1 damage at 20956: a block of 1500 samples read past a damaged marker or size does not decode: 1500 samples lost
+marker-flipped seek 100 landed 0, then 0 1500 names 0-1499
+marker-flipped seek 7510 landed 7500, then 9000 1500 lost=1500 names 9000-10499
+marker-flipped seek 10510 landed 10500, then 10500 1500 names 10500-11999
+marker-flipped seek 28510 landed 28500, then 28500 1500 names 28500-29999
+marker-flipped seek 30005 landed 28500, then 28500 1500 names 28500-29999
+marker-flipped measure 30000 (<nil>)
+marker-flipped media samples=30000 exact=true delivers 0-7499 silence 1500 9000-29999, lost 1500, truncated 0, ending <nil>
+marker-flipped media seek 100 landed 100, then 100-4195 ending <nil>
+marker-flipped media seek 7510 landed 7510, then silence 1490 9000-11605 ending <nil>
+marker-flipped media seek 10510 landed 10510, then 10510-14605 ending <nil>
+marker-flipped media seek 28510 landed 28510, then 28510-29999 ending <nil>
+marker-flipped media seek 30005 landed 30000, then  ending <nil>
+size-short-flipped open samples=30000 exact=true truncated=0
+size-short-flipped read p0 0 1500 names 0-1499
+size-short-flipped read p1 1500 1500 names 1500-2999
+size-short-flipped read p2 3000 1500 names 3000-4499
+size-short-flipped read p3 4500 1500 names 4500-5999
+size-short-flipped read p4 6000 1500 names 6000-7499
+size-short-flipped read p5 9000 1500 lost=1500 names 9000-10499
+size-short-flipped read p6 10500 1500 names 10500-11999
+size-short-flipped read p7 12000 1500 names 12000-13499
+size-short-flipped read p8 13500 1500 names 13500-14999
+size-short-flipped read p9 15000 1500 names 15000-16499
+size-short-flipped read p10 16500 1500 names 16500-17999
+size-short-flipped read p11 18000 1500 names 18000-19499
+size-short-flipped read p12 19500 1500 names 19500-20999
+size-short-flipped read p13 21000 1500 names 21000-22499
+size-short-flipped read p14 22500 1500 names 22500-23999
+size-short-flipped read p15 24000 1500 names 24000-25499
+size-short-flipped read p16 25500 1500 names 25500-26999
+size-short-flipped read p17 27000 1500 names 27000-28499
+size-short-flipped read p18 28500 1500 names 28500-29999
+size-short-flipped after the read samples=30000 exact=true truncated=0
+size-short-flipped read w0 damage at 20956: a block of 1500 samples states 100 bytes and does not decode as stated or as the bytes to the block behind it: 1500 samples lost
+size-short-flipped seek 100 landed 0, then 0 1500 names 0-1499
+size-short-flipped seek 7510 landed 7500, then 9000 1500 lost=1500 names 9000-10499
+size-short-flipped seek 10510 landed 10500, then 10500 1500 names 10500-11999
+size-short-flipped seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-short-flipped seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-short-flipped measure 30000 (<nil>)
+size-short-flipped media samples=30000 exact=true delivers 0-7499 silence 1500 9000-29999, lost 1500, truncated 0, ending <nil>
+size-short-flipped media seek 100 landed 100, then 100-4195 ending <nil>
+size-short-flipped media seek 7510 landed 7510, then silence 1490 9000-11605 ending <nil>
+size-short-flipped media seek 10510 landed 10510, then 10510-14605 ending <nil>
+size-short-flipped media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-short-flipped media seek 30005 landed 30000, then  ending <nil>
+size-long-flipped open samples=30000 exact=true truncated=0
+size-long-flipped read p0 0 1500 names 0-1499
+size-long-flipped read p1 1500 1500 names 1500-2999
+size-long-flipped read p2 3000 1500 names 3000-4499
+size-long-flipped read p3 4500 1500 names 4500-5999
+size-long-flipped read p4 6000 1500 names 6000-7499
+size-long-flipped read p5 9000 1500 lost=1500 names 9000-10499
+size-long-flipped read p6 10500 1500 names 10500-11999
+size-long-flipped read p7 12000 1500 names 12000-13499
+size-long-flipped read p8 13500 1500 names 13500-14999
+size-long-flipped read p9 15000 1500 names 15000-16499
+size-long-flipped read p10 16500 1500 names 16500-17999
+size-long-flipped read p11 18000 1500 names 18000-19499
+size-long-flipped read p12 19500 1500 names 19500-20999
+size-long-flipped read p13 21000 1500 names 21000-22499
+size-long-flipped read p14 22500 1500 names 22500-23999
+size-long-flipped read p15 24000 1500 names 24000-25499
+size-long-flipped read p16 25500 1500 names 25500-26999
+size-long-flipped read p17 27000 1500 names 27000-28499
+size-long-flipped read p18 28500 1500 names 28500-29999
+size-long-flipped after the read samples=30000 exact=true truncated=0
+size-long-flipped read w0 damage at 20956: a block of 1500 samples states 18060 bytes and does not decode as stated or as the bytes to the block behind it: 1500 samples lost
+size-long-flipped seek 100 landed 0, then 0 1500 names 0-1499
+size-long-flipped seek 7510 landed 7500, then 9000 1500 lost=1500 names 9000-10499
+size-long-flipped seek 10510 landed 10500, then 10500 1500 names 10500-11999
+size-long-flipped seek 28510 landed 28500, then 28500 1500 names 28500-29999
+size-long-flipped seek 30005 landed 28500, then 28500 1500 names 28500-29999
+size-long-flipped measure 30000 (<nil>)
+size-long-flipped media samples=30000 exact=true delivers 0-7499 silence 1500 9000-29999, lost 1500, truncated 0, ending <nil>
+size-long-flipped media seek 100 landed 100, then 100-4195 ending <nil>
+size-long-flipped media seek 7510 landed 7510, then silence 1490 9000-11605 ending <nil>
+size-long-flipped media seek 10510 landed 10510, then 10510-14605 ending <nil>
+size-long-flipped media seek 28510 landed 28510, then 28510-29999 ending <nil>
+size-long-flipped media seek 30005 landed 30000, then  ending <nil>
+junk-10 open samples=30000 exact=true truncated=0
+junk-10 read p0 0 1500 names 0-1499
+junk-10 read p1 1500 1500 names 1500-2999
+junk-10 read p2 3000 1500 names 3000-4499
+junk-10 read p3 4500 1500 names 4500-5999
+junk-10 read p4 6000 1500 names 6000-7499
+junk-10 read p5 7500 1500 names 7500-8999
+junk-10 read p6 9000 1500 names 9000-10499
+junk-10 read p7 10500 1500 names 10500-11999
+junk-10 read p8 12000 1500 names 12000-13499
+junk-10 read p9 13500 1500 names 13500-14999
+junk-10 read p10 15000 1500 names 15000-16499
+junk-10 read p11 16500 1500 names 16500-17999
+junk-10 read p12 18000 1500 names 18000-19499
+junk-10 read p13 19500 1500 names 19500-20999
+junk-10 read p14 21000 1500 names 21000-22499
+junk-10 read p15 22500 1500 names 22500-23999
+junk-10 read p16 24000 1500 names 24000-25499
+junk-10 read p17 25500 1500 names 25500-26999
+junk-10 read p18 27000 1500 names 27000-28499
+junk-10 read p19 28500 1500 names 28500-29999
+junk-10 after the read samples=30000 exact=true truncated=0
+junk-10 read w0 damage at 26954: 10 unparsable bytes between blocks
+junk-10 seek 100 landed 0, then 0 1500 names 0-1499
+junk-10 seek 7510 landed 7500, then 7500 1500 names 7500-8999
+junk-10 seek 10510 landed 10500, then 10500 1500 names 10500-11999
+junk-10 seek 28510 landed 28500, then 28500 1500 names 28500-29999
+junk-10 seek 30005 landed 28500, then 28500 1500 names 28500-29999
+junk-10 measure 30000 (<nil>)
+junk-10 media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+junk-10 media seek 100 landed 100, then 100-4195 ending <nil>
+junk-10 media seek 7510 landed 7510, then 7510-11605 ending <nil>
+junk-10 media seek 10510 landed 10510, then 10510-14605 ending <nil>
+junk-10 media seek 28510 landed 28510, then 28510-29999 ending <nil>
+junk-10 media seek 30005 landed 30000, then  ending <nil>
+junk-32 open samples=30000 exact=true truncated=0
+junk-32 read p0 0 1500 names 0-1499
+junk-32 read p1 1500 1500 names 1500-2999
+junk-32 read p2 3000 1500 names 3000-4499
+junk-32 read p3 4500 1500 names 4500-5999
+junk-32 read p4 6000 1500 names 6000-7499
+junk-32 read p5 7500 1500 names 7500-8999
+junk-32 read p6 9000 1500 names 9000-10499
+junk-32 read p7 10500 1500 names 10500-11999
+junk-32 read p8 12000 1500 names 12000-13499
+junk-32 read p9 13500 1500 names 13500-14999
+junk-32 read p10 15000 1500 names 15000-16499
+junk-32 read p11 16500 1500 names 16500-17999
+junk-32 read p12 18000 1500 names 18000-19499
+junk-32 read p13 19500 1500 names 19500-20999
+junk-32 read p14 21000 1500 names 21000-22499
+junk-32 read p15 22500 1500 names 22500-23999
+junk-32 read p16 24000 1500 names 24000-25499
+junk-32 read p17 25500 1500 names 25500-26999
+junk-32 read p18 27000 1500 names 27000-28499
+junk-32 read p19 28500 1500 names 28500-29999
+junk-32 after the read samples=30000 exact=true truncated=0
+junk-32 read w0 damage at 26954: 32 unparsable bytes between blocks
+junk-32 seek 100 landed 0, then 0 1500 names 0-1499
+junk-32 seek 7510 landed 7500, then 7500 1500 names 7500-8999
+junk-32 seek 10510 landed 10500, then 10500 1500 names 10500-11999
+junk-32 seek 28510 landed 28500, then 28500 1500 names 28500-29999
+junk-32 seek 30005 landed 28500, then 28500 1500 names 28500-29999
+junk-32 measure 30000 (<nil>)
+junk-32 media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+junk-32 media seek 100 landed 100, then 100-4195 ending <nil>
+junk-32 media seek 7510 landed 7510, then 7510-11605 ending <nil>
+junk-32 media seek 10510 landed 10510, then 10510-14605 ending <nil>
+junk-32 media seek 28510 landed 28510, then 28510-29999 ending <nil>
+junk-32 media seek 30005 landed 30000, then  ending <nil>
+marker-junk-32 open samples=30000 exact=true truncated=0
+marker-junk-32 read p0 0 1500 names 0-1499
+marker-junk-32 read p1 1500 1500 names 1500-2999
+marker-junk-32 read p2 3000 1500 names 3000-4499
+marker-junk-32 read p3 4500 1500 names 4500-5999
+marker-junk-32 read p4 6000 1500 names 6000-7499
+marker-junk-32 read p5 7500 1500 names 7500-8999
+marker-junk-32 read p6 9000 1500 names 9000-10499
+marker-junk-32 read p7 10500 1500 names 10500-11999
+marker-junk-32 read p8 12000 1500 names 12000-13499
+marker-junk-32 read p9 13500 1500 names 13500-14999
+marker-junk-32 read p10 15000 1500 names 15000-16499
+marker-junk-32 read p11 16500 1500 names 16500-17999
+marker-junk-32 read p12 18000 1500 names 18000-19499
+marker-junk-32 read p13 19500 1500 names 19500-20999
+marker-junk-32 read p14 21000 1500 names 21000-22499
+marker-junk-32 read p15 22500 1500 names 22500-23999
+marker-junk-32 read p16 24000 1500 names 24000-25499
+marker-junk-32 read p17 25500 1500 names 25500-26999
+marker-junk-32 read p18 27000 1500 names 27000-28499
+marker-junk-32 read p19 28500 1500 names 28500-29999
+marker-junk-32 after the read samples=30000 exact=true truncated=0
+marker-junk-32 read w0 damage at 20956: a block of 1500 samples opens with a damaged marker or size
+marker-junk-32 read w1 damage at 26954: 32 unparsable bytes between blocks
+marker-junk-32 seek 100 landed 0, then 0 1500 names 0-1499
+marker-junk-32 seek 7510 landed 7500, then 7500 1500 names 7500-8999
+marker-junk-32 seek 10510 landed 10500, then 10500 1500 names 10500-11999
+marker-junk-32 seek 28510 landed 28500, then 28500 1500 names 28500-29999
+marker-junk-32 seek 30005 landed 28500, then 28500 1500 names 28500-29999
+marker-junk-32 measure 30000 (<nil>)
+marker-junk-32 media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+marker-junk-32 media seek 100 landed 100, then 100-4195 ending <nil>
+marker-junk-32 media seek 7510 landed 7510, then 7510-11605 ending <nil>
+marker-junk-32 media seek 10510 landed 10510, then 10510-14605 ending <nil>
+marker-junk-32 media seek 28510 landed 28510, then 28510-29999 ending <nil>
+marker-junk-32 media seek 30005 landed 30000, then  ending <nil>
+last-marker open samples=30000 exact=true truncated=0
+last-marker read p0 0 1500 names 0-1499
+last-marker read p1 1500 1500 names 1500-2999
+last-marker read p2 3000 1500 names 3000-4499
+last-marker read p3 4500 1500 names 4500-5999
+last-marker read p4 6000 1500 names 6000-7499
+last-marker read p5 7500 1500 names 7500-8999
+last-marker read p6 9000 1500 names 9000-10499
+last-marker read p7 10500 1500 names 10500-11999
+last-marker read p8 12000 1500 names 12000-13499
+last-marker read p9 13500 1500 names 13500-14999
+last-marker read p10 15000 1500 names 15000-16499
+last-marker read p11 16500 1500 names 16500-17999
+last-marker read p12 18000 1500 names 18000-19499
+last-marker read p13 19500 1500 names 19500-20999
+last-marker read p14 21000 1500 names 21000-22499
+last-marker read p15 22500 1500 names 22500-23999
+last-marker read p16 24000 1500 names 24000-25499
+last-marker read p17 25500 1500 names 25500-26999
+last-marker read p18 27000 1500 names 27000-28499
+last-marker read p19 28500 1500 names 28500-29999
+last-marker after the read samples=30000 exact=true truncated=0
+last-marker read w0 damage at 105062: a block of 1500 samples opens with a damaged marker or size
+last-marker seek 100 landed 0, then 0 1500 names 0-1499
+last-marker seek 7510 landed 7500, then 7500 1500 names 7500-8999
+last-marker seek 10510 landed 10500, then 10500 1500 names 10500-11999
+last-marker seek 28510 landed 28500, then 28500 1500 names 28500-29999
+last-marker seek 30005 landed 28500, then 28500 1500 names 28500-29999
+last-marker measure 30000 (<nil>)
+last-marker media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+last-marker media seek 100 landed 100, then 100-4195 ending <nil>
+last-marker media seek 7510 landed 7510, then 7510-11605 ending <nil>
+last-marker media seek 10510 landed 10510, then 10510-14605 ending <nil>
+last-marker media seek 28510 landed 28510, then 28510-29999 ending <nil>
+last-marker media seek 30005 landed 30000, then  ending <nil>
+last-size-short open samples=-1 exact=false truncated=0
+last-size-short read p0 0 1500 names 0-1499
+last-size-short read p1 1500 1500 names 1500-2999
+last-size-short read p2 3000 1500 names 3000-4499
+last-size-short read p3 4500 1500 names 4500-5999
+last-size-short read p4 6000 1500 names 6000-7499
+last-size-short read p5 7500 1500 names 7500-8999
+last-size-short read p6 9000 1500 names 9000-10499
+last-size-short read p7 10500 1500 names 10500-11999
+last-size-short read p8 12000 1500 names 12000-13499
+last-size-short read p9 13500 1500 names 13500-14999
+last-size-short read p10 15000 1500 names 15000-16499
+last-size-short read p11 16500 1500 names 16500-17999
+last-size-short read p12 18000 1500 names 18000-19499
+last-size-short read p13 19500 1500 names 19500-20999
+last-size-short read p14 21000 1500 names 21000-22499
+last-size-short read p15 22500 1500 names 22500-23999
+last-size-short read p16 24000 1500 names 24000-25499
+last-size-short read p17 25500 1500 names 25500-26999
+last-size-short read p18 27000 1500 names 27000-28499
+last-size-short read p19 28500 1500 names 28500-29999
+last-size-short after the read samples=-1 exact=false truncated=0
+last-size-short read w0 damage at 105062: a block of 1500 samples states 100 bytes and runs to the end of the data; read as 6024
+last-size-short seek 100 landed 0, then 0 1500 names 0-1499
+last-size-short seek 7510 landed 7500, then 7500 1500 names 7500-8999
+last-size-short seek 10510 landed 10500, then 10500 1500 names 10500-11999
+last-size-short seek 28510 landed 28500, then 28500 1500 names 28500-29999
+last-size-short seek 30005 landed 28500, then 28500 1500 names 28500-29999
+last-size-short measure 30000 (<nil>)
+last-size-short media samples=-1 exact=false delivers 0-29999, lost 0, truncated 0, ending <nil>
+last-size-short media seek 100 landed 100, then 100-4195 ending <nil>
+last-size-short media seek 7510 landed 7510, then 7510-11605 ending <nil>
+last-size-short media seek 10510 landed 10510, then 10510-14605 ending <nil>
+last-size-short media seek 28510 landed 28510, then 28510-29999 ending <nil>
+last-size-short media seek 30005 landed 30000, then  ending <nil>
+last-size-past open samples=30000 exact=true truncated=0
+last-size-past read p0 0 1500 names 0-1499
+last-size-past read p1 1500 1500 names 1500-2999
+last-size-past read p2 3000 1500 names 3000-4499
+last-size-past read p3 4500 1500 names 4500-5999
+last-size-past read p4 6000 1500 names 6000-7499
+last-size-past read p5 7500 1500 names 7500-8999
+last-size-past read p6 9000 1500 names 9000-10499
+last-size-past read p7 10500 1500 names 10500-11999
+last-size-past read p8 12000 1500 names 12000-13499
+last-size-past read p9 13500 1500 names 13500-14999
+last-size-past read p10 15000 1500 names 15000-16499
+last-size-past read p11 16500 1500 names 16500-17999
+last-size-past read p12 18000 1500 names 18000-19499
+last-size-past read p13 19500 1500 names 19500-20999
+last-size-past read p14 21000 1500 names 21000-22499
+last-size-past read p15 22500 1500 names 22500-23999
+last-size-past read p16 24000 1500 names 24000-25499
+last-size-past read p17 25500 1500 names 25500-26999
+last-size-past read p18 27000 1500 names 27000-28499
+last-size-past read p19 28500 1500 names 28500-29999
+last-size-past after the read samples=30000 exact=true truncated=0
+last-size-past read w0 damage at 105062: a block of 1500 samples opens with a damaged marker or size
+last-size-past seek 100 landed 0, then 0 1500 names 0-1499
+last-size-past seek 7510 landed 7500, then 7500 1500 names 7500-8999
+last-size-past seek 10510 landed 10500, then 10500 1500 names 10500-11999
+last-size-past seek 28510 landed 27000, then 27000 1500 names 27000-28499
+last-size-past seek 30005 landed 27000, then 27000 1500 names 27000-28499
+last-size-past measure 30000 (<nil>)
+last-size-past media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+last-size-past media seek 100 landed 100, then 100-4195 ending <nil>
+last-size-past media seek 7510 landed 7510, then 7510-11605 ending <nil>
+last-size-past media seek 10510 landed 10510, then 10510-14605 ending <nil>
+last-size-past media seek 28510 landed 28510, then 28510-29999 ending <nil>
+last-size-past media seek 30005 landed 30000, then  ending <nil>
+last-marker-flipped open samples=28500 exact=true truncated=0
+last-marker-flipped read p0 0 1500 names 0-1499
+last-marker-flipped read p1 1500 1500 names 1500-2999
+last-marker-flipped read p2 3000 1500 names 3000-4499
+last-marker-flipped read p3 4500 1500 names 4500-5999
+last-marker-flipped read p4 6000 1500 names 6000-7499
+last-marker-flipped read p5 7500 1500 names 7500-8999
+last-marker-flipped read p6 9000 1500 names 9000-10499
+last-marker-flipped read p7 10500 1500 names 10500-11999
+last-marker-flipped read p8 12000 1500 names 12000-13499
+last-marker-flipped read p9 13500 1500 names 13500-14999
+last-marker-flipped read p10 15000 1500 names 15000-16499
+last-marker-flipped read p11 16500 1500 names 16500-17999
+last-marker-flipped read p12 18000 1500 names 18000-19499
+last-marker-flipped read p13 19500 1500 names 19500-20999
+last-marker-flipped read p14 21000 1500 names 21000-22499
+last-marker-flipped read p15 22500 1500 names 22500-23999
+last-marker-flipped read p16 24000 1500 names 24000-25499
+last-marker-flipped read p17 25500 1500 names 25500-26999
+last-marker-flipped read p18 27000 1500 names 27000-28499
+last-marker-flipped after the read samples=28500 exact=true truncated=0
+last-marker-flipped read w0 damage at 105062: a block of 1500 samples opens with a damaged marker or size
+last-marker-flipped read w1 damage at 105062: a block of 1500 samples read past a damaged marker or size does not decode: 1500 samples lost
+last-marker-flipped seek 100 landed 0, then 0 1500 names 0-1499
+last-marker-flipped seek 7510 landed 7500, then 7500 1500 names 7500-8999
+last-marker-flipped seek 10510 landed 10500, then 10500 1500 names 10500-11999
+last-marker-flipped seek 28510 landed 28500, then the end
+last-marker-flipped seek 30005 landed 28500, then the end
+last-marker-flipped measure 28500 (<nil>)
+last-marker-flipped media samples=28500 exact=true delivers 0-28499, lost 0, truncated 0, ending <nil>
+last-marker-flipped media seek 100 landed 100, then 100-4195 ending <nil>
+last-marker-flipped media seek 7510 landed 7510, then 7510-11605 ending <nil>
+last-marker-flipped media seek 10510 landed 10510, then 10510-14605 ending <nil>
+last-marker-flipped media seek 28510 landed 28500, then  ending <nil>
+last-marker-flipped media seek 30005 landed 28500, then  ending <nil>
+first-size open samples=30000 exact=true truncated=0
+first-size read p0 0 1500 names 0-1499
+first-size read p1 1500 1500 names 1500-2999
+first-size read p2 3000 1500 names 3000-4499
+first-size read p3 4500 1500 names 4500-5999
+first-size read p4 6000 1500 names 6000-7499
+first-size read p5 7500 1500 names 7500-8999
+first-size read p6 9000 1500 names 9000-10499
+first-size read p7 10500 1500 names 10500-11999
+first-size read p8 12000 1500 names 12000-13499
+first-size read p9 13500 1500 names 13500-14999
+first-size read p10 15000 1500 names 15000-16499
+first-size read p11 16500 1500 names 16500-17999
+first-size read p12 18000 1500 names 18000-19499
+first-size read p13 19500 1500 names 19500-20999
+first-size read p14 21000 1500 names 21000-22499
+first-size read p15 22500 1500 names 22500-23999
+first-size read p16 24000 1500 names 24000-25499
+first-size read p17 25500 1500 names 25500-26999
+first-size read p18 27000 1500 names 27000-28499
+first-size read p19 28500 1500 names 28500-29999
+first-size after the read samples=30000 exact=true truncated=0
+first-size read w0 damage at 0: a block of 1500 samples opens with a damaged marker or size
+first-size seek 100 landed 0, then 0 1500 names 0-1499
+first-size seek 7510 landed 7500, then 7500 1500 names 7500-8999
+first-size seek 10510 landed 10500, then 10500 1500 names 10500-11999
+first-size seek 28510 landed 28500, then 28500 1500 names 28500-29999
+first-size seek 30005 landed 28500, then 28500 1500 names 28500-29999
+first-size measure 30000 (<nil>)
+first-size media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+first-size media seek 100 landed 100, then 100-4195 ending <nil>
+first-size media seek 7510 landed 7510, then 7510-11605 ending <nil>
+first-size media seek 10510 landed 10510, then 10510-14605 ending <nil>
+first-size media seek 28510 landed 28510, then 28510-29999 ending <nil>
+first-size media seek 30005 landed 30000, then  ending <nil>
+first-marker open refused malformed-input: wavpack: not a WavPack file
+first-marker-behind-a-tag open samples=30000 exact=true truncated=0
+first-marker-behind-a-tag read p0 0 1500 names 0-1499
+first-marker-behind-a-tag read p1 1500 1500 names 1500-2999
+first-marker-behind-a-tag read p2 3000 1500 names 3000-4499
+first-marker-behind-a-tag read p3 4500 1500 names 4500-5999
+first-marker-behind-a-tag read p4 6000 1500 names 6000-7499
+first-marker-behind-a-tag read p5 7500 1500 names 7500-8999
+first-marker-behind-a-tag read p6 9000 1500 names 9000-10499
+first-marker-behind-a-tag read p7 10500 1500 names 10500-11999
+first-marker-behind-a-tag read p8 12000 1500 names 12000-13499
+first-marker-behind-a-tag read p9 13500 1500 names 13500-14999
+first-marker-behind-a-tag read p10 15000 1500 names 15000-16499
+first-marker-behind-a-tag read p11 16500 1500 names 16500-17999
+first-marker-behind-a-tag read p12 18000 1500 names 18000-19499
+first-marker-behind-a-tag read p13 19500 1500 names 19500-20999
+first-marker-behind-a-tag read p14 21000 1500 names 21000-22499
+first-marker-behind-a-tag read p15 22500 1500 names 22500-23999
+first-marker-behind-a-tag read p16 24000 1500 names 24000-25499
+first-marker-behind-a-tag read p17 25500 1500 names 25500-26999
+first-marker-behind-a-tag read p18 27000 1500 names 27000-28499
+first-marker-behind-a-tag read p19 28500 1500 names 28500-29999
+first-marker-behind-a-tag after the read samples=30000 exact=true truncated=0
+first-marker-behind-a-tag read w0 damage at 10: a block of 1500 samples opens with a damaged marker or size
+first-marker-behind-a-tag seek 100 landed 0, then 0 1500 names 0-1499
+first-marker-behind-a-tag seek 7510 landed 7500, then 7500 1500 names 7500-8999
+first-marker-behind-a-tag seek 10510 landed 10500, then 10500 1500 names 10500-11999
+first-marker-behind-a-tag seek 28510 landed 28500, then 28500 1500 names 28500-29999
+first-marker-behind-a-tag seek 30005 landed 28500, then 28500 1500 names 28500-29999
+first-marker-behind-a-tag measure 30000 (<nil>)
+first-marker-behind-a-tag media samples=30000 exact=true delivers 0-29999, lost 0, truncated 0, ending <nil>
+first-marker-behind-a-tag media seek 100 landed 100, then 100-4195 ending <nil>
+first-marker-behind-a-tag media seek 7510 landed 7510, then 7510-11605 ending <nil>
+first-marker-behind-a-tag media seek 10510 landed 10510, then 10510-14605 ending <nil>
+first-marker-behind-a-tag media seek 28510 landed 28510, then 28510-29999 ending <nil>
+first-marker-behind-a-tag media seek 30005 landed 30000, then  ending <nil>

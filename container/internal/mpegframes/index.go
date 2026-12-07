@@ -14,8 +14,14 @@ import (
 // magic moved to 2 when a run with mid-run damage stopped being snapshotted
 // (see Snapshot): a 1 blob may describe such a run with the damage never
 // recorded, and nothing in it can say, so those are declined once and
-// rebuilt by a cold walk.
-const idxMagic = "WXMPAIDX2\x00"
+// rebuilt by a cold walk. It moved to 3 when a joined run stopped being
+// snapshotted for the same reason: its streams are found by the walk, and a 2
+// blob may cover a join a restore would then read as frames.
+const idxMagic = "WXMPAIDX3\x00"
+
+// IndexMagic opens every snapshot blob. Tests build blobs from it, so a bump
+// cannot leave a refusal test passing on the magic alone.
+const IndexMagic = idxMagic
 
 // IdxMinFrames is the snapshot threshold: below this, rebuilding the
 // index costs less than a disk round trip (a header-hop walk covers
@@ -28,7 +34,8 @@ const idxProbes = 8
 
 // Snapshot serializes the index built so far, or returns nil when it is not
 // worth keeping (too small, or unchanged since Restore) or must not be kept:
-// a run the walk stepped over damage inside of. Every other finding survives
+// a run the walk stepped over damage inside of, or one it found a joined
+// stream in, whose trims a restore would not know. Every other finding survives
 // a restore (the head is re-parsed on every open, a declared count is
 // compared at restore, and a run that ended on damage is restored incomplete
 // so the tail re-walks), but the blob has no room for a skip between two
@@ -36,7 +43,7 @@ const idxProbes = 8
 // file where the cold walk reported damage. Such a run re-walks on every
 // open instead, and reports the same finding every time.
 func (w *Walker) Snapshot() []byte {
-	if len(w.idx) < IdxMinFrames || !w.grew || w.skipped {
+	if len(w.idx) < IdxMinFrames || !w.grew || w.skipped || len(w.streams) > 1 || len(w.frees) > w.headFrees {
 		return nil
 	}
 	buf := make([]byte, 0, len(idxMagic)+2+10+len(w.idx)*2)
@@ -108,8 +115,15 @@ func (w *Walker) Restore(blob []byte) bool {
 		prev = pos
 		idx = append(idx, pos)
 	}
-	if idx[0] != w.first {
+	if idx[0] != w.first || len(w.streams) > 1 {
 		return false
+	}
+	// No snapshot covers a join, so a blob reaching one the head names was
+	// not taken from this file.
+	for _, c := range w.chain {
+		if c.off <= idx[len(idx)-1] {
+			return false
+		}
 	}
 	// Sample interior offsets as well as the endpoints: full validation
 	// would cost the walk the sidecar exists to avoid, but eight header
@@ -128,13 +142,14 @@ func (w *Walker) Restore(blob []byte) bool {
 	// has already parsed this header; what is new is its length.
 	last := idx[len(idx)-1]
 	h, ok := w.headerPeek(last)
-	if !ok || last+int64(h.Size()) > w.w.DataEnd() {
+	size := int64(h.SizeWith(int(w.freeAt(int64(len(idx) - 1)))))
+	if !ok || size == 0 || last+size > w.w.DataEnd() {
 		return false
 	}
 	if done {
 		// Trust but verify: if a kin frame parses right after the last
 		// indexed frame, the run continues and done is a lie.
-		if next := last + int64(h.Size()); next <= w.w.DataEnd()-mp3.HeaderLen {
+		if next := last + size; next <= w.w.DataEnd()-mp3.HeaderLen {
 			if _, more := w.headerPeek(next); more {
 				done = false
 			}

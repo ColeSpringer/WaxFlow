@@ -156,9 +156,7 @@ type Demuxer struct {
 	// decides the number split; records counts the Metadata records walked.
 	pairs   pairSeen
 	records int
-	// counted says the header object being read is one the library reads
-	// too; recordsCut that the metadata record cap was met and said so.
-	counted    bool
+	// recordsCut says the metadata record cap was met and said so.
 	recordsCut bool
 	log        diag.Log
 	// chapters is the Marker Object's list, read as stored and moved onto
@@ -741,18 +739,16 @@ func (h headerReader) at(off, n, limit int64) ([]byte, error) {
 // past the cap is skipped with a note rather than refusing the audio. Nothing here descends on a depth the file
 // chooses, and one object budget covers this walk and the Header Extension's.
 //
-// Every child is read whatever the Header Object's count states. The tag
-// library reads only the ones it covers, so values past it do not count
-// toward its number split (pairSeen).
+// Every child is read whatever the Header Object's count states, as the tag
+// library reads them. Bytes at the end too few for an object are damage.
 func (d *Demuxer) walkHeader(end int64) error {
 	h, err := d.newHeaderReader(end)
 	if err != nil {
 		return err
 	}
-	declared := int64(le.Uint32(h.prefix[24:28]))
 	walked := 0
 	off := int64(headerObjectLen)
-	for n := int64(0); end-off >= objectHeaderLen; n++ {
+	for end-off >= objectHeaderLen {
 		if err := d.charge(&walked, off); err != nil {
 			return err
 		}
@@ -770,17 +766,12 @@ func (d *Demuxer) walkHeader(end int64) error {
 		// 24 bytes short of the field it names.
 		bodyOff, bodyLen := off+objectHeaderLen, int64(size)-objectHeaderLen
 		body := func() ([]byte, error) { return h.at(bodyOff, bodyLen, maxHeaderObjectBytes) }
-		// The library reads only the children the count covers (zero is no
-		// limit), so a value past it is one its number split never sees.
-		d.counted = declared == 0 || n < declared
 		// tagBody is body for an object only tags or chapters come from,
 		// which is skipped past the cap.
 		tagBody := func(what string) ([]byte, bool, error) {
 			if bodyLen > maxHeaderObjectBytes {
 				d.note(off, "%s of %d bytes is past the %d-byte cap and is not read", what, size, maxHeaderObjectBytes)
-				if d.counted {
-					d.pairs.blind = true // the library reads it
-				}
+				d.pairs.blind = true // the library reads it
 				return nil, false, nil
 			}
 			b, err := body()
@@ -840,6 +831,9 @@ func (d *Demuxer) walkHeader(end int64) error {
 			}
 		}
 		off += int64(size)
+	}
+	if off < end {
+		return d.warn(off, "%d bytes at the end of the header are too few for an object", end-off)
 	}
 	return nil
 }
@@ -969,7 +963,7 @@ func (d *Demuxer) checkErrorCorrection(b []byte, off int64, number int, tsLen in
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every track. Bump it for a change that makes the demuxer deliver other
 // samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "asf-demux-3"
+const DemuxerVersion = "asf-demux-4"
 
 // selectStream picks the audio stream to decode and wires the track. A file
 // with no decodable stream is refused by name: the codec table exists so a
@@ -1439,18 +1433,16 @@ func (d *Demuxer) packetSendTime(i int64) (int64, bool) {
 // walkHeaderExtension walks the children of the Header Extension whose body is
 // the n bytes at off, by their object headers, for the encryption object that
 // lives there and the Metadata and Metadata Library Objects' tags. It spends
-// the header walk's budget, and descends exactly one level.
+// the header walk's budget, and descends exactly one level. The children run
+// to the end of the object, whatever its data size field states, as the tag
+// library reads them.
 func (d *Demuxer) walkHeaderExtension(h headerReader, off, n int64, walked *int) error {
 	// Reserved GUID (16), reserved word (2), then the data length and data.
 	const prologue = 22
 	if n < prologue {
 		return nil
 	}
-	pro, err := h.at(off, prologue, prologue)
-	if err != nil {
-		return err
-	}
-	at, end := off+prologue, off+prologue+min(int64(le.Uint32(pro[18:])), n-prologue)
+	at, end := off+prologue, off+n
 	for end-at >= objectHeaderLen {
 		if err := d.charge(walked, at); err != nil {
 			return err
@@ -1473,6 +1465,9 @@ func (d *Demuxer) walkHeaderExtension(h headerReader, off, n int64, walked *int)
 			}
 		}
 		at += int64(size)
+	}
+	if at < end {
+		return d.warn(at, "%d bytes at the end of the Header Extension are too few for an object", end-at)
 	}
 	return nil
 }
@@ -1498,9 +1493,7 @@ func (d *Demuxer) parseMetadataRecords(h headerReader, off, n int64) error {
 				d.recordsCut = true
 				d.note(at, "more than %d metadata records; the rest are not read", maxMetadataRecords)
 			}
-			if d.counted {
-				d.pairs.blind = true // the library reads them
-			}
+			d.pairs.blind = true // the library reads them
 			return nil
 		}
 		d.records++
@@ -1528,7 +1521,7 @@ func (d *Demuxer) parseMetadataRecords(h headerReader, off, n int64) error {
 				return err
 			}
 			d.addDescriptor(name, valType, v)
-		} else if key := descriptorKey(name); d.counted && (pairKeys[key] || foldsOntoPair(name)) {
+		} else if key := descriptorKey(name); pairKeys[key] || foldsOntoPair(name) {
 			d.pairs.blind = true // a value only the library reads
 		}
 		at += valLen

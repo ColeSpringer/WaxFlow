@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -478,6 +479,47 @@ func TestTrackForCarriesTheWalksTrims(t *testing.T) {
 	}
 	if track.Padding != MidTrimEndPad {
 		t.Errorf("the memo carries Padding %d, want the final block's %d", track.Padding, MidTrimEndPad)
+	}
+}
+
+// TestTrackForCarriesTheWalksFreeFormat: free-format MP3 frames joined behind
+// frames of stated rates are only a walk's finding, and a measured track
+// brings it into the memo beside the length, so a plan read from the memo
+// declines the copy as the walk's own track does.
+func TestTrackForCarriesTheWalksFreeFormat(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile(testutil.PkgFile("..", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// Each without its metadata frame: 21 frames of 208 bytes, 40 of 653.
+	path := filepath.Join(t.TempDir(), "joined.mp3")
+	if err := os.WriteFile(path, slices.Concat(read("sine-mono-cbr64.mp3")[208:], read("freeformat.mp3")[653:]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, f := trackForFile(t, path, "joined.mp3")
+	info, err := s.eng.Probe(t.Context(), f, f.Ext, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Default().FreeFormat {
+		t.Fatal("the open saw the free format: the test pins nothing")
+	}
+	// No length is stated, so either caller measures.
+	for _, exact := range []bool{false, true} {
+		track, err := s.trackFor(t.Context(), f, exact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !track.SamplesExact || track.Samples != 61*1152 || !track.FreeFormat {
+			t.Errorf("exact %v: the memo holds %d samples (exact %v), free format %v; want %d and the walk's free format",
+				exact, track.Samples, track.SamplesExact, track.FreeFormat, 61*1152)
+		}
+		if plan, err := s.eng.PlanRemux(track, waxflow.TranscodeOptions{Format: "mp3"}); err != nil || plan != nil {
+			t.Errorf("exact %v: PlanRemux of the memo's track = %v, %v; want it declined", exact, plan != nil, err)
+		}
 	}
 }
 

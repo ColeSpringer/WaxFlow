@@ -7,9 +7,9 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/diag"
-	"github.com/colespringer/waxflow/container/internal/id3"
 	"github.com/colespringer/waxflow/container/internal/mpegframes"
 	"github.com/colespringer/waxflow/container/internal/trailer"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -31,7 +31,7 @@ const (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples for a file that has not changed.
-const DemuxerVersion = "mpa-demux-2"
+const DemuxerVersion = "mpa-demux-3"
 
 // Demuxer reads one MP3 track from an elementary stream source.
 type Demuxer struct {
@@ -60,6 +60,7 @@ func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer,
 		// run of NULs behind the frames is recognizedTrailer's to answer.
 		Trailers: trailer.APEv2 | trailer.ID3v1 | trailer.ID3v2 | trailer.Lyrics3,
 		Joined:   true,
+		Free:     true,
 	})
 	if err := d.parse(); err != nil {
 		return nil, err
@@ -90,8 +91,7 @@ func (d *Demuxer) parse() error {
 		off += n
 	}
 
-	tag, _, err := d.walk.Begin(off)
-	if err != nil {
+	if _, _, err := d.walk.Begin(off); err != nil {
 		return err
 	}
 	d.pkts = d.walk.Reader()
@@ -102,14 +102,19 @@ func (d *Demuxer) parse() error {
 		return container.UnusableFormat("mp3", f, err)
 	}
 
-	samples, delay, padding := tag.Gapless(d.walk.SamplesPerFrame())
+	// Files joined end to end play each as it plays alone: the head states
+	// the trims at the joins its byte counts name, and a walk finds the rest
+	// (mpegframes.Walker.Stated).
+	stated := d.walk.Stated()
 	d.track = container.Track{
 		Codec:          codec.MP3,
 		Fmt:            f,
 		DemuxerVersion: DemuxerVersion,
-		Samples:        samples,
-		Delay:          delay,
-		Padding:        padding,
+		Samples:        stated.Samples,
+		Delay:          stated.Delay,
+		Padding:        stated.Padding,
+		MidPadding:     stated.MidPadding,
+		FreeFormat:     d.walk.FreeFormat(),
 		Default:        true,
 	}
 	return nil
@@ -133,8 +138,10 @@ func (d *Demuxer) TruncatedSamples(int) int64 { return d.walk.Truncated() }
 // or NUL padding, possibly stacked. It is what makes a bare stream's end
 // different from a wrapped one's, where the chunk bounds the frames and
 // anything else inside it is damage. The whole tags at the file's end are
-// already peeled off the data (mpegframes.Options.Trailers), so what reaches
-// here is what lies in front of them: padding, or a tag cut short.
+// already peeled off the data (mpegframes.Options.Trailers), and the walk ends
+// at ID3 tags that reach the end where what they hold bears out their sizes
+// (jointtag.Pass), so what reaches here is what lies in front of them:
+// padding, or a tag cut short.
 func (d *Demuxer) recognizedTrailer(off int64) bool {
 	if d.walk.DataEnd()-off > trailerScan {
 		return false

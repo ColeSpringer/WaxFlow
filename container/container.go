@@ -189,10 +189,12 @@ type Track struct {
 	// longer than the last packet is stated that way.
 	Delay   int64
 	Padding int64
-	// MidPadding is the samples a walk found trimmed inside the run, by a
-	// per-packet trim that audio follows (Packet.Padding). It is zero
-	// until a walk has run and on every container that states no trim per
-	// packet, which is all of them but Matroska.
+	// MidPadding is the samples trimmed inside the run by per-packet trims
+	// that audio follows (Packet.Padding, Packet.Skip). Two containers state
+	// them: Matroska, whose walk finds them, so it is zero there until a walk
+	// has run; and a bare MP3 of files joined end to end, which states at
+	// open the trims at the joins its headers name and takes in those a walk
+	// finds. It is zero on every other container.
 	//
 	// It is what a packet copy has to know and a trailer cannot say. The
 	// delivered audio is already right either way (a reader drops each
@@ -203,9 +205,10 @@ type Track struct {
 	// frames back as audio. The copy rung declines on it for every other
 	// destination, and a cut carries the same answer for the trims its kept
 	// packets hold (see MidTrims); the transcode rung, which trims in PCM,
-	// serves what they decline.
+	// serves what they decline. No destination carries a front trim
+	// (Packet.Skip).
 	MidPadding int64
-	// MidTrims lists the trims MidPadding sums, one per packet in stream
+	// MidTrims lists the trims MidPadding sums, one per packet trim in stream
 	// order, each placed on the raw decode timeline (see PacketTrim). A cut
 	// needs the positions and a copy does not: past an inner trim every packet
 	// starts at a grid position minus the trims so far, so a window edge
@@ -221,6 +224,9 @@ type Track struct {
 	// Matroska states its trims on its packets (Packet.Padding), and a
 	// fragmented MP4 whose edit list rounds its length has only a bound for
 	// its end until the fragments are counted. Walk reads them and clears it.
+	// A bare MP3 leaves it false though its head states no total: what a walk
+	// may add there is the trims of files joined on, which a copy refuses
+	// where it meets them (see waxflow's PlanRemux).
 	TrimsUnread bool
 	// SamplesExact marks Samples as an authoritative length rather than a
 	// declared or advisory one: something read the payload and this is what it
@@ -307,13 +313,25 @@ type Track struct {
 	SourceBitDepth int
 	// Default marks the container's designated default track.
 	Default bool
+	// FreeFormat marks MP3 frames of the free format, whose headers state no
+	// bit rate: a frame is as long as every frame of its stream, which only
+	// where its headers stand shows. The MP3 muxer can state no metadata
+	// frame for such frames, so the copy rung declines the track for the
+	// transcode rung, which encodes at a stated rate, and direct play
+	// declines it too. The open sets it from the first frame; a stream
+	// joined on behind frames of stated rates can hold such frames too, and
+	// only a walk sets it for them, so a copy nothing walked refuses at the
+	// first one.
+	FreeFormat bool
 }
 
 // PacketTrim is one trim inside a run: a Packet.Padding on a packet audio
-// follows, placed on the raw decode timeline, which is the sum of every
-// packet's Dur and the timeline a packet grid is laid on. The trimmed samples
-// occupy [Pos, Pos+Samples), the tail of the packet ending at Pos+Samples, so
-// a trim never crosses a packet boundary and Samples never exceeds the packet.
+// follows, or a Packet.Skip, placed on the raw decode timeline, which is the
+// sum of every packet's Dur and the timeline a packet grid is laid on. The
+// trimmed samples occupy [Pos, Pos+Samples), the tail of the packet ending at
+// Pos+Samples for a Padding and the head of the one starting at Pos for a
+// Skip, so a trim never crosses a packet boundary and Samples never exceeds
+// the packet. A packet trimmed whole is a Padding.
 type PacketTrim struct {
 	Pos     int64
 	Samples int64
@@ -384,6 +402,18 @@ type Packet struct {
 	// decline before a packet carrying an inner trim moves (see
 	// Track.MidPadding).
 	Padding int64
+	// Skip is the number of samples at the start of this packet's decoded
+	// output that are not audio: the front trim of an MP3 stream joined onto
+	// another, which opens behind the joint with its own encoder delay. A
+	// reader drops them as it drops Padding, and the timeline excludes both:
+	// the next packet starts at
+	//
+	//	PTS + Dur - min(Skip + Padding, Dur)
+	//
+	// Skip + Padding never exceeds Dur, and a packet trimmed whole states it
+	// as Padding. No muxer writes one, so a copy refuses a packet carrying
+	// one, and a stream's own front trim stays Track.Delay.
+	Skip int64
 	// Lost is the number of samples a hole just before this packet took, as
 	// the container's own positions measure it (FLAC frames carry theirs). A
 	// reader delivers that many samples of silence before this packet's

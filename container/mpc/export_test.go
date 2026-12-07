@@ -12,7 +12,7 @@ import (
 // else, and returns where it landed and how many bytes the window then
 // holds. An open walks the stream behind the magic and trims as it goes.
 func FindMagicForTest(src container.Source) (base int64, resident int, err error) {
-	d := &Demuxer{w: srcwin.New(src, src.Size(), "musepack: reading stream data")}
+	d := &Demuxer{src: src, w: srcwin.New(src, src.Size(), "musepack: reading stream data")}
 	base, err = d.findMagic()
 	resident, _ = d.w.Resident()
 	return base, resident, err

@@ -173,17 +173,67 @@ func TestABrokenExtensionChildIsDamage(t *testing.T) {
 	}
 }
 
+// TestExtensionChildrenRunPastTheDataSize: the Header Extension's children
+// run to the end of the object whatever its data size field states, as the
+// tag library reads them.
+func TestExtensionChildrenRunPastTheDataSize(t *testing.T) {
+	ext := headerExtension(metadataObject(true, record{"WM/Mood", 0, utf16("Late")}))
+	le.PutUint32(ext[24+18:], 0)
+	b := threePackets()
+	b.extra = [][]byte{ext}
+	d, err := asf.NewDemuxer(container.BytesSource(b.build()), &container.DemuxerOptions{Strict: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string][]string{"MOOD": {"Late"}}; !equalTags(d.Tags(), want) {
+		t.Errorf("read %v, want %v", d.Tags(), want)
+	}
+}
+
+// TestBytesTooFewForAnObjectAreDamage: bytes at the end of the header or of
+// the Header Extension that cannot hold an object hide nothing readable but
+// are damage the tag library warns of: strict mode refuses, and a tolerant
+// read opens with the warning.
+func TestBytesTooFewForAnObjectAreDamage(t *testing.T) {
+	stray := []byte{1, 2, 3}
+	mood := metadataObject(true, record{"WM/Mood", 0, utf16("Calm")})
+	for _, tc := range []struct {
+		name  string
+		extra [][]byte
+		in    string
+	}{
+		{"the header", [][]byte{tagObject(descriptor{"WM/Genre", 0, utf16("Rock")}), stray}, "header"},
+		{"the Header Extension", [][]byte{headerExtension(mood, stray)}, "Header Extension"},
+	} {
+		b := threePackets()
+		b.extra = tc.extra
+		raw := b.build()
+		if _, err := asf.NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Strict: true}); err == nil {
+			t.Errorf("%s: strict mode opened a file with stray bytes", tc.name)
+		}
+		d, err := asf.NewDemuxer(container.BytesSource(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := d.Warnings(); len(w) != 1 || w[0].Kind != container.Damage || !strings.Contains(w[0].Msg, tc.in) {
+			t.Errorf("%s: warnings %v, want one damage warning naming the %s", tc.name, w, tc.in)
+		}
+		if len(d.Tags()) == 0 {
+			t.Errorf("%s: the tags before the stray bytes were not read", tc.name)
+		}
+	}
+}
+
 // TestTagsPastTheHeaderCountAreRead: every header child is read for tags and
 // chapters whatever the Header Object's count states, with no warning, since
 // a miscount is ordinary (ffmpeg's chapters.wma states 6 children and holds
-// 7). The tag library reads only the children the count covers, so a value
-// past it does not count toward the number split: a number found only there
-// does not split, and a counted number is not blinded by an uncounted one.
+// 7). The tag library reads them too, so a value past the count counts
+// toward the number split like any other.
 func TestTagsPastTheHeaderCountAreRead(t *testing.T) {
 	num := func(v string) []byte { return tagObject(descriptor{"WM/TrackNumber", 0, utf16(v)}) }
-	// counted builds a file of the two properties and first, with rest laid
+	// pastCount builds a file of the two properties and first, with rest laid
 	// after them and left out of the Header Object's count.
-	counted := func(first []byte, rest ...[]byte) []byte {
+	pastCount := func(first []byte, rest ...[]byte) []byte {
 		b := markedBuilder()
 		b.extra = append([][]byte{first}, rest...)
 		raw := b.build()
@@ -202,7 +252,7 @@ func TestTagsPastTheHeaderCountAreRead(t *testing.T) {
 		return d
 	}
 
-	d := open(counted(tagObject(descriptor{"WM/AlbumTitle", 0, utf16("Counted")}),
+	d := open(pastCount(tagObject(descriptor{"WM/AlbumTitle", 0, utf16("Counted")}),
 		headerExtension(metadataObject(true, record{"WM/Mood", 0, utf16("Past")})),
 		tagObject(descriptor{"WM/Genre", 0, utf16("Past")}),
 		markerObject("Chapters", synthMarker{at: markerPreroll, desc: "Past"})))
@@ -218,15 +268,15 @@ func TestTagsPastTheHeaderCountAreRead(t *testing.T) {
 		raw  []byte
 		want map[string][]string
 	}{
-		{"a number only past the count", counted(tagObject(), num("3/12")),
-			map[string][]string{"TRACKNUMBER": {"3/12"}}},
-		{"the same number past the count", counted(num("3/12"), num("3/12")),
+		{"a number only past the count", pastCount(tagObject(), num("3/12")),
 			map[string][]string{"TRACKNUMBER": {"3"}, "TRACKTOTAL": {"12"}}},
-		{"another number past the count", counted(num("3/12"), num("4")),
+		{"the same number past the count", pastCount(num("3/12"), num("3/12")),
+			map[string][]string{"TRACKNUMBER": {"3"}, "TRACKTOTAL": {"12"}}},
+		{"another number past the count", pastCount(num("3/12"), num("4")),
 			map[string][]string{"TRACKNUMBER": {"3/12", "4"}}},
-		{"a folded number past the count", counted(num("3/12"), tagObject(descriptor{"WM/Trac\u212aNumber", 0, utf16("4")})),
-			map[string][]string{"TRACKNUMBER": {"3"}, "TRACKTOTAL": {"12"}}},
-		{"a total past the count", counted(num("3/12"), tagObject(descriptor{"TotalTracks", 0, utf16("10")})),
+		{"a folded number past the count", pastCount(num("3/12"), tagObject(descriptor{"WM/Trac\u212aNumber", 0, utf16("4")})),
+			map[string][]string{"TRACKNUMBER": {"3/12"}}},
+		{"a total past the count", pastCount(num("3/12"), tagObject(descriptor{"TotalTracks", 0, utf16("10")})),
 			map[string][]string{"TRACKNUMBER": {"3"}, "TRACKTOTAL": {"10"}}},
 	} {
 		if got := open(tc.raw).Tags(); !equalTags(got, tc.want) {

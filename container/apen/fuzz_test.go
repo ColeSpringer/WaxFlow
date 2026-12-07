@@ -1,6 +1,7 @@
 package apen_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/codec"
@@ -21,6 +22,17 @@ func FuzzDemux(f *testing.F) {
 	f.Add(fixture(f, "sine-s16.ape"))
 	f.Add(fixture(f, "tagged.ape"))
 	f.Add([]byte("MAC \x8e\x0f\x62\x33\x34\x00\x00\x00"))
+	// Behind a leading tag whose size runs past the data or into the stream,
+	// and one holding a copy of the stream's head, padded or right ahead of
+	// it, or the whole stream; and a stream cut short ahead of a stub of its
+	// head.
+	f.Add(append(overTag(len(full)+1000), full...))
+	f.Add(append(overTag(100), full...))
+	f.Add(append(overTag(500, full[:1000], make([]byte, 37)), full...))
+	f.Add(append(overTag(500, full[:1000]), full...))
+	f.Add(append(overTag(500, full), full...))
+	cut := slices.Concat(full[:len(full)-100], full[:200])
+	f.Add(append(overTag(len(cut)+5000), cut...))
 	// What follows the audio: a Lyrics3 block between the tags, a tag behind
 	// junk, and a footer that points into the first frame.
 	f.Add(lyricsStack(f))

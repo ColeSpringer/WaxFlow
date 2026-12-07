@@ -143,7 +143,7 @@ type sttsEntry struct {
 
 // parseStbl parses the sample table box into t. stsd sets the codec,
 // config, and format; the remaining boxes build the sample map.
-func (d *Demuxer) parseStbl(t *track, body []byte, depth int) error {
+func (d *Demuxer) parseStbl(t *track, body []byte, depth int, external bool) error {
 	if depth > maxDepth {
 		return malformed("box nesting deeper than %d", maxDepth)
 	}
@@ -186,6 +186,9 @@ func (d *Demuxer) parseStbl(t *track, body []byte, depth int) error {
 			// "unknown" where the codec layer had a reason. Handled after the
 			// walk so the audio-track rule still applies.
 			stsdErr = d.parseStsd(t, payload, depth+1)
+			if stsdErr == nil {
+				t.external = external
+			}
 			return nil
 		case "stts":
 			stts, parseErr = parseStts(payload)
@@ -267,6 +270,7 @@ func (d *Demuxer) parseStbl(t *track, body []byte, depth int) error {
 	// no longer spans it, which is a packet the walk cannot advance past.
 	st := &t.st
 	*st = sampleTable{}
+	t.external = external
 
 	rate := t.timescale
 	if t.fmt.Rate > 0 {

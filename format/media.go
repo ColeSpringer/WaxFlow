@@ -148,11 +148,12 @@ func (m *indexableMedia) RestoreIndex(blob []byte) bool { return m.ix.RestoreInd
 // A finished walk has measured the payload, and the measurement has to be
 // observable where format.Walker says it is: without the refresh the media
 // that walked keeps the open-time length and the caller has to reopen to see
-// its own walk. Only the length fields move (Fmt and Delay are fixed at
-// open), and the settled count is what delivery was already producing from
-// these bytes, so a Walk taken mid-read cannot shift the position or the
-// end: the cap only stops promising samples the packets never held, or is
-// lifted where a read's end found the length not to hold.
+// its own walk. Only the length fields move, and the free-format flag a walk
+// can raise (Fmt and Delay are fixed at open), and the settled count is what
+// delivery was already producing from these bytes, so a Walk taken mid-read
+// cannot shift the position or the end: the cap only stops promising samples
+// the packets never held, or is lifted where a read's end found the length
+// not to hold.
 func (m *media) Walk(ctx context.Context) error {
 	if m.walker != nil {
 		if err := m.walker.Walk(ctx); err != nil {
@@ -170,7 +171,7 @@ func (m *media) adoptLength() {
 		if t.ID != m.track.ID {
 			continue
 		}
-		// The length fields and nothing else, which is a structural
+		// The length fields and the free-format flag, which is a structural
 		// restatement of what a walk can settle rather than a comment about
 		// it: Delay is already half spent (m.skip counts down against it) and
 		// Fmt is what the decoder was built for, so adopting either mid-read
@@ -181,6 +182,9 @@ func (m *media) adoptLength() {
 		m.track.TrimsUnread = t.TrimsUnread
 		m.track.SamplesExact = t.SamplesExact
 		m.track.SamplesAdvisory = t.SamplesAdvisory
+		// Frames of the free format the walk met behind the head, which no
+		// delivery reads (container.Track.FreeFormat).
+		m.track.FreeFormat = m.track.FreeFormat || t.FreeFormat
 		m.rawEnd = rawEndFor(m.track)
 		for i := range m.info.Tracks {
 			if m.info.Tracks[i].ID == t.ID {
@@ -569,7 +573,7 @@ func (m *media) fill(dst *audio.Buffer) error {
 
 // decode decodes pkt, dropping the frames it says are not audio.
 func (m *media) decode(dst *audio.Buffer, pkt container.Packet) error {
-	if pkt.Padding <= 0 {
+	if pkt.Padding <= 0 && pkt.Skip <= 0 {
 		return m.decoder.Decode(pkt.Data, m.stashFn)
 	}
 	return m.decodeTrimmed(dst, pkt)
@@ -600,13 +604,17 @@ func (m *media) silence(dst *audio.Buffer) error {
 	return m.stash(z)
 }
 
-// decodeTrimmed decodes a packet the container says ends in frames that are
-// not audio (container.Packet.Padding) and drops them.
+// decodeTrimmed decodes a packet the container says ends or starts in frames
+// that are not audio (container.Packet.Padding, container.Packet.Skip) and
+// drops them.
 //
 // It measures what this Decode put in each of the two places output can land
 // and unwinds from the back of them, so the trim can never reach into frames
 // an earlier packet emitted. The carry holds the later ones, since stash fills
-// the sink first and overflows into it, so it unwinds first.
+// the sink first and overflows into it, so it unwinds first. A front trim
+// comes off the other end, the sink's share first, and whatever of the packet
+// is left in the carry then moves up into the room the trim made, so the next
+// packet's frames cannot land in the sink ahead of it.
 //
 // The frames it drops are assumed to be this packet's own. codec.Decoder does
 // not promise that (its Decode is explicitly not 1:1 with packets: a bit
@@ -627,17 +635,38 @@ func (m *media) decodeTrimmed(dst *audio.Buffer, pkt container.Packet) error {
 	if err := m.decoder.Decode(pkt.Data, m.stashFn); err != nil {
 		return err
 	}
-	n := pkt.Padding
-	if drop := int(min(int64(m.carryLen()-carryBefore), n)); drop > 0 {
+	// What this packet put in each place; its frames are the last of both.
+	inCarry, inSink := m.carryLen()-carryBefore, 0
+	if dst != nil {
+		inSink = dst.N - sinkBefore
+	}
+	n := max(pkt.Padding, 0)
+	if drop := int(min(int64(inCarry), n)); drop > 0 {
+		m.carry.N -= drop
+		inCarry -= drop
+		n -= int64(drop)
+		m.head -= int64(drop)
+	}
+	if drop := int(min(int64(inSink), n)); drop > 0 {
+		dst.N -= drop
+		inSink -= drop
+		m.head -= int64(drop)
+	}
+	n = max(pkt.Skip, 0)
+	if drop := int(min(int64(inSink), n)); drop > 0 {
+		audio.CopyFrames(dst, sinkBefore, dst, sinkBefore+drop, inSink-drop)
+		dst.N -= drop
+		n -= int64(drop)
+		m.head -= int64(drop)
+	}
+	if drop := int(min(int64(inCarry), n)); drop > 0 {
+		at := m.carry.N - inCarry
+		audio.CopyFrames(m.carry, at, m.carry, at+drop, inCarry-drop)
 		m.carry.N -= drop
 		m.head -= int64(drop)
-		n -= int64(drop)
 	}
 	if dst != nil {
-		if drop := int(min(int64(dst.N-sinkBefore), n)); drop > 0 {
-			dst.N -= drop
-			m.head -= int64(drop)
-		}
+		m.copyOut(dst)
 	}
 	return nil
 }

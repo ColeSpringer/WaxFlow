@@ -314,7 +314,7 @@ func TestMuxForwardsPerPacketTrims(t *testing.T) {
 
 // muxFLACFrom encodes a ramp, its frames numbered from first, into a Matroska
 // FLAC on a destination the muxer can seek.
-func muxFLACFrom(t *testing.T, first int64) []byte {
+func muxFLACFrom(t testing.TB, first int64) []byte {
 	t.Helper()
 	f := audio.Format{Rate: 44100, Channels: 2, Layout: audio.DefaultLayout(2), Type: audio.Int, BitDepth: 16}
 	enc, err := flac.NewEncoder(f, &flac.EncoderOptions{Level: 5, FirstFrame: first})

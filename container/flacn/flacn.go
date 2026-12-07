@@ -33,27 +33,30 @@ func Match(head []byte) bool {
 // where STREAMINFO is the last block, a frame's sync code. It is how a stream
 // behind stray bytes is told from four letters in them.
 func FindStart(window []byte) (int, bool) {
-	const need = 8 + flac.StreamInfoLen
 	for i := 0; ; i++ {
 		j := bytes.Index(window[i:], []byte("fLaC"))
 		if j < 0 {
 			return 0, false
 		}
-		i += j
-		b := window[i:]
-		if len(b) < need+2 || b[4]&0x7F != 0 || int(b[5])<<16|int(b[6])<<8|int(b[7]) != flac.StreamInfoLen {
-			continue
+		if i += j; Opens(window[i:]) {
+			return i, true
 		}
-		if _, err := flac.ParseStreamInfo(b[8:need]); err != nil {
-			continue
-		}
-		if next := b[need:]; b[4]&0x80 != 0 {
-			if next[0] != 0xFF || next[1]&0xFE != 0xF8 {
-				continue
-			}
-		} else if typ := next[0] & 0x7F; typ < 1 || typ > 6 {
-			continue
-		}
-		return i, true
 	}
+}
+
+// Opens reports whether b opens with a stream FindStart takes, by its head
+// there alone.
+func Opens(b []byte) bool {
+	const need = 8 + flac.StreamInfoLen
+	if len(b) < need+2 || !Match(b) || b[4]&0x7F != 0 || int(b[5])<<16|int(b[6])<<8|int(b[7]) != flac.StreamInfoLen {
+		return false
+	}
+	if _, err := flac.ParseStreamInfo(b[8:need]); err != nil {
+		return false
+	}
+	if next := b[need:]; b[4]&0x80 != 0 {
+		return next[0] == 0xFF && next[1]&0xFE == 0xF8
+	}
+	typ := b[need] & 0x7F
+	return typ >= 1 && typ <= 6
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxflow/audio"
+	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/apev2"
 	"github.com/colespringer/waxflow/format"
@@ -53,6 +54,14 @@ func id3v1Tag() []byte {
 	return tag
 }
 
+// titleTag is an ID3v2.3 tag holding a title frame and body behind it, its
+// header declaring the frame, body and more bytes behind them.
+func titleTag(body []byte, more int) []byte {
+	frame := slices.Concat([]byte("TIT2\x00\x00\x00\x08\x00\x00\x00between"), body)
+	n := len(frame) + more
+	return slices.Concat([]byte{'I', 'D', '3', 3, 0, 0, byte(n >> 21 & 0x7F), byte(n >> 14 & 0x7F), byte(n >> 7 & 0x7F), byte(n & 0x7F)}, frame)
+}
+
 func apeTag(t *testing.T) []byte {
 	t.Helper()
 	b, err := apev2.Build([]apev2.Tag{{Key: "TITLE", Value: "a title long enough to reach past a frame header"}})
@@ -63,13 +72,12 @@ func apeTag(t *testing.T) []byte {
 }
 
 // TestJoinedFilesPlayThrough: two files with metadata frames, one after the
-// other, are one run. The first header's counts end where the second file
-// begins, so the length is both streams' frames and the second's metadata
-// frame, less the first stream's delay at the front and the last stream's
-// padding at the end. The open states it, a walk confirms it under Strict,
-// and a read and a seek deliver it: the first stream's samples, then the
-// second's from the frame behind its metadata frame, each as it decodes
-// alone.
+// other, play each as it plays alone. The first header's counts end where the
+// second file begins, so the length is both streams' own, each trimmed by its
+// own header: the second stream's metadata frame is no audio, its delay comes
+// off at the joint, and the first stream loses its padding there. The open
+// states it, a walk confirms it under Strict, and a read and a seek on either
+// side of the joint deliver it.
 func TestJoinedFilesPlayThrough(t *testing.T) {
 	for _, name := range []string{"sine-cbr128.mp3", "sine-vbr.mp3"} {
 		raw := mp3Fixture(t, name)
@@ -79,8 +87,10 @@ func TestJoinedFilesPlayThrough(t *testing.T) {
 		if len(alone) != frames*spf-delay-padding {
 			t.Fatalf("%s decodes to %d samples alone", name, len(alone))
 		}
-		want := int64(2*frames+1)*spf - delay - padding
-		second := (frames + 1) * spf // where the second stream's audio starts
+		want := slices.Concat(alone, alone)
+		// What the joint takes: the first stream's padding, the second's
+		// metadata frame and its delay.
+		const joint = padding + spf + delay
 		for _, tc := range []struct {
 			name  string
 			raw   []byte
@@ -89,21 +99,30 @@ func TestJoinedFilesPlayThrough(t *testing.T) {
 			{"end to end", slices.Concat(raw, raw), 0},
 			{"a tag between", slices.Concat(raw, id3v2Tag(37), raw), 1},
 			{"tags behind", slices.Concat(raw, raw, apeTag(t), id3v1Tag()), 0},
+			// A tag whose size claims the joined file's metadata frame and
+			// more ends where its frames do, where that frame opens.
+			{"a tag over its metadata frame", slices.Concat(raw, titleTag(nil, 1000), raw), 1},
+			{"a tag over the whole of it", slices.Concat(raw, titleTag(nil, len(raw)), raw), 1},
+			// The first file ends with an ID3v1 tag, the second opens with
+			// an ID3v2 one, as files joined with cat do.
+			{"an ID3v1 tag and a tag between", slices.Concat(raw, id3v1Tag(), titleTag(nil, 0), raw), 1},
 		} {
 			t.Run(name+" "+tc.name, func(t *testing.T) {
 				d, err := mpaOpen(tc.raw, false)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tr := d.Tracks()[0]; tr.Samples != want || tr.Delay != delay || tr.Padding != padding {
-					t.Errorf("the open states %d samples, trims %d/%d; want %d, %d/%d", tr.Samples, tr.Delay, tr.Padding, want, delay, padding)
+				if tr := d.Tracks()[0]; tr.Samples != int64(len(want)) || tr.Delay != delay || tr.Padding != padding || tr.MidPadding != joint {
+					t.Errorf("the open states %d samples, trims %d/%d, %d inside; want %d, %d/%d, %d",
+						tr.Samples, tr.Delay, tr.Padding, tr.MidPadding, len(want), delay, padding, joint)
 				}
 				track, ws, err := walked(t, tc.raw, true)
 				if err != nil {
 					t.Fatalf("a strict walk refused a joined file: %v", err)
 				}
-				if track.Samples != want || !track.SamplesExact {
-					t.Errorf("a walk settled %d samples (exact %v), want %d", track.Samples, track.SamplesExact, want)
+				if track.Samples != int64(len(want)) || !track.SamplesExact || track.MidPadding != joint || !track.MidTrimsComplete() {
+					t.Errorf("a walk settled %d samples (exact %v), %d inside at %v; want %d, %d", track.Samples, track.SamplesExact,
+						track.MidPadding, track.MidTrims, len(want), joint)
 				}
 				if got := findings(ws, container.Damage); len(got) != 0 {
 					t.Errorf("damage = %v", got)
@@ -115,16 +134,11 @@ func TestJoinedFilesPlayThrough(t *testing.T) {
 					t.Errorf("a strict read = %v", err)
 				}
 				got := decodeFrom(t, tc.raw, 0)
-				if int64(len(got)) != want {
-					t.Fatalf("a read delivered %d samples, want %d", len(got), want)
+				if !slices.Equal(got, want) {
+					t.Fatalf("a read delivered %d samples, not the %d of each stream as it plays alone", len(got), len(want))
 				}
-				if !slices.Equal(got[:len(alone)], alone) {
-					t.Error("the first stream's samples are not what it decodes to alone")
-				}
-				if !slices.Equal(got[second:], alone) {
-					t.Error("the second stream's samples are not what it decodes to alone")
-				}
-				for _, from := range []int64{int64(len(alone)) - 100, int64(second) + 5000} {
+				n := int64(len(alone))
+				for _, from := range []int64{n - 3000, n - 1, n, n + 1, n + 47, n + 5000} {
 					if !slices.Equal(decodeFrom(t, tc.raw, from), got[from:]) {
 						t.Errorf("a read behind a seek to %d differs from the read from the start", from)
 					}
@@ -134,26 +148,30 @@ func TestJoinedFilesPlayThrough(t *testing.T) {
 	}
 }
 
-// TestJoinedOntoFramesWithNoCount: frames joined on with no metadata frame
-// of their own leave the end of the run unstated. The first stream's count
-// and padding stop applying; its delay still opens the run, and every frame
-// behind it plays, on a read as on a walk.
+// TestJoinedOntoFramesWithNoCount: frames joined onto a counted stream with
+// no metadata frame of their own are a stream with no trims. The first
+// stream ends where its counts say, losing its padding there, and every frame
+// behind it plays. Nothing states where the run ends, so its length is the
+// walk's, on a read as on a walk.
 func TestJoinedOntoFramesWithNoCount(t *testing.T) {
 	raw := mp3Fixture(t, "sine-cbr128.mp3")
 	offs := frameOffsets(t, raw)
-	joined := slices.Concat(raw, raw[offs[1]:])
-	const frames, spf, delay = 21, 1152, 1105
-	want := int64(2*frames*spf - delay)
+	rest := raw[offs[1]:]
+	joined := slices.Concat(raw, rest)
+	const frames, spf, delay, padding = 21, 1152, 1105, 1037
+	want := int64(2*frames*spf - delay - padding)
 	d, err := mpaOpen(joined, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr := d.Tracks()[0]; tr.Samples != -1 || tr.Delay != delay || tr.Padding != 0 {
-		t.Errorf("the open states %d samples, trims %d/%d; want no length and the front trim alone", tr.Samples, tr.Delay, tr.Padding)
+	if tr := d.Tracks()[0]; tr.Samples != -1 || tr.Delay != delay || tr.Padding != 0 || tr.MidPadding != padding {
+		t.Errorf("the open states %d samples, trims %d/%d, %d inside; want no length, %d/0, %d",
+			tr.Samples, tr.Delay, tr.Padding, tr.MidPadding, delay, padding)
 	}
 	track, ws, err := walked(t, joined, true)
-	if err != nil || track.Samples != want || !track.SamplesExact || len(ws) != 0 {
-		t.Errorf("a strict walk = %v, %d samples (exact %v), findings %v; want %d and none", err, track.Samples, track.SamplesExact, ws, want)
+	if err != nil || track.Samples != want || !track.SamplesExact || track.MidPadding != padding || len(ws) != 0 {
+		t.Errorf("a strict walk = %v, %d samples (exact %v), %d inside, findings %v; want %d, %d and none",
+			err, track.Samples, track.SamplesExact, track.MidPadding, ws, want, padding)
 	}
 	got := decodeFrom(t, joined, 0)
 	if int64(len(got)) != want {
@@ -163,8 +181,58 @@ func TestJoinedOntoFramesWithNoCount(t *testing.T) {
 	if !slices.Equal(got[:len(alone)], alone) {
 		t.Error("the first stream's samples are not what it decodes to alone")
 	}
-	if from := int64(len(alone)) + 3000; !slices.Equal(decodeFrom(t, joined, from), got[from:]) {
-		t.Error("a read behind a seek differs from the read from the start")
+	// The frames behind carry on from the first stream's decoder state, so
+	// they match their decode alone from their second frame on.
+	if second := decodeFrom(t, rest, 0); !slices.Equal(got[len(alone)+spf:], second[spf:]) {
+		t.Error("the frames joined on are not what they decode to alone")
+	}
+	for _, from := range []int64{int64(len(alone)) - 500, int64(len(alone)), int64(len(alone)) + 3000} {
+		if !slices.Equal(decodeFrom(t, joined, from), got[from:]) {
+			t.Errorf("a read behind a seek to %d differs from the read from the start", from)
+		}
+	}
+}
+
+// TestAJoinTheWalkStepsPastStillPlaysEachStream: the first file's last frame
+// claims more bytes than it holds, reaching into the joined file's metadata
+// frame, which the open does not read. The walk resyncs on the second file's
+// first audio frame, and the join the head names opens there with that
+// file's trims: no audio of either stream is lost to the length the head
+// stated, and the second plays as alone from its second frame on, its first
+// following the damaged frame with no metadata frame between to clear the
+// decoder.
+func TestAJoinTheWalkStepsPastStillPlaysEachStream(t *testing.T) {
+	raw := mp3Fixture(t, "sine-vbr.mp3")
+	offs := frameOffsets(t, raw)
+	alone := decodeFrom(t, raw, 0)
+	last, info := int(offs[len(offs)-1]), int(offs[1])
+	size := len(raw) - last
+	damaged := slices.Concat(raw, raw)
+	for bi := int(raw[last+2]>>4) + 1; bi < 15; bi++ {
+		damaged[last+2] = byte(bi)<<4 | raw[last+2]&0x0F
+		if h, err := mp3.ParseHeader(damaged[last:]); err == nil && h.Size() > size+4 && h.Size() < size+info {
+			break
+		}
+		if bi == 14 {
+			t.Fatal("no bitrate reaches into the metadata frame")
+		}
+	}
+	got := decodeFrom(t, damaged, 0)
+	n := len(alone)
+	if len(got) != 2*n {
+		t.Fatalf("a read delivered %d samples, want both streams' %d", len(got), 2*n)
+	}
+	// The damaged frame is the first stream's last, which keeps 1152 less its
+	// 1037-sample end trim; the second stream keeps 47 of its first frame.
+	const tail, head = 1152 - 1037, 1152 - 1105
+	if !slices.Equal(got[:n-tail], alone[:n-tail]) {
+		t.Error("the first stream's samples are not what it decodes to alone")
+	}
+	if !slices.Equal(got[n+head:], alone[head:]) {
+		t.Error("the second stream is not what it decodes to alone from its second frame on")
+	}
+	if _, ws, err := walked(t, damaged, false); err != nil || len(findings(ws, container.Damage)) != 1 {
+		t.Errorf("a walk = %v, damage %v; want the bytes stepped past reported once", err, findings(ws, container.Damage))
 	}
 }
 
@@ -225,5 +293,91 @@ func TestTruncatedFinalFrameBehindTags(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAJoinedRunCutShortSettlesWhatItDelivers: a run of two counted files cut
+// anywhere past the first, its last frame the second's metadata frame or a
+// frame cut short, settles to the samples a read delivers, and what it counts
+// truncated is what the head stated past that. A cut that leaves the second
+// file's metadata frame and none of its audio delivers the first file alone.
+func TestAJoinedRunCutShortSettlesWhatItDelivers(t *testing.T) {
+	raw := mp3Fixture(t, "sine-vbr.mp3")
+	joined := slices.Concat(raw, raw)
+	offs := frameOffsets(t, raw)
+	info := int(offs[1])
+	// One byte short of the end of the second file's first audio frame,
+	// which leaves its count room to stand.
+	inFirst := len(raw) + int(offs[2]) - 1
+	const alone = 22050
+	for cut := len(raw); cut <= len(joined); cut++ {
+		if cut > len(raw)+3*info && cut%29 != 0 && cut != len(joined) && cut != inFirst {
+			continue
+		}
+		data := joined[:cut]
+		d, err := mpaOpen(data, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stated := d.Tracks()[0].Samples
+		if err := d.Walk(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		tr := d.Tracks()[0]
+		got := decodeLength(t, data)
+		if tr.Samples != got {
+			t.Fatalf("cut at %d: a walk settled %d samples, a read delivers %d", cut, tr.Samples, got)
+		}
+		if n := d.TruncatedSamples(0); n != 0 && n != stated-got {
+			t.Fatalf("cut at %d: %d samples counted truncated, want the %d the head stated past the %d delivered", cut, n, stated-got, got)
+		}
+		if cut == inFirst && (stated != 2*alone || got != alone || d.TruncatedSamples(0) != alone) {
+			t.Errorf("cut inside the second file's first frame: %d stated, %d delivered, %d truncated; want %d, %d and %d",
+				stated, got, d.TruncatedSamples(0), 2*alone, alone, alone)
+		}
+	}
+}
+
+// TestATrailingTagHoldsFramesOrEndsTheRun: a tag that runs to the end of the
+// file with frames past its own, running to its end, holds a stream joined
+// there, which plays behind the file in front, trimmed as that file plays
+// alone; frames inside a frame of such a tag are the tag's, and the run ends
+// at it. Neither is damage, and a tag whose size claims frames behind its
+// own, between two runs, ends where its frames do.
+func TestATrailingTagHoldsFramesOrEndsTheRun(t *testing.T) {
+	cbr, raw := mp3Fixture(t, "sine-cbr128.mp3"), mp3Fixture(t, "sine-untagged.mp3")
+	offs := frameOffsets(t, raw)
+	raw20 := raw[:offs[20]]
+	priv := slices.Concat([]byte("PRIV"), []byte{0, 0, byte((len(raw20) + 2) >> 8), byte(len(raw20) + 2), 0, 0, 'x', 0}, raw20)
+	frames := int64(len(offs))
+	const alone = 22050
+	for _, tc := range []struct {
+		name   string
+		raw    []byte
+		want   int64
+		notes  int
+		prefix []byte // what the read opens with
+	}{
+		{"frames past its frames, behind a counted file", slices.Concat(cbr, titleTag(raw20, 0)), alone + 20*1152, 1, cbr},
+		{"frames past its frames, behind frames", slices.Concat(raw, titleTag(raw20, 0)), (frames + 20) * 1152, 1, raw},
+		{"frames inside a frame of it", slices.Concat(raw, titleTag(priv, 0)), frames * 1152, 0, raw},
+		{"a tag between that claims three frames", slices.Concat(raw, titleTag(nil, int(offs[3])), raw), 2 * frames * 1152, 1, raw},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			track, ws, err := walked(t, tc.raw, true)
+			if err != nil || track.Samples != tc.want || len(findings(ws, container.Note)) != tc.notes || len(findings(ws, container.Damage)) != 0 {
+				t.Fatalf("a strict walk = %v, %d samples, findings %v; want %d and %d notes", err, track.Samples, ws, tc.want, tc.notes)
+			}
+			got := decodeFrom(t, tc.raw, 0)
+			if int64(len(got)) != tc.want {
+				t.Fatalf("a read delivered %d samples, want %d", len(got), tc.want)
+			}
+			if first := decodeFrom(t, tc.prefix, 0); !slices.Equal(got[:len(first)], first) {
+				t.Error("the run in front is not what it decodes to alone")
+			}
+			if from := tc.want - 3000; !slices.Equal(decodeFrom(t, tc.raw, from), got[from:]) {
+				t.Error("a read behind a seek differs from the read from the start")
+			}
+		})
 	}
 }

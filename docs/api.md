@@ -331,7 +331,26 @@ the block's end; the timeline excludes the frames it names, so a seek across
 one lands exactly. A packet copy of such a file into anything but Matroska is
 declined for the transcode rung, which trims in PCM; a cut is declined the
 same way when a kept packet carries a trim, and serves any destination when
-the trimmed packets are dropped. `samplesExact` and `samplesAdvisory` say which kind
+the trimmed packets are dropped. MP3 files joined end to end (a bare MP3,
+not one in a WAV or AIFF-C) play each as it plays alone: a joined file's
+Xing, Info or VBRI frame is no audio, its encoder delay comes off where it
+begins, and the file in front of it loses its end padding there, so
+`samples` is the files' own lengths added up and a seek lands on the
+timeline those trims leave. ID3 tags between the files (an ID3v1 tag closing
+one, ID3v2 tags opening the next) pass with a note, not as damage. A Xing or
+Info header that states no frame count still states its trims, and `samples`
+is `-1` until a strict probe or a read counts the frames. A free-format
+stream, whose frame headers state no bit rate, is read by the distance
+between its headers, under the rule the tag library reads by; inside a WAV
+or AIFF-C it is refused as before. A packet copy to MP3 is declined for the
+transcode rung wherever the copy could not decode as its source does: a
+joined file, a free-format stream, a head trim shorter than the decoder's
+own 529 samples, an end trim with no head trim or on a run of no stated
+length, and MP3 carried in Matroska or MP4 whose trims have not been
+measured, which a copy measures first. Free-format frames joined behind
+frames of stated rates are a walk's finding: a strict probe or a measure
+marks the track, and a copy of a source nothing walked stops with an error
+at the first of them. `samplesExact` and `samplesAdvisory` say which kind
 of number `samples` is: `samplesExact` a measured one, `samplesAdvisory` a
 rounded total fit for display and not for arithmetic that has to add up
 (ASF's ticks, a Matroska Info Duration, a WAV fact chunk over MP3 frames),
@@ -712,7 +731,10 @@ Parameters (unknown parameter names are rejected):
    parameters, under `maxBitRate` if given), so the original bytes are
    served: `200`, `Content-Type` per container, strong identity `ETag`,
    `Accept-Ranges: bytes` with full RFC 7233 range and `If-None-Match`
-   support.
+   support. A coding no general-purpose player decodes as it stands (G.711,
+   IMA and MS ADPCM, free-format MP3), and MP3 inside a WAV or AIFF-C, take
+   the transcode rung instead. A free-format stream joined behind frames of
+   stated rates is served as it stands, since direct play waits on no walk.
 2. **Transmux.** The codec survives but the wrapper does not: the request
    names a container the source is not in, and nothing asks for a sample
    transform. The container is rewritten around the source's own packets,

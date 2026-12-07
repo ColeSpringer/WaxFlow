@@ -95,6 +95,13 @@ type track struct {
 	// onTextPath says the walk is on it.
 	sawMdia, sawMinf, sawStbl bool
 	onTextPath                bool
+
+	// freeFormat says an MP3 track's first frame states no bit rate.
+	freeFormat bool
+
+	// external says the track's samples are in another file, as the dref of
+	// the minf holds it, of the stbl that last set its codec or sample table.
+	external bool
 }
 
 // addNote records a limitation of this track, which selectAudio emits only if
@@ -352,7 +359,7 @@ func (d *Demuxer) parseMinf(t *track, body []byte, depth int) error {
 	return walkBoxes(body, func(typ string, payload []byte) error {
 		if typ == "stbl" {
 			t.onTextPath, t.sawStbl = first && !t.sawStbl, true
-			return d.parseStbl(t, payload, depth+1)
+			return d.parseStbl(t, payload, depth+1, dataElsewhere(body, payload))
 		}
 		return nil
 	})

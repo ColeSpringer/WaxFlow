@@ -334,13 +334,14 @@ func TestStrictRefusalNamesTheFileOffset(t *testing.T) {
 // in its own words is the file's too.
 func TestErrorOffsetsAreFileOffsetsBehindALeadingTag(t *testing.T) {
 	ogg := readFixture(t, "container", "ogg", "testdata", "golden-vorbis.ogg")
-	headerPage := oggPageOffsets(t, ogg)[1]
+	ogg[40] ^= 0xff // the first page's checksum fails
 	mp4 := readFixture(t, "container", "mp4", "testdata", "mp3.mp4")
 	mp4 = mp4[:len(mp4)-100] // the moov, the last box, runs past the end
 	mka := readFixture(t, "container", "mka", "testdata", "seed-flac.mka")
 	mka = mka[:200] // the Segment runs past the end
 	wv := readFixture(t, "testdata", "sine-s16.wv")
-	binary.LittleEndian.PutUint32(wv[4:], uint32(2*len(wv))) // the first block runs past the end
+	wv = wv[:testutil.WavPackBlockStarts(t, wv)[1]]          // the first block alone
+	binary.LittleEndian.PutUint32(wv[4:], uint32(2*len(wv))) // runs past the end, no block behind it
 	// The seek table's first entry disagrees with the header by one byte.
 	ape := readFixture(t, "testdata", "sine-s16.ape")
 	table := binary.LittleEndian.Uint32(ape[8:]) + binary.LittleEndian.Uint32(ape[12:])
@@ -357,8 +358,7 @@ func TestErrorOffsetsAreFileOffsetsBehindALeadingTag(t *testing.T) {
 		offs       []int64
 		direct     directOpen
 	}{
-		{"ogg", "ogg", testutil.Splice(ogg, headerPage, bytes.Repeat([]byte{0x11}, 64)),
-			"ogg: no page capture pattern at offset %d", []int64{int64(headerPage)}, nil},
+		{"ogg", "ogg", ogg, "ogg: page checksum mismatch at offset %d", []int64{0}, nil},
 		{"mp4", "mp4", mp4, `mp4: box "moov" at %d (size 874) runs past end %d`,
 			[]int64{int64(bytes.Index(mp4, []byte("moov")) - 4), int64(len(mp4))}, nil},
 		{"mka", "mka", mka, "mka: the file ends at %d, before the Segment's Tracks", []int64{int64(len(mka))}, nil},

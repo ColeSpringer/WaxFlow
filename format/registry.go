@@ -55,10 +55,36 @@ type driver struct {
 	checksummed bool
 	leads       bool
 	loose       bool
+	// opens reports whether b opens with a stream that start confirms, by
+	// b's first unit alone, not searching on as start does: what is asked of
+	// one position, as of every frame header of an ID3v2 tag.
+	opens func(b []byte) bool
 	// chain counts the frames that follow one another from a window's start
 	// and the bytes they take, for a stream that is a run of frames: a long
 	// run is the stream, whatever a magic in front of it began (see resolve).
 	chain func(window []byte, limit int) (frames, n int)
+	// units is chain for every stream of units, a WavPack stream's blocks
+	// too: what the run of units ahead of a stream behind a leading tag is
+	// told by (see resolveTag). head reports whether b opens with a unit's
+	// header, read alone: cheaper than opens, which may search for a length.
+	units func(window []byte, limit int) (frames, n int)
+	head  func(b []byte) bool
+	// whole reports whether bytes from a stream's start up to where the next
+	// stream of the format opens hold it to its end (see wholeAhead). nil
+	// for a format that does not say.
+	whole func(b []byte) bool
+	// begins reports whether a start of a format of units begins a stream,
+	// where not every unit does. nil for a format whose every start does.
+	begins func(b []byte) bool
+	// meta reports whether b opens with a unit that holds a stream's
+	// metadata rather than audio, as an MP3 stream's Xing or Info frame does,
+	// its length, and the length it states for its stream, 0 for none (see
+	// pastMeta, metaAgain). nil for a format with none.
+	meta func(b []byte) (int, int64, bool)
+	// behind finds the stream start behind a window whose first page is no
+	// page of its stream's own, for a checksummed stream the sniff matched
+	// that does not open (see resolve). nil for a driver with no such pages.
+	behind func(window []byte) (int, bool)
 	// mediaType is the container's HTTP media type; direct play serves it
 	// from here so no handler maintains its own container-to-type switch.
 	mediaType string
@@ -91,6 +117,8 @@ var drivers = []driver{
 		name:      "flac",
 		match:     flacn.Match,
 		start:     flacn.FindStart,
+		opens:     flacn.Opens,
+		whole:     flacWhole,
 		need:      4,
 		exts:      []string{"flac"},
 		mediaType: "audio/flac",
@@ -122,6 +150,9 @@ var drivers = []driver{
 		name:        "ogg",
 		match:       ogg.Match,
 		start:       ogg.FindStart,
+		opens:       ogg.Opens,
+		whole:       ogg.Ends,
+		behind:      ogg.StartBehind,
 		checksummed: true,
 		need:        4,
 		exts:        []string{"ogg", "oga", "opus"},
@@ -154,7 +185,10 @@ var drivers = []driver{
 		name:      "adts",
 		match:     adts.Match,
 		start:     adts.FindStart,
+		opens:     adts.Opens,
 		chain:     adts.Chain,
+		units:     adts.Chain,
+		head:      adts.Head,
 		leads:     true,
 		need:      adts.MatchNeed,
 		exts:      []string{"aac", "adts"},
@@ -167,6 +201,8 @@ var drivers = []driver{
 		name:      "ape",
 		match:     apen.Match,
 		start:     apen.FindStart,
+		opens:     apen.Opens,
+		whole:     apen.Whole,
 		leads:     true,
 		need:      apen.MatchNeed,
 		exts:      []string{"ape"},
@@ -179,6 +215,11 @@ var drivers = []driver{
 		name:      "wavpack",
 		match:     wv.Match,
 		start:     wv.FindStart,
+		opens:     wv.Opens,
+		units:     wvUnits,
+		head:      wv.Opens,
+		whole:     wvWhole,
+		begins:    wvBegins,
 		need:      4,
 		exts:      []string{"wv"},
 		mediaType: "audio/x-wavpack",
@@ -205,6 +246,8 @@ var drivers = []driver{
 		name:      "musepack",
 		match:     mpc.Match,
 		start:     mpc.FindStart,
+		opens:     mpc.Opens,
+		whole:     mpc.Whole,
 		leads:     true,
 		need:      mpc.MatchNeed,
 		exts:      []string{"mpc", "mp+", "mpp"},
@@ -219,7 +262,11 @@ var drivers = []driver{
 		name:      "mp3",
 		match:     mpa.Match,
 		start:     mpa.FindStart,
+		opens:     mpa.Opens,
 		chain:     mpa.Chain,
+		units:     mpa.Chain,
+		head:      mpa.Head,
+		meta:      mpa.MetaFrame,
 		leads:     true,
 		loose:     true,
 		need:      mpa.MatchNeed,

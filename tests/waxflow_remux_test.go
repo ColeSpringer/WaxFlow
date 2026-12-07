@@ -14,10 +14,10 @@ import (
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
+	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/codec/pcm"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/mka"
-	"github.com/colespringer/waxflow/container/mpa"
 	"github.com/colespringer/waxflow/container/ogg"
 	"github.com/colespringer/waxflow/dsp/gain"
 	"github.com/colespringer/waxflow/format"
@@ -177,18 +177,20 @@ func TestMP3InWAVRemuxesToMP3(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The LAME tag's head-trim field holds the ENCODER's share and every reader
-	// adds Layer III's fixed 529-sample decoder latency back, so the smallest
-	// trim it can express is 529: a zero is written as zero and read as 529,
-	// and the kept length is short by the same amount. See mpa's tagTrims,
-	// where the clamp and its reason live.
+	// adds Layer III's fixed 529-sample decoder latency back, so a zero there
+	// would read as 529. A source that states no head trim is written with no
+	// LAME extension at all, which every reader reads as no trim, so the copy
+	// decodes as its source does. See mpa's tagTrims.
 	patched := probeTrack(t, seek.Buf, "mp3")
-	if patched.Delay != mpa.DecoderDelay {
-		t.Errorf("patched head trim = %d, want %d: the LAME field cannot express a smaller one",
-			patched.Delay, mpa.DecoderDelay)
+	if patched.Delay != 0 || patched.Padding != 0 {
+		t.Errorf("patched trims = %d/%d, want none: the source states none", patched.Delay, patched.Padding)
 	}
-	if want := in.Samples - mpa.DecoderDelay; patched.Samples != want {
-		t.Errorf("patched length = %d, want %d (the source's %d less the latency the tag restores)",
-			patched.Samples, want, in.Samples)
+	h, err := mp3.ParseHeader(want[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(want) * h.SamplesPerFrame()); patched.Samples != want {
+		t.Errorf("patched length = %d, want the %d its frames decode to, as the source's do", patched.Samples, want)
 	}
 }
 

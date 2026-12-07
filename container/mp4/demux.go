@@ -30,7 +30,7 @@ var (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every MP4 track. Bump it for a change that makes the demuxer deliver
 // other samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "mp4-demux-3"
+const DemuxerVersion = "mp4-demux-4"
 
 // Chapter is one parsed chapter marker, timed in the movie timeline. It
 // aliases the container-level type so demuxer chapters feed muxer options
@@ -280,6 +280,16 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 			foundCodecs = append(foundCodecs, unnamedCodec)
 			continue
 		}
+		if t.external {
+			// Its sample table counts offsets into a file this is not, so it
+			// is passed over like a codec with no decoder, and a later track
+			// can still be chosen.
+			foundCodecs = append(foundCodecs, string(t.codec)+" in another file")
+			if string(t.codec) != unnamedCodec {
+				named++
+			}
+			continue
+		}
 		if d.fragmented && t.unitDur == 1 && t.unitBytes > 0 {
 			// A per-FRAME sample in a fragmented movie. The fragment path is
 			// per-sample by construction, so a trun describing this track
@@ -304,8 +314,11 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 			// track can still be chosen. Only the candidate in hand is
 			// looked at, so a movie whose first sound track decodes costs
 			// one look, and none once a track is chosen.
-			if name := codecname.MPEGLayer(d.firstFrameHead(t)); name == "MP1" || name == "MP2" {
+			head := d.firstFrameHead(t)
+			if name := codecname.MPEGLayer(head); name == "MP1" || name == "MP2" {
 				t.codec = codec.ID(name)
+			} else {
+				t.freeFormat = mp3.FreeFormatHead(head)
 			}
 		}
 		if !decodableAudio(t.codec) {
@@ -431,6 +444,7 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		TrimsUnread:     d.fragSlack > 0,
 		SourceBitDepth:  sel.sourceBits,
 		Default:         true,
+		FreeFormat:      sel.freeFormat,
 	}
 	d.resolveChapters(tracks)
 	return nil

@@ -492,9 +492,12 @@ func TestMP3IndexSidecar(t *testing.T) {
 	}
 }
 
-// TestMP3RejectsFreeFormat pins the documented deviation: free-format
-// streams (bit rate index 0) are refused as unsupported, not misparsed.
-func TestMP3RejectsFreeFormat(t *testing.T) {
+// TestMP3ReadsTheFreeFormat: a stream whose frames state no bit rate (index
+// 0) is read as the free format, its frames as long as their headers stand
+// apart. The clean stream with every bit rate index cleared walks the same
+// frames and decodes to the same samples, which no header field but the
+// rate's says anything about.
+func TestMP3ReadsTheFreeFormat(t *testing.T) {
 	clean, err := os.ReadFile(repoPath("testdata", "sine-untagged.mp3"))
 	if err != nil {
 		t.Fatal(err)
@@ -510,12 +513,41 @@ func TestMP3RejectsFreeFormat(t *testing.T) {
 		mangled[off+2] &= 0x0F
 		off += h.Size()
 	}
-	_, err = waxflow.New().Probe(context.Background(), container.BytesSource(mangled), "mp3", nil)
-	if err == nil {
-		t.Fatal("free-format stream was accepted")
+	e := waxflow.New()
+	want, err := e.Probe(context.Background(), container.BytesSource(clean), "mp3", &waxflow.ProbeOptions{Strict: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if waxerr.CodeOf(err) != waxerr.CodeUnsupportedFormat {
-		t.Errorf("error = %v, want unsupported-format", err)
+	got, err := e.Probe(context.Background(), container.BytesSource(mangled), "mp3", &waxflow.ProbeOptions{Strict: true})
+	if err != nil {
+		t.Fatalf("a strict probe of the free-format stream: %v", err)
+	}
+	if got.Default().Samples != want.Default().Samples || !got.Default().FreeFormat {
+		t.Errorf("the free-format stream walks to %d samples (free format %v), the clean one to %d",
+			got.Default().Samples, got.Default().FreeFormat, want.Default().Samples)
+	}
+	decode := func(raw []byte) []float32 {
+		med, err := e.OpenStream(container.BytesSource(raw), "mp3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer med.Close()
+		buf := audio.Get(med.Info().Default().Fmt, audio.StandardChunk)
+		defer audio.Put(buf)
+		var out []float32
+		for {
+			err := med.ReadChunk(buf)
+			if errors.Is(err, io.EOF) {
+				return out
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, buf.ChanF(0)[:buf.N]...)
+		}
+	}
+	if a, b := decode(clean), decode(mangled); !slices.Equal(a, b) {
+		t.Errorf("the free-format stream decodes to %d samples, other than the clean one's %d", len(b), len(a))
 	}
 }
 

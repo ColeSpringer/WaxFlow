@@ -9,7 +9,6 @@ package oracletest
 import (
 	"context"
 	"encoding/binary"
-	"maps"
 	"slices"
 	"testing"
 
@@ -299,17 +298,4 @@ func mp4ChaptersAgree(t *testing.T, raw []byte) []container.Chapter {
 		t.Errorf("the container read %+v, the tag library %+v", native.Chapters, mapped.Chapters)
 	}
 	return native.Chapters
-}
-
-// mp4TagsWithin requires every key the container reads to be one the tag
-// library reads too, with the same values, and returns the container's tags.
-func mp4TagsWithin(t *testing.T, raw []byte) map[string][]string {
-	t.Helper()
-	native, mapped := mp4Readers(t, raw)
-	for _, key := range slices.Sorted(maps.Keys(native.Tags)) {
-		if !slices.Equal(native.Tags[key], mapped.Tags[key]) {
-			t.Errorf("%s: the container read %q, the tag library %q", key, native.Tags[key], mapped.Tags[key])
-		}
-	}
-	return native.Tags
 }

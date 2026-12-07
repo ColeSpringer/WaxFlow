@@ -383,7 +383,7 @@ func TestTrackNamesTheDemuxerRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := d.Tracks()[0].DemuxerVersion; got != "flacn-demux-2" {
+	if got := d.Tracks()[0].DemuxerVersion; got != "flacn-demux-3" {
 		t.Fatalf("the track names demuxer revision %q, want %q", got, flacn.DemuxerVersion)
 	}
 	readCount(t, d)

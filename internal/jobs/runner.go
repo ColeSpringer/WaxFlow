@@ -1101,7 +1101,11 @@ func (r *Runner) runMerge(ctx context.Context, j *Job) error {
 		// Skipped when the request already names this member, since mergeTitle
 		// prefers a non-empty request title: the tag would be parsed only to be
 		// discarded. A fully-titled merge then does no per-member metadata reads.
-		haveReqTitle := i < len(req.MemberTitles) && req.MemberTitles[i] != ""
+		var reqTitle string
+		if i < len(req.MemberTitles) {
+			reqTitle, _ = meta.WritableText(req.MemberTitles[i])
+		}
+		haveReqTitle := reqTitle != ""
 		if wantChapters && !haveReqTitle && r.cfg.Meta != nil {
 			if info, err := r.cfg.Meta.Read(ctx, f, f.Ext, meta.ReadOptions{}); err != nil {
 				r.warnErr(j.ID, fmt.Sprintf("member %d: reading title", i), err)
@@ -1209,13 +1213,15 @@ func mergeChapters(tracks []container.Track, copts waxflow.ConcatOptions, reqTit
 // request's title if non-empty, else the member's TITLE tag, else a generated
 // "Chapter N" (1-based). An empty request entry does not force a blank title;
 // the precedence cannot express "deliberately blank", so it falls through to
-// the tag or the fallback.
+// the tag or the fallback. Each is taken as a writer stores it
+// (meta.WritableText), and one the repair leaves empty is empty.
 func mergeTitle(i int, reqTitles, tagTitles []string) string {
-	if i < len(reqTitles) && reqTitles[i] != "" {
-		return reqTitles[i]
-	}
-	if i < len(tagTitles) && tagTitles[i] != "" {
-		return tagTitles[i]
+	for _, titles := range [2][]string{reqTitles, tagTitles} {
+		if i < len(titles) {
+			if title, _ := meta.WritableText(titles[i]); title != "" {
+				return title
+			}
+		}
 	}
 	return fmt.Sprintf("Chapter %d", i+1)
 }

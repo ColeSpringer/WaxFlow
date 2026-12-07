@@ -5,8 +5,8 @@ import (
 
 	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
-	"github.com/colespringer/waxflow/container/internal/id3"
 	"github.com/colespringer/waxflow/container/internal/mpegframes"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 

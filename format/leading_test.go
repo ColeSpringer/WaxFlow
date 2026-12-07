@@ -205,10 +205,11 @@ func TestAConfirmedStartBeatsTheMP3Sniff(t *testing.T) {
 	}
 }
 
-// TestALeadingTagPastTheEndEndsTheChain: a tag that declares more bytes than
-// the file holds is not skipped, so the bytes behind its header are still
-// what the sniff sees.
-func TestALeadingTagPastTheEndEndsTheChain(t *testing.T) {
+// TestALeadingTagPastTheEndEndsWhereItsFramesDo: a tag that declares more
+// bytes than the file holds ends where its frames and padding do, here with
+// its header, and the stream behind them is the file's. The declared size is
+// the one damage reported.
+func TestALeadingTagPastTheEndEndsWhereItsFramesDo(t *testing.T) {
 	flac := readFixture(t, "testdata", "sine-s16.flac")
 	long := leadingTag(60)
 	long[9] = 0x7F
@@ -216,8 +217,9 @@ func TestALeadingTagPastTheEndEndsTheChain(t *testing.T) {
 	long[7] = 0x7F
 	raw := slices.Concat(leadingTag(60), long[:10], flac)
 	info, err := Probe(context.Background(), container.BytesSource(raw), "", nil)
-	if err != nil || info.Container != "flac" || info.Damage != 1 {
-		t.Errorf("probe = %v, %v; want the FLAC stream behind 10 stray bytes", info, err)
+	want := "leading ID3v2 tag declares 2097161 bytes, past the 12902 the file holds; its frames and padding take 10, and the stream starts 10 bytes in (offset 60)"
+	if err != nil || info.Container != "flac" || info.Damage != 1 || !slices.Equal(info.Warnings, []string{want}) {
+		t.Errorf("probe = %v, %v; want the FLAC stream behind the tag's header and %q", info, err, want)
 	}
 }
 
@@ -332,6 +334,44 @@ func TestFindStartTakesNoDecoy(t *testing.T) {
 				t.Errorf("%s: FindStart = %d in %s", s.name, at, name)
 			}
 		}
+	}
+}
+
+// TestOpensIsFindStartAtZero: what opens says of a window is what FindStart
+// says of a stream at its start, at every offset of each fixture and of the
+// decoys, but for a WavPack block whose damaged size only a decode reads
+// past, which opens does not take.
+func TestOpensIsFindStartAtZero(t *testing.T) {
+	text := []byte(strings.Repeat("fLaC wvpk MAC  MACF MPCK MP+7 MP+\x07 OggS ID3 TAG APETAGEX the quick brown fox ", 64))
+	files := [][]byte{make([]byte, 8192), bytes.Repeat([]byte{0xFF}, 8192), text}
+	for _, s := range streams(t) {
+		files = append(files, slices.Concat(bytes.Repeat([]byte{0xAA}, 300), s.raw))
+	}
+	for _, raw := range files {
+		for off := range min(len(raw), 4<<10) {
+			b := raw[off:min(len(raw), off+openWindow)]
+			for i := range drivers {
+				d := &drivers[i]
+				if d.start == nil {
+					continue
+				}
+				if at, ok := d.start(b); (ok && at == 0) != d.opens(b) {
+					t.Errorf("%s at %d of a %d-byte file: FindStart = %d, %v; opens %v", d.name, off, len(raw), at, ok, d.opens(b))
+				}
+			}
+		}
+	}
+	wv := readFixture(t, "testdata", "sine-s16.wv")
+	damaged := slices.Clone(wv)
+	binary.LittleEndian.PutUint32(damaged[4:], 0x7FFFFFF0)
+	var d *driver
+	for i := range drivers {
+		if drivers[i].name == "wavpack" {
+			d = &drivers[i]
+		}
+	}
+	if at, ok := d.start(damaged); !ok || at != 0 || d.opens(damaged) {
+		t.Errorf("a first block of a damaged size: FindStart = %d, %v, opens %v; want the stream from 0 and opens to not take it", at, ok, d.opens(damaged))
 	}
 }
 

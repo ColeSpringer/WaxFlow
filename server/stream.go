@@ -660,6 +660,12 @@ func directPlayable(req *streamRequest) bool {
 		// a refusal, and the transcode rung serves the same audio in a form
 		// that plays.
 		return false
+	case track.FreeFormat:
+		// Frames that state no bit rate: ffmpeg's decoder and browsers refuse
+		// them, bare or wrapped, so the bytes would play as a broken file. The
+		// open sees them at the head; behind frames of stated rates only a
+		// walk does, which this rung does not wait for (prepareSource).
+		return false
 	case p.shape.Rate != 0 && p.shape.Rate != track.Fmt.Rate:
 		return false
 	case p.shape.Channels != 0 && p.shape.Channels != track.Fmt.Channels:

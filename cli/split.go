@@ -339,12 +339,14 @@ func measureMedia(ctx context.Context, med format.Media) (container.Track, error
 
 // pieceName is the output filename: the disc's own track number, zero
 // padded so a directory listing sorts the way the album plays, plus the
-// title when the sheet gave one.
+// title when the sheet gave one. The title is the one the piece's TITLE tag
+// holds (meta.WritableText), so the name and the tag agree.
 func pieceName(p piece, ext string) string {
-	if p.title == "" {
+	title, _ := meta.WritableText(p.title)
+	if title == "" {
 		return fmt.Sprintf("%02d.%s", p.number, ext)
 	}
-	return fmt.Sprintf("%02d - %s.%s", p.number, sanitizeFilename(p.title), ext)
+	return fmt.Sprintf("%02d - %s.%s", p.number, sanitizeFilename(title), ext)
 }
 
 // distinctNames refuses pieces that would share a filename, which --force

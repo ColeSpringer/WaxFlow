@@ -12,9 +12,10 @@ import (
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/apev2"
 	"github.com/colespringer/waxflow/container/internal/diag"
-	"github.com/colespringer/waxflow/container/internal/id3"
+	"github.com/colespringer/waxflow/container/internal/headcopy"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -55,7 +56,7 @@ const (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
-const DemuxerVersion = "apen-demux-2"
+const DemuxerVersion = "apen-demux-3"
 
 // Demuxer reads one Monkey's Audio track from a native .ape source.
 type Demuxer struct {
@@ -171,14 +172,67 @@ func (d *Demuxer) parse() error {
 }
 
 // findHeader locates the file header, allowing for a tag or padding in front
-// of it, and parses it. A leading tag that states more bytes than the data
-// holds is refused by name, since no header can follow it.
+// of it, and parses it. A leading tag whose declared size leads to no header,
+// past the data or inside the stream, ends where its frames and padding do:
+// the header is looked for from there, past a copy of it a tagger left ahead
+// of it, and the size is damage.
 func (d *Demuxer) findHeader() (int64, ape.Header, error) {
 	from := id3.Size(d.w.Peek(0, 10))
-	if end := d.w.DataEnd(); from > end {
-		return 0, ape.Header{}, malformed("leading ID3v2 tag declares %d bytes, past the %d the data holds", from, end)
+	end := d.w.DataEnd()
+	var refused error
+	if from <= end {
+		off, hdr, err := d.headerIn(from, from+maxJunk)
+		if err == nil || from == 0 || d.w.Err() != nil {
+			return off, hdr, err
+		}
+		refused = err
+	} else {
+		refused = malformed("leading ID3v2 tag declares %d bytes, past the %d the data holds", from, end)
 	}
-	return d.headerIn(from, from+maxJunk)
+	t, _, err := id3.Walk(d.src, 0, end, headerStop)
+	if err != nil {
+		return 0, ape.Header{}, waxerr.Wrap(waxerr.CodeSourceUnreadable, "ape: reading the file header", err)
+	}
+	at := t.ContentEnd()
+	off, hdr, err := d.headerIn(at, at+maxJunk)
+	if err != nil {
+		return 0, ape.Header{}, refused
+	}
+	if next, h, err := d.headerIn(off+1, off+maxJunk); err == nil && d.copies(off, next, h) {
+		off, hdr = next, h
+	}
+	if err := d.warn(0, "leading ID3v2 tag declares %d bytes, but the file header starts %d bytes in", from, off); err != nil {
+		return 0, ape.Header{}, err
+	}
+	return off, hdr, nil
+}
+
+// copies reports whether the bytes at off are a copy of the head of the
+// file at next cut short (headcopy): the file there is confirmed by its
+// header, h, which parses, and must hold its first frame.
+func (d *Demuxer) copies(off, next int64, h ape.Header) bool {
+	b := append([]byte(nil), d.w.Peek(off, int(next-off))...)
+	return headcopy.Ahead(b, d.w.Peek(next, headcopy.Match), true, d.audioAt(next, h), Whole)
+}
+
+// audioAt reports whether the file whose header, h, is at off holds its first
+// frame whole within the data, placed as the open places it: by the seek
+// table's first two entries, or for a lone frame by the descriptor's count. A
+// file's head cut short holds none.
+func (d *Demuxer) audioAt(off int64, h ape.Header) bool {
+	data, end := off+h.FrameDataOffset, d.w.DataEnd()
+	switch {
+	case h.TotalFrames > 1:
+		e := d.w.Peek(off+h.SeekTableOffset, 8)
+		if len(e) < 8 {
+			return false
+		}
+		first, second := binary.LittleEndian.Uint32(e), binary.LittleEndian.Uint32(e[4:])
+		return off+int64(first) == data && second > first && off+int64(second) <= end
+	case h.FrameDataBytes > 0:
+		return h.FrameDataBytes <= end-data
+	}
+	return data+ape.FrameHeaderLen <= end
 }
 
 // headerIn parses the first file header in [from, limit) that parses, of the
@@ -612,4 +666,14 @@ func (d *Demuxer) SeekSample(_ context.Context, track int, sample int64) (int64,
 	frame = max(min(frame, int64(d.frames-1)), 0)
 	d.frame = int(frame)
 	return frame * int64(d.hdr.BlocksPerFrame), nil
+}
+
+// headerStop is the ID3v2 walk's stop: a file header opens at b. "MAC" is a
+// valid ID3v2.2 frame ID, whose size the bytes behind it state as 2 MiB.
+func headerStop(b []byte) bool {
+	if !Match(b) {
+		return false
+	}
+	at, ok := FindStart(b)
+	return ok && at == 0
 }

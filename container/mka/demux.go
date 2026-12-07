@@ -50,6 +50,8 @@ type Demuxer struct {
 
 	firstClusterOff  int64
 	haveFirstCluster bool
+	// freeFormat says the chosen MP3 track's first frame states no bit rate.
+	freeFormat bool
 
 	// clusterIndex maps each cluster's start offset to the exact cumulative
 	// sample position at its first frame, frame-counted by walk. Seeks land on
@@ -703,6 +705,7 @@ func (d *Demuxer) selectTrack() error {
 	}
 	d.sel = chosen
 	if setup.id == codec.MP3 && head != nil {
+		d.freeFormat = mp3.FreeFormatHead(head)
 		// Before Valid, so the format validated is the one decoded with.
 		if err := d.mp3AdoptFrameFormat(&setup, head, headAt); err != nil {
 			return err
@@ -872,6 +875,7 @@ func (d *Demuxer) finalizeTrack() error {
 		SamplesAdvisory: advisory,
 		TrimsUnread:     true,
 		Default:         true,
+		FreeFormat:      d.freeFormat,
 	}
 	d.resetReading(d.firstClusterOff)
 	return nil

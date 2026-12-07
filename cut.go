@@ -670,8 +670,9 @@ func computeCut(track container.Track, opts TranscodeOptions, spans []Span, grid
 }
 
 // adoptMeasured overlays measured's length and per-packet trims (see
-// container.Track.MidPadding) onto a fresh header open. A measured track whose
-// Samples is negative or advisory, or whose trims are unread, measured
+// container.Track.MidPadding) onto a fresh header open, and the free-format
+// frames its walk may have met (container.Track.FreeFormat). A measured track
+// whose Samples is negative or advisory, or whose trims are unread, measured
 // nothing, and track comes back as it was. Plan and run both read through
 // this, so their windows, trailer and init segment agree.
 func adoptMeasured(track, measured container.Track) container.Track {
@@ -681,6 +682,7 @@ func adoptMeasured(track, measured container.Track) container.Track {
 	track.Samples, track.SamplesExact, track.SamplesAdvisory = measured.Samples, true, false
 	track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
 	track.TrimsUnread = false
+	track.FreeFormat = track.FreeFormat || measured.FreeFormat
 	return track
 }
 
@@ -804,6 +806,10 @@ func (c *cutDemuxer) ReadPacket(pkt *container.Packet) error {
 				kept, c.pos+pkt.Lost))
 		}
 		c.pos, pkt.Lost = c.pos+pkt.Lost, 0
+		// No plan places a front trim, and no destination carries one.
+		if pkt.Skip > 0 {
+			return innerTrimRefusal(pkt.Skip, cutTrimRemedy)
+		}
 		start, end := c.pos, c.pos+pkt.Dur
 		c.pos = end
 		// A trim on a packet something followed is an inner one and must be

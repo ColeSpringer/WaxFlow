@@ -291,13 +291,11 @@ func id3Lead(size, n int) []byte {
 var negativeCount = regexp.MustCompile(`-\d`)
 
 // TestALeadingTagPastTheEndIsRefusedByName: a leading ID3v2 tag that states
-// more bytes than the data holds is refused in words that say so, with audio
-// behind it or not, and no refusal here prints a negative count. A tag that
-// ends at the end of the data, or a byte short of it, leaves a scan of what
-// is left.
+// more bytes than the data holds, with no header behind its frames and
+// padding, is refused in words that say so, and no refusal here prints a
+// negative count. A tag that ends at the end of the data, or a byte short of
+// it, leaves a scan of what is left.
 func TestALeadingTagPastTheEndIsRefusedByName(t *testing.T) {
-	audio := fixture(t, "sine-s16.ape")
-	lying := append(id3Lead(1<<20, 10), audio...)
 	for _, tc := range []struct {
 		name string
 		file []byte
@@ -305,8 +303,6 @@ func TestALeadingTagPastTheEndIsRefusedByName(t *testing.T) {
 	}{
 		{"past the end", id3Lead(5002, 100), "ape: leading ID3v2 tag declares 5002 bytes, past the 100 the data holds"},
 		{"a byte past the end", id3Lead(101, 100), "ape: leading ID3v2 tag declares 101 bytes, past the 100 the data holds"},
-		{"past the end of a file with audio", lying,
-			fmt.Sprintf("ape: leading ID3v2 tag declares 1048576 bytes, past the %d the data holds", len(lying))},
 		{"ends at the end", id3Lead(100, 100), "ape: no Monkey's Audio header in the first 0 bytes"},
 		{"a byte short of the end", id3Lead(99, 100), "ape: no Monkey's Audio header in the first 1 bytes"},
 	} {

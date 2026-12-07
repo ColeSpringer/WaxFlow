@@ -48,8 +48,9 @@ type DemuxFuzz struct {
 	Restore bool
 	// ExactLength holds a track that says SamplesExact once a tolerant read
 	// reaches io.EOF to its packets: their durations and what holes took,
-	// less the trims it states and never below 0. A read that found
-	// otherwise stops saying so.
+	// less the trims it states and never below 0, the per-packet ones at
+	// either end of a packet in MidPadding but those that run to the end. A
+	// read that found otherwise stops saying so.
 	ExactLength bool
 	// OpenLength holds the length the open called exact to the same packets,
 	// whatever the track says after the read: a shortfall is what the read
@@ -135,6 +136,10 @@ func (f DemuxFuzz) hold(t testing.TB, raw []byte, d container.Demuxer, strict bo
 		// A packet that holds nothing is an EOF or an error.
 		if pkt.Dur < 0 || (pkt.Dur == 0 && !f.ZeroDur) {
 			t.Fatalf("packet %d has duration %d", i, pkt.Dur)
+		}
+		// A front trim lies inside its packet, beside its end trim.
+		if pkt.Skip < 0 || pkt.Skip > pkt.Dur-min(max(pkt.Padding, 0), pkt.Dur) {
+			t.Fatalf("packet %d of %d samples trims %d at its head and %d at its tail", i, pkt.Dur, pkt.Skip, pkt.Padding)
 		}
 		if len(pkt.Data) == 0 && !f.EmptyData {
 			t.Fatalf("packet %d carries no bytes", i)
@@ -289,7 +294,7 @@ func sameReads(t testing.TB, walked, plain container.Demuxer, maxPackets int64) 
 		if errA != nil {
 			return
 		}
-		if a.Track != b.Track || a.Padding != b.Padding || a.Lost != b.Lost || a.PTS != b.PTS || a.Dur != b.Dur ||
+		if a.Track != b.Track || a.Padding != b.Padding || a.Skip != b.Skip || a.Lost != b.Lost || a.PTS != b.PTS || a.Dur != b.Dur ||
 			a.Sync != b.Sync || a.Discont != b.Discont || !bytes.Equal(a.Data, b.Data) {
 			t.Fatalf("packet %d: a read after a walk delivered %s, one without %s", i, describe(a), describe(b))
 		}
@@ -297,6 +302,6 @@ func sameReads(t testing.TB, walked, plain container.Demuxer, maxPackets int64) 
 }
 
 func describe(p container.Packet) string {
-	return fmt.Sprintf("{track %d PTS %d dur %d lost %d padding %d sync %v discont %v, %d bytes}",
-		p.Track, p.PTS, p.Dur, p.Lost, p.Padding, p.Sync, p.Discont, len(p.Data))
+	return fmt.Sprintf("{track %d PTS %d dur %d lost %d skip %d padding %d sync %v discont %v, %d bytes}",
+		p.Track, p.PTS, p.Dur, p.Lost, p.Skip, p.Padding, p.Sync, p.Discont, len(p.Data))
 }

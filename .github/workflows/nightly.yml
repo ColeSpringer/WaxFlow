@@ -12,10 +12,10 @@ permissions:
 
 jobs:
   # Long fuzz soak over every native fuzz target: 10 minutes per target
-  # nightly versus the 45-second smoke in ci.yml. The list is 62 targets,
-  # about 10 hours of fuzzing, and a hosted job dies at 6 hours, so it is
+  # nightly versus the 45-second smoke in ci.yml. The list is 66 targets,
+  # about 11 hours of fuzzing, and a hosted job dies at 6 hours, so it is
   # sharded: scripts/fuzz.sh discovers every target and FUZZ_SHARD=k/N runs
-  # every Nth one, so the six shards cover the list once at 100 to 110
+  # every Nth one, so the six shards cover the list once at 110
   # minutes each. Add a shard once a shard holds 24 targets: that is 4 hours
   # of fuzzing against the 5-hour timeout. New Fuzz* functions are picked up
   # automatically, and TestFuzzCountInDocs holds these figures and each

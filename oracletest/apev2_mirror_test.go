@@ -6,8 +6,9 @@ package oracletest
 // while the demuxer's fill in the rest. A spelling one side folds and the
 // other does not surfaces as two tags carrying one value, so the native key
 // of every item name has to be the library's. apev2's alias table is a hand
-// mirror of the library's resolution; this sweep is what fails when the
-// library learns a spelling the mirror lacks.
+// mirror of the library's name table (waxlabel.NameTable); this sweep is what
+// fails when the library learns a spelling the mirror lacks, and the reverse
+// check when the mirror holds one the library does not read.
 
 import (
 	"encoding/binary"
@@ -15,9 +16,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -28,22 +29,9 @@ import (
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/wv"
 	"github.com/colespringer/waxflow/internal/meta"
+	waxlabel "github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
 )
-
-// apeConventionNames are the names the library's APE convention table folds
-// (internal/mapping/ape.go apeKeys), which no exported API lists. The sweep
-// also reads the table itself out of the library's source (libraryTable), so
-// a row added there is swept without an edit here.
-var apeConventionNames = []string{
-	"title", "artist", "album", "album artist", "composer", "lyricist", "producer",
-	"engineer", "mixer", "arranger", "writer", "djmixer", "genre", "track", "disc",
-	"year", "comment", "lyrics", "isrc", "catalog", "label", "musicbrainz_albumstatus",
-	"musicbrainz_albumtype", "lead_performer", "date_recorded", "date_released",
-	"date_release", "date_original", "original_date", "encoded_by", "part_number",
-	"total_parts", "total_discs", "catalog_number", "publisher", "remixed_by",
-	"content_group",
-}
 
 // apeOddNames are spellings at the edges of the rules: white space at an
 // edge or inside, a name of one byte or past 255, picture and reserved names,
@@ -117,22 +105,38 @@ func withoutEmpty(tags map[string][]string) map[string][]string {
 	return out
 }
 
-// libraryTable returns the string keys of the map literal var named name in
-// the tag library's source file rel (relative to its module), as the
-// oracletest module resolves the library. It fails, never skips, when the
-// table is not there: a moved table is an extractor to update.
-func libraryTable(t *testing.T, rel, name string) []string {
+// waxflowTable is the table var named name in WaxFlow's own source file rel
+// (relative to the repository root): a native reader's name table, which the
+// root module cannot hand a module that imports the tag library.
+func waxflowTable(t *testing.T, rel, name string) map[string]string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/colespringer/waxlabel").Output()
+	return sourceTable(t, filepath.Join("..", rel), name)
+}
+
+// sourceTable returns the string rows of the composite literal var named
+// name in the Go source file at path (parseTable). It fails, never skips,
+// when the table is not there or holds a row it cannot read: a moved or
+// reshaped table is an extractor to update.
+func sourceTable(t *testing.T, path, name string) map[string]string {
+	t.Helper()
+	rows, err := parseTable(path, name)
 	if err != nil {
-		t.Fatalf("locating the waxlabel module: %v", err)
+		t.Fatal(err)
 	}
-	path := filepath.Join(strings.TrimSpace(string(out)), rel)
+	return rows
+}
+
+// parseTable returns the rows of the composite literal var named name in
+// the Go source file at path: a map's string keys with their string values
+// ("" for a value of another kind), or a slice's strings each mapped to
+// itself. A key or element that is no string literal is an error, since
+// skipping it would shrink the sweep without a word.
+func parseTable(path, name string) (map[string]string, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
-		t.Fatalf("the library table %s moved (%v); update the extractor", name, err)
+		return nil, fmt.Errorf("the table %s moved (%v); update the extractor", name, err)
 	}
-	var keys []string
+	rows := map[string]string{}
 	for _, decl := range f.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.VAR {
@@ -146,28 +150,84 @@ func libraryTable(t *testing.T, rel, name string) []string {
 				}
 				lit, ok := vs.Values[i].(*ast.CompositeLit)
 				if !ok {
-					t.Fatalf("%s in %s is not a map literal; update the extractor", name, path)
+					return nil, fmt.Errorf("%s in %s is not a composite literal; update the extractor", name, path)
 				}
 				for _, el := range lit.Elts {
-					kv, ok := el.(*ast.KeyValueExpr)
-					if !ok {
-						continue
+					key := el
+					if kv, ok := el.(*ast.KeyValueExpr); ok {
+						key = kv.Key
 					}
-					if bl, ok := kv.Key.(*ast.BasicLit); ok && bl.Kind == token.STRING {
-						k, err := strconv.Unquote(bl.Value)
-						if err != nil {
-							t.Fatal(err)
-						}
-						keys = append(keys, k)
+					k, ok := stringLit(key)
+					if !ok {
+						return nil, fmt.Errorf("%s in %s has a row %s that is no string literal; update the extractor",
+							name, path, types.ExprString(key))
+					}
+					rows[k] = k
+					if kv, ok := el.(*ast.KeyValueExpr); ok {
+						rows[k], _ = stringLit(kv.Value)
 					}
 				}
 			}
 		}
 	}
-	if len(keys) == 0 {
-		t.Fatalf("no rows of the library table %s in %s: it moved or changed shape; update the extractor", name, path)
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("no rows of the table %s in %s: it moved or changed shape; update the extractor", name, path)
 	}
-	return keys
+	return rows, nil
+}
+
+// stringLit is the text of a string literal; ok is false for any other
+// expression.
+func stringLit(e ast.Expr) (string, bool) {
+	bl, ok := e.(*ast.BasicLit)
+	if !ok || bl.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(bl.Value)
+	return s, err == nil
+}
+
+// nameStore is how one store of a tag family matches a native name: in any
+// case or as written, and whether it reads the alias spellings
+// (tag.KeyAliases) and a name that is itself a valid key.
+type nameStore struct {
+	store            string
+	anyCase, aliases bool
+}
+
+// libraryReads reports whether the library reads name in store s as key: by
+// a row of its name table, an alias spelling or the key itself. A row the
+// name matches decides it.
+func libraryReads(rows []waxlabel.NameMapping, s nameStore, name, key string) bool {
+	for _, r := range rows {
+		if r.Store != s.store || len(r.Keys) == 0 {
+			continue
+		}
+		if r.Name == name || s.anyCase && strings.EqualFold(r.Name, name) {
+			return string(r.Keys[0]) == key
+		}
+	}
+	if !s.aliases {
+		return false
+	}
+	if k, ok := tag.AliasKey(name); ok {
+		return string(k) == key
+	}
+	return (name == key || s.anyCase && strings.EqualFold(name, key)) && tag.Key(key).Valid()
+}
+
+// checkNativeNames fails each name of a native table that the library does
+// not read as the key the native reader gives it: a name only one reader
+// knows reads as two keys for one field.
+func checkNativeNames(t *testing.T, fam waxlabel.Family, s nameStore, table string, names map[string]string) {
+	t.Helper()
+	rows := waxlabel.NameTable(fam)
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if !libraryReads(rows, s, name, names[name]) {
+			t.Errorf("%s: %s %q reads as %s natively; no library row, alias or key in the %s store reads it so (native-only)",
+				table, s.store, name, names[name], s.store)
+		}
+	}
 }
 
 func bareWavPack(t *testing.T) []byte {
@@ -193,17 +253,31 @@ func TestAPEv2KeysAgreeAcrossReaders(t *testing.T) {
 			names[strings.ToLower(a)] = true
 		}
 	}
-	for _, n := range append(libraryTable(t, "internal/mapping/ape.go", "apeKeys"), apeConventionNames...) {
-		names[n] = true
-		names[strings.ToUpper(n)] = true
+	for _, r := range waxlabel.NameTable(waxlabel.FamilyAPEv2) {
+		names[r.Name] = true
+		names[strings.ToUpper(r.Name)] = true
+		names[strings.ToLower(r.Name)] = true
 	}
 	for _, n := range apeOddNames {
 		names[n] = true
 	}
+	read := map[string]map[string][]string{}
 	for _, n := range slices.Sorted(maps.Keys(names)) {
 		native, mapper := apeReaders(t, append(slices.Clip(base), apeTag([2]string{n, "v"})...))
 		if !maps.EqualFunc(native, mapper, slices.Equal) {
 			t.Errorf("item %q: native %v, library %v", n, native, mapper)
+		}
+		read[n] = mapper
+	}
+	// A row has to read as one of its keys, or the cell compares two empty
+	// reads.
+	for _, r := range waxlabel.NameTable(waxlabel.FamilyAPEv2) {
+		spellings := []string{r.Name, strings.ToUpper(r.Name), strings.ToLower(r.Name)}
+		slices.Sort(spellings)
+		for _, n := range slices.Compact(spellings) {
+			if len(r.Keys) > 0 && !slices.ContainsFunc(r.Keys, func(k tag.Key) bool { return len(read[n][string(k)]) > 0 }) {
+				t.Errorf("item %q: the library read %v, want one of %v; the cell is not the row", n, read[n], r.Keys)
+			}
 		}
 	}
 	for n, want := range apeNonASCIIFolds {
@@ -215,6 +289,20 @@ func TestAPEv2KeysAgreeAcrossReaders(t *testing.T) {
 			t.Errorf("item %q: native %v, library %v; the recorded divergence is stale", n, native, mapper)
 		}
 	}
+}
+
+// TestAPEv2NativeNamesAreLibraryNames is the reverse of the sweep: every
+// name apev2 reads (its alias table) or writes (its item spellings) is one
+// the library reads as the same key.
+func TestAPEv2NativeNamesAreLibraryNames(t *testing.T) {
+	item := nameStore{store: "item", anyCase: true, aliases: true}
+	const src = "container/internal/apev2/apev2.go"
+	checkNativeNames(t, waxlabel.FamilyAPEv2, item, "aliases", waxflowTable(t, src, "aliases"))
+	written := map[string]string{}
+	for key, name := range waxflowTable(t, src, "apeSpelling") {
+		written[name] = key
+	}
+	checkNativeNames(t, waxlabel.FamilyAPEv2, item, "apeSpelling", written)
 }
 
 // TestAPEv2ValuesAgreeAcrossReaders: a track or disc number holding its total

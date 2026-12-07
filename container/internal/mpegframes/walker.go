@@ -16,6 +16,11 @@
 // out) and are discarded by format.Media's pre-roll, so post-seek output is
 // bit-identical to a linear decode.
 //
+// A bare stream may be files joined end to end, and each plays as it plays
+// alone (joints.go): the walk tells the streams apart, and a read puts each
+// one's trims on the frames they cover. It may be of the free format too,
+// frames whose length is their stream's (free.go).
+//
 // The package is internal to the container tree: it is plumbing shared by
 // demuxers, not API, and it must not become one (the v1.0 surface audit
 // prunes exactly this kind of helper when exported).
@@ -28,7 +33,7 @@ import (
 
 	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
-	"github.com/colespringer/waxflow/container/internal/id3"
+	"github.com/colespringer/waxflow/container/internal/jointtag"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
 	"github.com/colespringer/waxflow/waxerr"
@@ -38,9 +43,9 @@ import (
 const (
 	// maxResync bounds the scan for the next frame sync after damage.
 	maxResync = 1 << 20
-	// minFrameLen is the smallest compliant frame (8 kbit/s at 24 kHz),
-	// the hostile-input bound on index entry counts.
-	minFrameLen = 24
+	// minFrameLen is the smallest compliant frame, the hostile-input bound
+	// on index entry counts.
+	minFrameLen = mp3.MinFrameLen
 	// reservoirCover is the main-data backlog a seek backoff must
 	// accumulate before the target region: the reservoir's 511-byte
 	// reach plus a margin.
@@ -49,10 +54,8 @@ const (
 	// a satisfied reservoir for the filterbank history (IMDCT overlap
 	// plus synthesis window) to converge exactly.
 	stateFrames = 3
-	// maxJoins bounds the streams a joined run is followed through at open,
-	// and maxJoinTags the ID3v2 tags stepped over between two of them.
-	maxJoins    = 8
-	maxJoinTags = 8
+	// maxJoins bounds the streams a joined run is followed through at open.
+	maxJoins = 8
 )
 
 // Options are the owner's vocabulary and hooks.
@@ -89,10 +92,18 @@ type Options struct {
 	// Joined says the run may be several streams end to end, as a file
 	// joined from others is. A metadata frame's byte count that ends on
 	// another stream's first frame then stops counting for the run (see
-	// VBRInfo.Joined), and an ID3v2 tag between two frames is stepped over
-	// as the baggage the joined file opened with. False wherever the
-	// container bounds the run.
+	// VBRInfo.Joined), ID3 tags between two frames are passed as the baggage
+	// the joined file opened with, and tags that reach the end of the data
+	// end the run, frames inside them included (jointtag). Each stream plays as
+	// it plays alone, trimmed by its own metadata frame, which keeps its
+	// trims where it states no frame count (joints.go). A protected metadata
+	// frame's tag is looked for where its writer put it with no CRC too
+	// (parseVBRTag). False wherever the container bounds the run.
 	Joined bool
+	// Free says the run may be of the free format, frames whose headers
+	// state no bit rate (free.go); where it is false such a header is no
+	// frame and a run that opens with one is refused, as before.
+	Free bool
 }
 
 // Walker owns the lazy exact frame index over a run of frames. Construct
@@ -123,27 +134,57 @@ type Walker struct {
 	// indexed frames, which is the one finding a restored index would omit
 	// (see Snapshot).
 	declared int64
-	// streams is how many joined streams' counts declared sums, 1 for a run
+	// summed is how many joined streams' counts declared sums, 1 for a run
 	// that is one stream.
-	streams    int64
+	summed     int64
 	compared   bool
 	endFinding bool
 	skipped    bool
-	// tag is the metadata frame behind declared, whose trims put a shortfall
-	// on the played timeline, and truncated is that shortfall where compare
+	// stated is the track the head states, whose trims put a shortfall on
+	// the played timeline, and truncated is that shortfall where compare
 	// found it to be damage and the owner took the warning.
-	tag       VBRInfo
+	stated    container.Track
 	truncated int64
 	// refused is the error the owner's hook returned, kept: the walk is not
 	// done while it stands, and every extension returns it again.
 	refused error
+
+	// A bare run's streams (joints.go): those the walk has told apart, the
+	// joins the head's byte counts named and how many of them it has passed,
+	// whether the head states no total (open), and whether more streams than
+	// are kept were met. streams is nil
+	// on a wrapped run, which is one stream whatever it holds.
+	streams []joinedStream
+	chain   []chainJoin
+	joins   int // the chain's joins the walk has passed
+	open    bool
+	capped  bool
+	// hold is an offset the window keeps while the index walks ahead of a
+	// read, -1 for none.
+	hold int64
+
+	// frees is the free-format length of the frames from each index on
+	// where the walk took one (free.go), headFrees how many Begin took, tries
+	// the searches for one the walk has spent, and triesNoted whether it has
+	// said it spent them all. headFree is whether the first audio frame's
+	// header is of the free format.
+	frees      []freeRun
+	headFrees  int
+	headFree   bool
+	tries      int
+	triesNoted bool
+
+	// joints passes the tags between a bare run's joined streams.
+	joints jointtag.Joints
 }
 
 // New returns a Walker reading up to end, which is the logical end of frame
 // data: the source's size for a bare stream, the end of the payload chunk
 // for a wrapped one. Nothing is read until Begin.
 func New(src container.Source, end int64, opts Options) *Walker {
-	return &Walker{w: srcwin.New(src, end, opts.Prefix+"reading frame data"), opts: opts}
+	w := &Walker{w: srcwin.New(src, end, opts.Prefix+"reading frame data"), opts: opts, hold: -1}
+	w.joints = jointtag.New(src, &w.w, opts.Prefix)
+	return w
 }
 
 // Bytes returns up to n bytes at off, clamped to the end of data, from the
@@ -172,9 +213,8 @@ func (w *Walker) FirstFrame() int64 { return w.first }
 
 // MaxFrames bounds how many frames a payload of n bytes can hold, which is
 // the only thing a container can know about a frame run without walking it:
-// the smallest compliant Layer III frame is 24 bytes (8 kbit/s at 24 kHz), so
-// a declared length above this many frames' worth is one the payload cannot
-// be describing.
+// no Layer III frame is shorter than mp3.MinFrameLen, so a declared length
+// above this many frames' worth is one the payload cannot be describing.
 func MaxFrames(n int64) int64 { return n / minFrameLen }
 
 func (w *Walker) malformed(format string, args ...any) error {
@@ -203,20 +243,20 @@ func (w *Walker) note(off int64, format string, args ...any) {
 // frame: a free-format stream is refused, junk at the head and behind a
 // metadata frame is scanned past and reported, and a Xing, Info, or VBRI
 // metadata frame is consumed rather than delivered. It reports what that
-// frame declared, and whether there was one.
+// frame declared, summed over the joins its byte counts name, and whether
+// there was one; Stated is the track that states.
 func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 	none := VBRInfo{Delay: -1, Padding: -1}
 
-	// Free-format streams fix the frame size by convention, not by
-	// header; nothing ships them anymore and supporting them would
-	// weaken every sync heuristic here. Diagnose the head directly
-	// (the candidate scan below treats unsized frames as junk).
-	if fh, err := mp3.ParseHeader(w.w.Peek(off, mp3.HeaderLen)); err == nil && fh.Size() == 0 {
+	// A free-format stream's frame length is the stream's, not its
+	// header's. An owner that does not read the free format refuses one at
+	// the head (the candidate scan below treats unsized frames as junk).
+	if fh, err := mp3.ParseHeader(w.w.Peek(off, mp3.HeaderLen)); err == nil && fh.Size() == 0 && !w.opts.Free {
 		return none, false, waxerr.Unsupported(w.opts.Prefix, "free-format stream")
 	}
 
 	// Find the first frame: parse at off, else bounded junk scan.
-	first, h, ok := w.nextCandidate(off, off+maxResync)
+	first, h, size, free, ok := w.nextCandidate(off, off+maxResync)
 	if w.opts.Trailers != 0 && w.w.Err() == nil {
 		// A trailing tag starts no lower than the end of a first frame the
 		// header behind it confirms. With no such frame (none found, or one
@@ -224,19 +264,22 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 		// that has to survive, and the look is taken again without the tags:
 		// a lone frame in front of them has nothing else to confirm it.
 		floor := off + mp3.HeaderLen
-		if ok && first+int64(h.Size()) < w.w.DataEnd() {
-			floor = first + int64(h.Size())
+		if ok && first+size < w.w.DataEnd() {
+			floor = first + size
 		}
 		if err := w.peel(floor); err != nil {
 			return none, false, err
 		}
 		if floor == off+mp3.HeaderLen {
-			first, h, ok = w.nextCandidate(off, off+maxResync)
+			first, h, size, free, ok = w.nextCandidate(off, off+maxResync)
 		}
 	}
 	if !ok {
 		if w.w.Err() != nil {
 			return none, false, w.w.Err()
+		}
+		if mp3.FreeFormatHead(w.w.Peek(off, mp3.HeaderLen)) {
+			return none, false, w.malformed("no Layer III frames found: the free-format frames' headers bear out no length")
 		}
 		return none, false, w.malformed("no Layer III frames found")
 	}
@@ -248,18 +291,22 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 
 	// A Xing, Info, or VBRI frame is metadata, not audio: consume it.
 	tag, hasTag, tagOff := none, false, int64(0)
-	if frame := w.w.Peek(first, h.Size()); len(frame) == h.Size() {
-		if t, ok := ParseVBRTag(h, frame); ok {
+	if frame := w.w.Peek(first, int(size)); int64(len(frame)) == size {
+		if t, ok := parseVBRTag(h, frame, w.opts.Joined); ok {
 			tag, hasTag, tagOff = t, true, first
-			first += int64(h.Size())
+			first += size
 			fh, err := mp3.ParseHeader(w.w.Peek(first, mp3.HeaderLen))
-			if err != nil || !h.Kin(fh) || fh.Size() == 0 {
-				// Tag frame with no audio behind it (or damage): scan. An
-				// unsized header is damage too: taken as the reference it
-				// would index a frame of no length that Frame cannot read.
+			var fsize, ffree int64
+			if err == nil && h.Kin(fh) {
+				fsize, ffree = w.sizeAt(first, fh, free, w.w.Peek)
+			}
+			if fsize == 0 {
+				// Tag frame with no audio behind it (or damage): scan. A
+				// header of no length is damage too: taken as the reference
+				// it would index a frame that Frame cannot read.
 				tagEnd := first
 				var ok bool
-				first, fh, ok = w.nextCandidate(tagEnd, tagEnd+maxResync)
+				first, fh, fsize, ffree, ok = w.nextCandidate(tagEnd, tagEnd+maxResync)
 				if !ok {
 					if w.w.Err() != nil {
 						return none, false, w.w.Err()
@@ -272,7 +319,7 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 					}
 				}
 			}
-			h = fh
+			h, size, free = fh, fsize, ffree
 		}
 	}
 	if w.w.Err() != nil {
@@ -282,36 +329,61 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 	// Bound the declared count by what the payload can hold, the way riff
 	// bounds its fact chunk: the smallest compliant frame puts a ceiling on
 	// the run at O(1), and a count above it is one the bytes are not
-	// describing. Clearing it takes the trims with it, since Gapless adopts
-	// the length and the trims together or not at all.
+	// describing. Clearing it takes the trims with it: the frame is not
+	// describing this stream.
+	lone := tag
 	if hasTag {
 		if room := w.w.DataEnd() - first; tag.Frames > MaxFrames(room) {
 			if err := w.warn(tagOff, "the metadata frame declares %d frames, more than %d bytes can hold; ignored",
 				tag.Frames, room); err != nil {
 				return none, false, err
 			}
-			tag.Frames = 0
+			tag.Frames, tag.Delay, tag.Padding = 0, -1, -1
 		}
+		lone = tag
 		if w.opts.Joined {
 			var err error
-			if tag, err = w.joined(tagOff, first, h, tag); err != nil {
+			if tag, err = w.joined(tagOff, first, h, free, tag); err != nil {
 				return none, false, err
 			}
 		}
 	}
-	w.declared, w.tag = tag.Frames, tag
+	w.declared = tag.Frames
 
 	w.hdr = h
 	w.spf = int64(h.SamplesPerFrame())
 	w.first = first
-	if first+int64(h.Size()) <= w.w.DataEnd() {
+	if w.opts.Joined {
+		w.stated = w.statedJoined(lone, tag)
+		w.open = w.stated.Samples < 0
+		_, back := decodedTrims(lone)
+		w.streams = []joinedStream{{front: w.stated.Delay, back: back}}
+	} else {
+		samples, delay, padding := tag.Gapless(w.spf)
+		w.stated = container.Track{Samples: samples, Delay: delay, Padding: padding}
+	}
+	if first+size <= w.w.DataEnd() {
 		w.idx = append(w.idx, first)
+		w.takeFree(0, free)
+		w.openStream(0, first, h, size, w.w.Peek)
+		if len(w.streams) > 1 {
+			// The first frame opens another stream: the first holds no
+			// audio, so it has nothing to trim.
+			w.streams[0].front, w.streams[0].back, w.stated.Delay = 0, 0, 0
+		} else if k := w.joinWithin(first, h, size, free); k > 0 {
+			// A stream opens inside the frames the Delay spans: the Delay
+			// ends with the first stream's frames.
+			d := min(w.stated.Delay, k*w.spf)
+			w.streams[0].front, w.stated.Delay = d, d
+		}
 	} else {
 		w.endFinding = true
 		if err := w.warn(first, "the only frame is truncated, dropped"); err != nil {
 			return none, false, err
 		}
 	}
+	w.headFrees = len(w.frees)
+	w.headFree = mp3.FreeFormatHead(w.w.Peek(first, mp3.HeaderLen))
 	return tag, hasTag, nil
 }
 
@@ -340,50 +412,59 @@ func (w *Walker) peel(floor int64) error {
 // joined follows the byte counts of a run's metadata frames from stream to
 // stream, from the frame at at, whose header is ref and whose fields are tag;
 // first is where the run's audio frames begin. A count that ends on a frame
-// of the same stream, or on ID3v2 tags with one behind them, ends its stream
-// where a file joined onto it begins: the frame count beside it covers only
-// its own stream.
+// of the same stream, or on the tags a joined file opens with and one behind
+// them (jointtag), ends its stream where a file joined onto it begins: the
+// frame count beside it covers only its own stream.
 //
 // Where every stream states its own counts, the run's count is their sum,
 // each later stream's metadata frame counted as the frame it is delivered
 // as, and the end padding is the last stream's. Where one does not, nothing
-// says where the run ends: the count and the padding are dropped, and the
-// first stream's delay still holds. So it is where a count, or the sum, is
-// more than the bytes behind it can hold, which is reported as it is for a
-// lone stream. A count that ends on no such frame is merely a count, and tag
-// comes back as it was.
+// says where the run ends: the count and the padding are dropped. So it is
+// where a count, or the sum, is more than the bytes behind it can hold,
+// which is reported as it is for a lone stream, and the trims go with that
+// count. A count that ends on no such frame is merely a count, and tag comes
+// back as it was.
+//
+// Each join is recorded where the joined stream's first frame begins, with
+// its metadata frame (chain), so the walk opens a stream there and the head
+// states the trims the join takes (statedJoined).
 //
 // Every frame of a constant-bitrate stream has a frame behind it, so a count
 // that lands on one is a join only where something says the stream ends
 // there: tags, a metadata frame, or its own frame count (countsAgree).
-func (w *Walker) joined(at, first int64, ref mp3.Header, tag VBRInfo) (VBRInfo, error) {
-	out, open, streams := tag, false, int64(1)
-	var refused error
+func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo) (VBRInfo, error) {
+	out, open, summed := tag, false, int64(1)
+	var refused, failed error
 	_, err := w.w.Try(false, func() bool {
 		for i := 0; tag.Bytes > 0 && at+tag.Bytes < w.w.DataEnd(); i++ {
 			end := at + tag.Bytes
-			next, h, ok := w.opensAt(end, ref)
-			if !ok {
+			f, ok, err := w.opensAt(end, ref, free)
+			if failed = err; !ok {
 				return true
 			}
+			next, h, size, nfree := f.at, f.h, f.size, f.nfree
 			var t VBRInfo
 			var meta bool
-			if frame := w.w.Peek(next, h.Size()); len(frame) == h.Size() {
-				t, meta = ParseVBRTag(h, frame)
+			if frame := w.w.Peek(next, int(size)); int64(len(frame)) == size {
+				t, meta = parseVBRTag(h, frame, true)
 			}
-			if next == end && !meta && !w.countsAgree(first, end, ref, tag.Frames) {
+			if next == end && !meta && !w.countsAgree(first, end, ref, free, tag.Frames) {
 				return true
 			}
 			out.Joined = true
+			if !meta {
+				t = VBRInfo{Delay: -1, Padding: -1}
+			}
 			// What the bytes behind this stream's metadata frame can hold,
 			// and what the whole run's can.
-			if room := w.w.DataEnd() - next - int64(h.Size()); t.Frames > MaxFrames(room) {
+			if room := w.w.DataEnd() - next - size; t.Frames > MaxFrames(room) {
 				refused = w.warn(next, "the metadata frame declares %d frames, more than %d bytes can hold; ignored", t.Frames, room)
-				t.Frames = 0
+				t.Frames, t.Delay, t.Padding = 0, -1, -1
 			} else if sum, room := out.Frames+1+t.Frames, w.w.DataEnd()-first; out.Frames > 0 && t.Frames > 0 && sum > MaxFrames(room) {
 				refused = w.warn(next, "the joined metadata frames declare %d frames, more than %d bytes can hold; ignored", sum, room)
-				t.Frames = 0
+				t.Frames, t.Delay, t.Padding = 0, -1, -1
 			}
+			w.chain = append(w.chain, chainJoin{off: next, head: meta, info: t})
 			if i == maxJoins || t.Frames <= 0 || t.Bytes <= 0 || out.Frames <= 0 || refused != nil {
 				open = true
 				return true
@@ -393,23 +474,25 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, tag VBRInfo) (VBRInfo, 
 			at, tag = next, t
 			// The next stream's audio starts behind its metadata frame, at
 			// frames of its own size.
-			first = next + int64(h.Size())
-			if fh, err := mp3.ParseHeader(w.w.Peek(first, mp3.HeaderLen)); err == nil && fh.Size() > 0 {
+			first, free = next+size, nfree
+			if fh, err := mp3.ParseHeader(w.w.Peek(first, mp3.HeaderLen)); err == nil && fh.SizeWith(int(free)) > 0 {
 				ref = fh
 			}
-			streams++
+			summed++
 		}
 		return true
 	})
 	switch {
 	case err != nil:
 		return out, err
+	case failed != nil:
+		return out, failed
 	case refused != nil:
 		return out, refused
 	case open:
 		out.Frames, out.Padding = 0, -1
 	case out.Joined:
-		w.streams = streams
+		w.summed = summed
 	}
 	return out, nil
 }
@@ -423,12 +506,22 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, tag VBRInfo) (VBRInfo, 
 //
 // An encoder holds a bit rate by padding some frames a byte, so a run of
 // frames is within a byte of their count times the average frame; a window
-// of a byte a frame would take a count several frames short for the end.
-func (w *Walker) countsAgree(first, end int64, unit mp3.Header, frames int64) bool {
+// of a byte a frame would take a count several frames short for the end. A
+// free-format stream states no bit rate to average, and free is its frames'
+// unpadded length: its frames take that and up to a byte more each.
+func (w *Walker) countsAgree(first, end int64, unit mp3.Header, free, frames int64) bool {
 	if frames <= 0 {
 		return true
 	}
 	span := end - first
+	if unit.Bitrate == 0 {
+		for _, n := range [2]int64{frames, frames - 1} {
+			if n > 0 && free > 0 && n*free <= span && span <= n*(free+1) {
+				return true
+			}
+		}
+		return false
+	}
 	size := int64(unit.Size())
 	if unit.Padding {
 		size--
@@ -454,28 +547,60 @@ func (w *Walker) countsAgree(first, end int64, unit mp3.Header, frames int64) bo
 }
 
 // opensAt reports the frame a joined stream opens with at off, or behind the
-// ID3v2 tags that start there: one kin to ref that the header behind it
-// confirms.
-func (w *Walker) opensAt(off int64, ref mp3.Header) (int64, mp3.Header, bool) {
-	for range maxJoinTags {
-		n := id3.Size(w.w.Peek(off, id3.HeaderLen))
-		if n == 0 || off+n > w.w.DataEnd() {
-			break
+// tags that start there (jointtag): one kin to ref that a frame behind it
+// bears out, or behind tags the end of the data. A count that ends on the
+// run's last frame names no join: that frame is as likely the stream's own.
+// free is the free-format length the stream before it hands on. A read that
+// fails is the error.
+func (w *Walker) opensAt(off int64, ref mp3.Header, free int64) (runFrame, bool, error) {
+	r, err := jointtag.Pass[runFrame](context.Background(), &w.joints, off, &runStream{w: w, ref: ref, free: free})
+	if err != nil || !r.On || r.Tags == 0 && r.At+r.Frame.size+mp3.HeaderLen > w.w.DataEnd() {
+		return runFrame{}, false, err
+	}
+	return r.Frame, true, nil
+}
+
+// runFrame is a frame of the run where it opens: its offset, header and
+// length, and the free-format length that makes it so.
+type runFrame struct {
+	at          int64
+	h           mp3.Header
+	size, nfree int64
+}
+
+// runStream is the run's stream as jointtag asks of it: frames kin to ref, the
+// free-format length free handed on to them.
+type runStream struct {
+	w    *Walker
+	ref  mp3.Header
+	free int64
+}
+
+func (s *runStream) Opens(read jointtag.Reader, at int64) (f runFrame, frame, head bool) {
+	h, size, free, ok := s.w.confirmedAs(at, read(at, mp3.HeaderLen), read, &s.ref, s.free)
+	if !ok {
+		return runFrame{}, false, false
+	}
+	if b := read(at, int(size)); int64(len(b)) == size {
+		_, head = parseVBRTag(h, b, true)
+	}
+	return runFrame{at, h, size, free}, true, head
+}
+
+func (s *runStream) Runs(read jointtag.Reader, at, to int64) bool {
+	free := s.free
+	for at < to {
+		h, err := mp3.ParseHeader(read(at, mp3.HeaderLen))
+		if err != nil || !s.ref.Kin(h) {
+			return false
 		}
-		off += n
+		size, nfree := s.w.sizeAt(at, h, free, read)
+		if size == 0 {
+			return false
+		}
+		at, free = at+size, nfree
 	}
-	h, err := mp3.ParseHeader(w.w.Peek(off, mp3.HeaderLen))
-	if err != nil || h.Size() == 0 || !ref.Kin(h) {
-		return 0, mp3.Header{}, false
-	}
-	frame := w.w.Peek(off, h.Size()+mp3.HeaderLen)
-	if len(frame) < h.Size()+mp3.HeaderLen {
-		return 0, mp3.Header{}, false
-	}
-	if nh, err := mp3.ParseHeader(frame[h.Size():]); err != nil || !h.Kin(nh) {
-		return 0, mp3.Header{}, false
-	}
-	return off, h, true
+	return at == to
 }
 
 // latchDone marks the index complete and settles the declared count against
@@ -512,7 +637,7 @@ func (w *Walker) compare() error {
 	case n > w.declared:
 		w.note(end, "the run holds %d frames past the %d the metadata frame declares", n-w.declared, w.declared)
 		return nil
-	case w.declared-n <= max(w.streams, 1) && !w.endFinding:
+	case w.declared-n <= max(w.summed, 1) && !w.endFinding:
 		w.note(end, "the metadata frame declares %d frames but the run holds %d", w.declared, n)
 		return nil
 	default:
@@ -522,9 +647,7 @@ func (w *Walker) compare() error {
 		// What settling the declared track against the run takes off its
 		// length, by the rule that settles it: the frames short of the
 		// count, less whatever of them was the encoder's padding.
-		samples, delay, padding := w.tag.Gapless(w.spf)
-		declared := container.Track{Samples: samples, Delay: delay, Padding: padding}
-		w.truncated = container.SettleShortfall(declared, n*w.spf)
+		w.truncated = container.SettleShortfall(w.stated, w.rawSamples())
 		return nil
 	}
 }
@@ -553,47 +676,66 @@ func (w *Walker) runEnd() int64 {
 //
 // The header at from is tried first, through exact reads, so a clean run
 // costs the header and one frame. Only junk pays the scan.
-func (w *Walker) nextCandidate(from, limit int64) (int64, mp3.Header, bool) {
+//
+// It reports the frame's length too, and the free-format length that makes
+// it so (sizeAt).
+func (w *Walker) nextCandidate(from, limit int64) (int64, mp3.Header, int64, int64, bool) {
 	limit = min(limit, w.w.DataEnd())
 	if from >= limit {
-		return 0, mp3.Header{}, false
+		return 0, mp3.Header{}, 0, 0, false
 	}
-	if h, ok := w.confirmed(from, w.w.Peek(from, mp3.HeaderLen), w.w.Peek); ok {
-		return from, h, true
+	if h, size, free, ok := w.confirmed(from, w.w.Peek(from, mp3.HeaderLen), w.w.Peek); ok {
+		return from, h, size, free, true
 	}
 	var h mp3.Header
+	var size, free int64
 	off, ok := w.w.Scan(from, limit, []byte{0xFF}, mp3.HeaderLen, func(off int64, hdr []byte) srcwin.Verdict {
-		got, ok := w.confirmed(off, hdr, w.w.Ahead)
+		got, n, f, ok := w.confirmed(off, hdr, w.w.Ahead)
 		if !ok {
 			return srcwin.Skip
 		}
-		h = got
+		h, size, free = got, n, f
 		return srcwin.Take
 	})
-	return off, h, ok
+	return off, h, size, free, ok
 }
 
 // confirmed parses the candidate header hdr found at off and confirms it by
-// the header its size points at, read with the frame in one read that starts
-// inside the window and so extends it. read is Peek for the one offset a
-// caller knows and Ahead inside a scan.
-func (w *Walker) confirmed(off int64, hdr []byte, read func(off int64, n int) []byte) (mp3.Header, bool) {
+// the header its length points at, read with the frame in one read that
+// starts inside the window and so extends it. read is Peek for the one offset
+// a caller knows and Ahead inside a scan. It reports the frame's length and
+// the free-format length that makes it so (sizeAt).
+func (w *Walker) confirmed(off int64, hdr []byte, read func(off int64, n int) []byte) (mp3.Header, int64, int64, bool) {
+	var ref *mp3.Header
+	if w.spf != 0 {
+		ref = &w.hdr
+	}
+	return w.confirmedAs(off, hdr, read, ref, w.curFree())
+}
+
+// confirmedAs is confirmed of a frame kin to ref, any frame for nil, whose
+// stream hands on the free-format length cur.
+func (w *Walker) confirmedAs(off int64, hdr []byte, read func(off int64, n int) []byte, ref *mp3.Header, cur int64) (mp3.Header, int64, int64, bool) {
 	h, err := mp3.ParseHeader(hdr)
-	if err != nil || h.Size() == 0 || (w.spf != 0 && !w.hdr.Kin(h)) {
-		return mp3.Header{}, false
+	if err != nil || ref != nil && !ref.Kin(h) {
+		return mp3.Header{}, 0, 0, false
 	}
-	next := off + int64(h.Size())
+	size, free := w.sizeAt(off, h, cur, read)
+	if size == 0 {
+		return mp3.Header{}, 0, 0, false
+	}
+	next := off + size
 	if next >= w.w.DataEnd() {
-		return h, true // runs to the end: nothing to confirm against
+		return h, size, free, true // runs to the end: nothing to confirm against
 	}
-	frame := read(off, h.Size()+mp3.HeaderLen)
-	if len(frame) < h.Size()+mp3.HeaderLen {
-		return mp3.Header{}, false
+	frame := read(off, int(size)+mp3.HeaderLen)
+	if int64(len(frame)) < size+mp3.HeaderLen {
+		return mp3.Header{}, 0, 0, false
 	}
-	if nh, err := mp3.ParseHeader(frame[h.Size():]); err != nil || !h.Kin(nh) {
-		return mp3.Header{}, false
+	if nh, err := mp3.ParseHeader(frame[size:]); err != nil || !h.Kin(nh) {
+		return mp3.Header{}, 0, 0, false
 	}
-	return h, true
+	return h, size, free, true
 }
 
 // headerAt parses and validates the frame header at the exact offset. It is
@@ -614,18 +756,20 @@ func (w *Walker) headerPeek(off int64) (mp3.Header, bool) {
 // extends it in place; one starting at the next frame would rebase into
 // fresh storage at every window boundary the index walk crosses, which is a
 // window allocated per window walked on the measure pass.
-func (w *Walker) headerAfter(off int64, h mp3.Header) (mp3.Header, bool) {
-	b := w.w.BytesAt(off, h.Size()+mp3.HeaderLen)
-	if len(b) < h.Size()+mp3.HeaderLen {
+func (w *Walker) headerAfter(off, size int64) (mp3.Header, bool) {
+	b := w.w.BytesAt(off, int(size)+mp3.HeaderLen)
+	if int64(len(b)) < size+mp3.HeaderLen {
 		return mp3.Header{}, false
 	}
-	return w.kin(b[h.Size():])
+	return w.kin(b[size:])
 }
 
-// kin parses a header and requires it sized and kin to the reference.
+// kin parses a header and requires it kin to the reference, and sized but
+// where the owner reads the free format (Options.Free), whose frames are as
+// long as their stream's.
 func (w *Walker) kin(b []byte) (mp3.Header, bool) {
 	h, err := mp3.ParseHeader(b)
-	if err != nil || !w.hdr.Kin(h) || h.Size() == 0 {
+	if err != nil || !w.hdr.Kin(h) || h.Size() == 0 && !w.opts.Free {
 		return mp3.Header{}, false
 	}
 	return h, true
@@ -635,13 +779,14 @@ func (w *Walker) kin(b []byte) (mp3.Header, bool) {
 // Only whole frames enter the index (Frame trusts it), so a final frame
 // cut off by the end of data is dropped with a warning. Once the walk
 // cannot continue (clean end, trailing tags, or damage), done latches and
-// the index is complete.
+// the index is complete. ctx ending while a joint's tags are passed is the
+// error (jointtag.Pass).
 //
 // The window is trimmed to the last indexed frame first. Nothing holds a
 // view across extend (Frame takes its own after its own Trim), and without
 // it a walk that never reads a packet, which is what a seek to the end or a
 // measure pass is, has nothing else keeping the window from growing.
-func (w *Walker) extend() (bool, error) {
+func (w *Walker) extend(ctx context.Context) (bool, error) {
 	if w.refused != nil {
 		return false, w.refused
 	}
@@ -655,9 +800,17 @@ func (w *Walker) extend() (bool, error) {
 		return false, w.latchDone() // Begin dropped a truncated lone frame
 	}
 	last := w.idx[len(w.idx)-1]
-	w.w.Trim(last)
+	if w.hold >= 0 {
+		w.w.Trim(min(last, w.hold))
+	} else {
+		w.w.Trim(last)
+	}
 	h, ok := w.headerAt(last)
-	if !ok {
+	var size int64
+	if ok {
+		size = w.sizeOf(int64(len(w.idx)-1), h)
+	}
+	if size == 0 {
 		// A read that failed is no end: the walk is not done.
 		if err := w.w.Err(); err != nil {
 			return false, err
@@ -667,25 +820,39 @@ func (w *Walker) extend() (bool, error) {
 		w.done, w.endFinding = true, true
 		return false, w.compare()
 	}
-	next := last + int64(h.Size())
+	next := last + size
 	if next >= w.w.DataEnd() {
 		// The last frame ends exactly at (or is clamped by) dataEnd.
 		return false, w.latchDone()
 	}
 	cand := next
-	nh, ok := w.headerAfter(last, h)
-	if !ok && w.opts.Joined {
-		// ID3v2 tags with the stream's frames behind them are what a file
-		// joined on here opened with. The step is not snapshotted, so a
-		// restored index never reads it without this note.
-		if at, th, tagged := w.pastTags(next); tagged {
-			w.note(next, "%d bytes of ID3v2 tag between frames, where another stream was joined on", at-next)
-			cand, nh, ok, w.skipped = at, th, true, true
+	nh, ok := w.headerAfter(last, size)
+	var nsize, free int64
+	if ok {
+		nsize, free = w.sizeAt(cand, nh, w.curFree(), w.w.BytesAt)
+		ok = nsize > 0
+	}
+	if !ok && w.opts.Joined && jointtag.OpensTag(w.w.BytesAt(next, 3)) {
+		// Tags with the stream's frames behind them are what a file joined on
+		// here opened with. The step is not snapshotted, so a restored index
+		// never reads it without this note. Tags that reach the end of the
+		// data end the run, frames inside their frames theirs, where what
+		// they hold bears out their sizes: where it does not, the scan below
+		// finds what they may hide.
+		r, err := jointtag.Pass[runFrame](ctx, &w.joints, next, &runStream{w: w, ref: w.hdr, free: w.curFree()})
+		switch {
+		case err != nil:
+			return false, err
+		case r.On:
+			w.note(next, "%d bytes of ID3 tags between frames, where another stream was joined on", r.At-next)
+			cand, nh, nsize, free, ok, w.skipped = r.At, r.Frame.h, r.Frame.size, r.Frame.nfree, true, true
+		case r.Tags > 0 && r.At == w.w.DataEnd() && !r.Over:
+			return false, w.latchDone()
 		}
 	}
 	if !ok {
 		// Damage: resync within bounds, or recognize a trailer and end.
-		cand, nh, ok = w.nextCandidate(next, next+maxResync)
+		cand, nh, nsize, free, ok = w.nextCandidate(next, next+maxResync)
 		if !ok {
 			if w.w.Err() != nil {
 				return false, w.w.Err()
@@ -704,7 +871,7 @@ func (w *Walker) extend() (bool, error) {
 			return false, err
 		}
 	}
-	if cand+int64(nh.Size()) > w.w.DataEnd() {
+	if cand+nsize > w.w.DataEnd() {
 		w.done, w.endFinding = true, true
 		if err := w.warn(cand, "truncated final frame dropped"); err != nil {
 			return false, err
@@ -713,25 +880,10 @@ func (w *Walker) extend() (bool, error) {
 	}
 	w.idx = append(w.idx, cand)
 	w.grew = true
+	k := int64(len(w.idx) - 1)
+	w.takeFree(k, free)
+	w.openStream(k, cand, nh, nsize, w.w.BytesAt)
 	return true, nil
-}
-
-// pastTags reports the frame behind the ID3v2 tags that start at off, when
-// there are any and a frame of the run follows them.
-func (w *Walker) pastTags(off int64) (int64, mp3.Header, bool) {
-	at := off
-	for range maxJoinTags {
-		n := id3.Size(w.w.BytesAt(at, id3.HeaderLen))
-		if n == 0 || at+n > w.w.DataEnd() {
-			break
-		}
-		at += n
-	}
-	if at == off {
-		return 0, mp3.Header{}, false
-	}
-	h, ok := w.confirmed(at, w.w.BytesAt(at, mp3.HeaderLen), w.w.BytesAt)
-	return at, h, ok
 }
 
 // recognizedTrailer asks the owner whether the tail is tag baggage. A
@@ -755,7 +907,7 @@ func (w *Walker) Complete(ctx context.Context) error {
 		if err := container.WalkCanceled(ctx, w.opts.Prefix); err != nil {
 			return err
 		}
-		grew, err := w.extend()
+		grew, err := w.extend(ctx)
 		if err != nil {
 			return err
 		}
@@ -790,7 +942,7 @@ func (w *Walker) frameNo(ctx context.Context, n int64) (int64, error) {
 		if err := container.WalkCanceled(ctx, w.opts.Prefix); err != nil {
 			return 0, err
 		}
-		grew, err := w.extend()
+		grew, err := w.extend(ctx)
 		if err != nil {
 			return 0, err
 		}
@@ -826,15 +978,19 @@ func (w *Walker) Frame(n int64) (Frame, error) {
 	}
 	off := w.idx[n]
 	h, ok := w.headerAt(off)
-	if !ok {
+	var size int64
+	if ok {
+		size = w.sizeOf(n, h)
+	}
+	if size == 0 {
 		if w.w.Err() != nil {
 			return Frame{}, w.w.Err()
 		}
 		return Frame{}, waxerr.New(waxerr.CodeSourceUnreadable, w.opts.Prefix+"indexed frame vanished")
 	}
 	w.w.Trim(off)
-	data := w.w.BytesAt(off, h.Size())
-	if len(data) != h.Size() {
+	data := w.w.BytesAt(off, int(size))
+	if int64(len(data)) != size {
 		if w.w.Err() != nil {
 			return Frame{}, w.w.Err()
 		}
@@ -901,7 +1057,7 @@ func (w *Walker) frameSize(n int64) int64 {
 		return w.idx[n+1] - w.idx[n]
 	}
 	if h, ok := w.headerAt(w.idx[n]); ok {
-		return int64(h.Size())
+		return w.sizeOf(n, h)
 	}
 	return 0
 }

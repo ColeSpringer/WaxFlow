@@ -15,6 +15,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/mpegframes"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -709,7 +710,7 @@ func TestByteLinearPayloadsHaveNoIndex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fresh.RestoreIndex([]byte("WXMPAIDX2\x00\x01\x01\x00")) {
+			if fresh.RestoreIndex([]byte(mpegframes.IndexMagic + "\x01\x01\x00")) {
 				t.Error("restored an index")
 			}
 		})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/codec"
@@ -34,6 +35,15 @@ func FuzzDemux(f *testing.F) {
 	f.Add(short)
 	f.Add(oggFLACFrames(f, 4*4096, 0, 1, 2, 1, 2, 3))
 	f.Add(oggFLACFrames(f, 7*4096, 0, 1, 2, 4, 3, 5, 6))
+	// Bytes shaped as a page whose checksum fails, among the header pages,
+	// with another stream's first page behind them, and in front of the
+	// stream's own first page.
+	bad := badPageBehindTheFirst(f, full)
+	f.Add(bad)
+	first := pageStarts(f, full)[1]
+	behind := first + len(bad) - len(full) // where the bad page ends
+	f.Add(slices.Concat(bad[:behind], buildPage(flagBOS, 0, 0xB0B, 0, muxOpusHead(312)), bad[behind:]))
+	f.Add(slices.Concat(buildPage(flagBOS, 0, 0x5E1, 0, []byte("fishead\x00")), bad[first:behind], full))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// The packets read, the length the open stated, and the packet that
@@ -147,4 +157,21 @@ func FuzzMuxerPages(f *testing.F) {
 			}
 		}
 	})
+}
+
+// badPageBehindTheFirst is raw with a copy of its second page, its checksum
+// failing, put in behind its first.
+func badPageBehindTheFirst(t testing.TB, raw []byte) []byte {
+	t.Helper()
+	pageEnd := func(off int) int {
+		end := off + headerLen + int(raw[off+26])
+		for _, n := range raw[off+headerLen : off+headerLen+int(raw[off+26])] {
+			end += int(n)
+		}
+		return end
+	}
+	first := pageEnd(0)
+	bad := bytes.Clone(raw[first:pageEnd(first)])
+	bad[22] ^= 0x33
+	return append(append(append([]byte(nil), raw[:first]...), bad...), raw[first:]...)
 }

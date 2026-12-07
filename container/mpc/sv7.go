@@ -100,7 +100,7 @@ func (d *Demuxer) parseSV7() error {
 	// A trailing tag starts no lower than the word the first frame ends in.
 	floor := d.base + sv7HeaderLen
 	d.sv7.endBits = ((d.w.DataEnd() - d.base) &^ 3) * 8
-	if n, ok := d.sv7Bits(sv7FirstFrame, 20); ok && frames > 0 && int(n) >= minFrameBits && int(n) <= maxFrameBits {
+	if n, ok := d.sv7Bits(sv7FirstFrame, 20); ok && int(n) >= minFrameBits && int(n) <= maxFrameBits {
 		floor = d.base + (sv7FirstFrame+20+int64(n)+31)>>5<<2
 	}
 	if err := d.w.Err(); err != nil {
@@ -122,12 +122,16 @@ func (d *Demuxer) parseSV7() error {
 // sv7Walk hops every frame's length field to the end of the stream. It is the
 // only way to confirm an SV7 length (a frame states no position), it is where
 // the header's last-frame count is checked against the stream's, and it
-// records the checkpoint positions the seek path hops from.
+// records the checkpoint positions the seek path hops from. A header that
+// counts no frames states no length: the frames are walked to the stream's
+// end by the same stop rules, and the stream is then read as one whose
+// header counts them.
 func (d *Demuxer) sv7Walk() error {
 	s := &d.sv7
 	pos := int64(sv7FirstFrame)
 	present := int64(0)
-	for present < s.frames {
+	uncounted := s.frames == 0
+	for uncounted || present < s.frames {
 		if present%checkpointFrames == 0 {
 			s.checkpoints = append(s.checkpoints, pos)
 			// To the word the length field's read starts in, or that read
@@ -135,29 +139,39 @@ func (d *Demuxer) sv7Walk() error {
 			d.w.Trim(d.base + (pos>>3)&^3)
 		}
 		n, ok := d.sv7Bits(pos, 20)
-		if !ok {
-			if d.w.Err() != nil {
-				return d.w.Err()
-			}
+		switch {
+		case !ok && d.w.Err() != nil:
+			return d.w.Err()
+		case uncounted && (!ok || int(n) < minFrameBits || int(n) > maxFrameBits || pos+20+int64(n) > s.endBits):
+			// Where no frame follows, the stream ends.
+		case !ok:
 			if err := d.warn(d.base+pos>>3, "the header counts %d frames but the stream ends after %d", s.frames, present); err != nil {
 				return err
 			}
-			break
-		}
-		if int(n) < minFrameBits || int(n) > maxFrameBits {
+		case int(n) < minFrameBits || int(n) > maxFrameBits:
 			if err := d.warn(d.base+pos>>3, "frame %d declares %d bits, which no frame can hold; the stream ends there", present, n); err != nil {
 				return err
 			}
-			break
-		}
-		if pos+20+int64(n) > s.endBits {
+		case pos+20+int64(n) > s.endBits:
 			if err := d.warn(d.base+pos>>3, "frame %d runs past the end of the stream", present); err != nil {
 				return err
 			}
-			break
+		default:
+			pos += 20 + int64(n)
+			present++
+			continue
 		}
-		pos += 20 + int64(n)
-		present++
+		if uncounted && present%checkpointFrames == 0 {
+			// The checkpoint the stream's end took is no frame's.
+			s.checkpoints = s.checkpoints[:len(s.checkpoints)-1]
+		}
+		break
+	}
+	if uncounted && present > 0 {
+		if err := d.warn(d.base+4, "the header counts no frames; the %d frames walked to the stream's end stand for its count", present); err != nil {
+			return err
+		}
+		s.frames = present
 	}
 	d.total = present
 
@@ -168,13 +182,14 @@ func (d *Demuxer) sv7Walk() error {
 	if last == 0 {
 		last = musepack.FrameLength
 	}
-	if present == s.frames && s.frames > 0 {
-		if tail, ok := d.sv7Bits(pos, 11); ok {
+	if present == s.frames && s.frames > 0 && d.fieldStands(pos, last, uncounted) {
+		tail, field := d.sv7Bits(pos, 11)
+		inStream := int(tail)
+		if inStream == 0 {
+			inStream = musepack.FrameLength
+		}
+		if field {
 			pos += 11
-			inStream := int(tail)
-			if inStream == 0 {
-				inStream = musepack.FrameLength
-			}
 			if inStream > musepack.FrameLength {
 				if err := d.warn(d.base+pos>>3, "the stream states %d samples in its last frame, more than a frame holds; the header's %d stands", inStream, last); err != nil {
 					return err
@@ -211,6 +226,9 @@ func (d *Demuxer) sv7Walk() error {
 			}
 		}
 	}
+	if err := d.w.Err(); err != nil {
+		return err
+	}
 	s.used = pos
 
 	declared := int64(0)
@@ -236,6 +254,23 @@ func (d *Demuxer) sv7Walk() error {
 	// whole and the trailing samples past the count are the filter's flush.
 	d.track.SamplesExact = true
 	return nil
+}
+
+// fieldStands reports whether the last-frame count field at pos is read: in
+// a stream whose header counts its frames, always; in one a walk counted,
+// which stopped where no frame follows, as a stream cut short does too, only
+// where the field agrees with the header's count, which else stands with no
+// decay frame behind it.
+func (d *Demuxer) fieldStands(pos int64, last int, uncounted bool) bool {
+	if !uncounted {
+		return true
+	}
+	tail, ok := d.sv7Bits(pos, 11)
+	n := int(tail)
+	if n == 0 {
+		n = musepack.FrameLength
+	}
+	return ok && n == last
 }
 
 // sv7Bits reads n <= 32 bits at bit position pos of the word-swapped stream,

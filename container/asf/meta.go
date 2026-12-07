@@ -299,7 +299,7 @@ func (d *Demuxer) parseExtendedContentDescription(body []byte) {
 func (d *Demuxer) addDescriptor(name string, valType uint16, value []byte) {
 	key := descriptorKey(name)
 	if key == "" {
-		if d.counted && foldsOntoPair(name) {
+		if foldsOntoPair(name) {
 			d.pairs.blind = true
 		}
 		return
@@ -308,9 +308,7 @@ func (d *Demuxer) addDescriptor(name string, valType uint16, value []byte) {
 	if !ok {
 		return
 	}
-	if d.counted {
-		d.pairs.note(key, raw)
-	}
+	d.pairs.note(key, raw)
 	if valType == valueUnicode && len(value) > maxTagBytes {
 		return
 	}

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	waxlabel "github.com/colespringer/waxlabel"
+
 	"github.com/colespringer/waxflow/cli/label"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/asf"
@@ -73,30 +75,10 @@ func TestASFTagsAgreeAcrossReaders(t *testing.T) {
 	}
 }
 
-// asfRowNames are the names the library's ASF table lists
-// (internal/mapping/asf.go asfNames), which no exported API does. The sweep
-// also reads the table itself out of the library's source (libraryTable).
-var asfRowNames = []string{
-	"Title", "Author", "Copyright", "Description", "Rating",
-	"WM/AlbumTitle", "WM/AlbumArtist", "WM/Composer", "WM/Writer", "WM/Conductor",
-	"WM/Producer", "WM/Engineer", "WM/Mixer", "WM/ModifiedBy", "WM/Genre", "WM/Year",
-	"WM/OriginalReleaseYear", "WM/OriginalReleaseTime", "WM/TrackNumber", "WM/PartOfSet",
-	"WM/SetSubtitle", "WM/Publisher", "WM/ISRC", "WM/Barcode", "WM/CatalogNo", "WM/Media",
-	"WM/Lyrics", "WM/ContentGroupDescription", "WM/EncodedBy", "WM/ToolName",
-	"WM/EncodingSettings", "WM/BeatsPerMinute",
-	"WM/TitleSortOrder", "WM/ArtistSortOrder", "WM/AlbumSortOrder",
-	"WM/AlbumArtistSortOrder", "WM/ComposerSortOrder", "WM/IsCompilation",
-	"WM/MediaClassPrimaryID", "WM/MediaClassSecondaryID", "WM/WMCollectionGroupID",
-	"WM/WMCollectionID", "WM/WMContentID", "WM/UniqueFileIdentifier", "WM/Provider Style",
-	"WM/EncodingTime", "WM/MCDI", "WM/Track", "AspectRatioX", "AspectRatioY", "IsVBR",
-	"WMFSDKVersion", "WMFSDKNeeded", "DeviceConformanceTemplate", "Buffer Average", "VBR Peak",
-	"MusicBrainz/Album Id", "MusicBrainz/Release Group Id", "MusicBrainz/Track Id",
-	"MusicBrainz/Release Track Id", "MusicBrainz/Work Id", "MusicBrainz/Disc Id",
-	"MusicBrainz/Artist Id", "MusicBrainz/Album Artist Id", "MusicBrainz/Album Status",
-	"MusicBrainz/Album Type", "MusicBrainz/Album Release Country", "Acoustid/Id",
-	"Acoustid/Fingerprint", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK",
-	"REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK",
-	// Names the library keys by their text after the first "/".
+// asfOddNames are names the library's table does not list: the ones it keys
+// by their text after the first "/", and spellings that trim or refuse to a
+// key.
+var asfOddNames = []string{
 	"WM/Provider", "WM/OriginalAlbumTitle", "WM/AuthorURL", "WM/Mood", "WM/InitialKey",
 	"WM/MediaFoundationVersion", "WM/WMADRCPeakReference", "Some/Deep/Name",
 	" WM/Genre ", "WM/ Genre", "WM/", "/", "WM/Bad=Name", "WM/tilde~",
@@ -187,25 +169,40 @@ func TestASFNumberPairsAgreeAcrossReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	num := func(v string) asfDesc { return asfDesc{"WM/TrackNumber", 0, utf16Value(v)} }
-	for i, children := range [][][]byte{
-		{ecdObject(num("3/12"))},
-		{ecdObject(num("3/12"), num("3/12 "))},
-		{ecdObject(num("  "), num("3/12"))},
-		{ecdObject(num("3/12"), asfDesc{"TotalTracks", 0, utf16Value(" ")})},
-		{ecdObject(num("3/12")), libraryExtension(asfDesc{"WM/TrackNumber", 3, binary.LittleEndian.AppendUint32(nil, 4)})},
-		{ecdObject(num("3/12")), libraryExtension(num("3/12"))},
-		{ecdObject(num("3/12")), libraryExtension(asfDesc{"TotalTracks", 0, utf16Value("10")})},
-		{ecdObject(num("3/12")), libraryExtension(asfDesc{"WM/Mood", 0, utf16Value("Calm")})},
+	// lower is how many of the last children the Header Object's count leaves
+	// out, and subset that the library reads what the demuxer could not, so
+	// the native tags are a subset with equal values.
+	for i, tc := range []struct {
+		children [][]byte
+		lower    int
+		subset   bool
+	}{
+		{children: [][]byte{ecdObject(num("3/12"))}},
+		{children: [][]byte{ecdObject(num("3/12"), num("3/12 "))}},
+		{children: [][]byte{ecdObject(num("  "), num("3/12"))}},
+		{children: [][]byte{ecdObject(num("3/12"), asfDesc{"TotalTracks", 0, utf16Value(" ")})}},
+		{children: [][]byte{ecdObject(num("3/12")), libraryExtension(asfDesc{"WM/TrackNumber", 3, binary.LittleEndian.AppendUint32(nil, 4)})}},
+		{children: [][]byte{ecdObject(num("3/12")), libraryExtension(num("3/12"))}},
+		// The last child is past the Header Object's count.
+		{children: [][]byte{ecdObject(num("3/12"))}, lower: 1},
+		{children: [][]byte{ecdObject(num("3/12")), ecdObject(num("3/12 "))}, lower: 1},
+		{children: [][]byte{ecdObject(num("3/12")), ecdObject(asfDesc{"TotalTracks", 0, utf16Value("10")})}, lower: 1},
+		{children: [][]byte{ecdObject(num("3/12")), ecdObject(num("4/12"))}, lower: 1},
+		{children: [][]byte{ecdObject(num("3/12")), libraryExtension(num("4/12"))}, lower: 1},
+		{children: [][]byte{ecdObject(num("/12"))}, lower: 1},
+		{children: [][]byte{ecdObject(num("3/12")), libraryExtension(asfDesc{"TotalTracks", 0, utf16Value("10")})}},
+		{children: [][]byte{ecdObject(num("3/12")), libraryExtension(asfDesc{"WM/Mood", 0, utf16Value("Calm")})}},
 		// Counts the demuxer cannot take: a name the library folds onto the
 		// key, a record too large to read. A blank number side goes, and no
 		// total is derived, so the demuxer reads nothing the library lacks.
-		{ecdObject(num("/12"), asfDesc{"WM/Trac\u212aNumber", 0, utf16Value("/12")})},
-		{ecdObject(num("/12")), libraryExtension(asfDesc{"WM/TrackNumber", 0, append(utf16Value("/12"), make([]byte, 70_000)...)})},
+		{children: [][]byte{ecdObject(num("/12"), asfDesc{"WM/Trac\u212aNumber", 0, utf16Value("/12")})}, subset: true},
+		{children: [][]byte{ecdObject(num("/12")), libraryExtension(asfDesc{"WM/TrackNumber", 0, append(utf16Value("/12"), make([]byte, 70_000)...)})}, subset: true},
 	} {
 		raw := base
-		for _, c := range children {
+		for _, c := range tc.children {
 			raw = withChild(raw, c)
 		}
+		binary.LittleEndian.PutUint32(raw[24:], binary.LittleEndian.Uint32(raw[24:])-uint32(tc.lower))
 		d, err := asf.NewDemuxer(container.BytesSource(raw), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -222,9 +219,7 @@ func TestASFNumberPairsAgreeAcrossReaders(t *testing.T) {
 				}
 			}
 		}
-		if i >= 8 {
-			// The library reads what the demuxer could not, so native is
-			// a subset with equal values.
+		if tc.subset {
 			for k, vs := range d.Tags() {
 				if !slices.Equal(vs, lib[k]) {
 					t.Errorf("case %d: native %v, library %v", i, d.Tags(), info.Tags)
@@ -238,13 +233,9 @@ func TestASFNumberPairsAgreeAcrossReaders(t *testing.T) {
 	}
 }
 
-// TestASFTagsPastTheHeaderCount states a disagreement as it is: the tag
-// library reads only the Header Object children its child count covers
-// (internal/asf/object.go walkObjects), and the demuxer reads every child, by
-// decision, since a miscount is ordinary (ffmpeg undercounts by one when it
-// writes markers). An object past the count is then read by the demuxer
-// alone, so the native keys are a superset there. The day the library reads
-// past the count this cell says so.
+// TestASFTagsPastTheHeaderCount: an object past the Header Object's child
+// count, which ffmpeg's muxer leaves out of it when it writes markers, is read
+// by both readers alike.
 func TestASFTagsPastTheHeaderCount(t *testing.T) {
 	base, err := os.ReadFile(filepath.Join("..", "container", "asf", "testdata", "ms-v2-44100-2ch-128k.wma"))
 	if err != nil {
@@ -260,11 +251,10 @@ func TestASFTagsPastTheHeaderCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(d.Tags()["MOOD"], []string{"Past"}) {
-		t.Errorf("the demuxer read %v, want MOOD from the object past the count", d.Tags())
-	}
-	if got, ok := info.Tags["MOOD"]; ok {
-		t.Errorf("the library now reads past the Header Object's child count (MOOD %q): the demuxer and this cell can agree with it", got)
+	for _, got := range [][]string{d.Tags()["MOOD"], info.Tags["MOOD"]} {
+		if !slices.Equal(got, []string{"Past"}) {
+			t.Errorf("MOOD: demuxer %v, library %v, want both Past", d.Tags()["MOOD"], info.Tags["MOOD"])
+		}
 	}
 }
 
@@ -288,7 +278,13 @@ func TestASFDescriptorKeysAgreeAcrossReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := map[string]bool{}
-	for _, n := range append(libraryTable(t, "internal/mapping/asf.go", "asfNames"), asfRowNames...) {
+	rows := map[string]bool{}
+	for _, r := range waxlabel.NameTable(waxlabel.FamilyASF) {
+		rows[r.Name] = true
+		names[r.Name] = true
+		names[strings.ToUpper(r.Name)] = true
+	}
+	for _, n := range asfOddNames {
 		names[n] = true
 		names[strings.ToUpper(n)] = true
 	}
@@ -298,6 +294,23 @@ func TestASFDescriptorKeysAgreeAcrossReaders(t *testing.T) {
 			names[strings.ToLower(s)] = true
 			names["WM/"+s] = true
 		}
+	}
+	// Every name the demuxer's own table lists is a library row or an alias
+	// spelling, so the table holds nothing the library does not know, and is
+	// swept like the rest.
+	aliases := map[string]bool{}
+	for _, k := range tag.KnownKeys() {
+		for _, a := range tag.KeyAliases(k) {
+			aliases[strings.ToLower(a)] = true
+		}
+	}
+	for n := range waxflowTable(t, "container/asf/meta.go", "descriptorKeys") {
+		_, bare, _ := strings.Cut(n, "/")
+		if !rows[n] && !aliases[n] && !aliases[bare] {
+			t.Errorf("the demuxer's table names %q, which is no library row or alias", n)
+		}
+		names[n] = true
+		names[strings.ToUpper(n)] = true
 	}
 	le := binary.LittleEndian
 	values := []struct {
@@ -350,5 +363,29 @@ func TestASFDescriptorKeysAgreeAcrossReaders(t *testing.T) {
 		if len(d.Tags()) != 1 || !maps.EqualFunc(lib, map[string][]string{want: {"v"}}, slices.Equal) {
 			t.Errorf("descriptor %q: native %v, library %v; the recorded divergence is stale", n, d.Tags(), lib)
 		}
+	}
+}
+
+// TestASFHeaderExtensionPastItsDataSize: the Header Extension's objects are
+// read to the end of the object, not to the data size it states, which ffmpeg
+// does not read either.
+func TestASFHeaderExtensionPastItsDataSize(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join("..", "container", "asf", "testdata", "ms-v2-44100-2ch-128k.wma"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := libraryExtension(asfDesc{"WM/Mood", 0, utf16Value("Late")})
+	binary.LittleEndian.PutUint32(ext[24+18:], 0)
+	raw := withChild(base, ext)
+	d, err := asf.NewDemuxer(container.BytesSource(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := label.New().Read(t.Context(), container.BytesSource(raw), "wma", meta.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.Tags()["MOOD"], []string{"Late"}) || !slices.Equal(info.Tags["MOOD"], []string{"Late"}) {
+		t.Errorf("MOOD: demuxer %v, library %v, want both Late", d.Tags()["MOOD"], info.Tags["MOOD"])
 	}
 }

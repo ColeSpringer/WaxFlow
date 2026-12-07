@@ -18,14 +18,11 @@ const DecoderDelay = 529
 // with no metadata frame at all reports.
 //
 // The trims and the length are adopted together or not at all: the back trim
-// is only expressible through a known length, and a front-trim-only stream
-// would be neither raw nor gapless. A joined run with no count is the one
-// exception: its first stream's delay still opens it, and what follows plays
-// to the end of the run.
+// is only expressible through a known length where a container bounds the
+// run. A bare stream states its end trim on its last frames, and its head's
+// trims stand without a count (Walker.Stated).
 func (i VBRInfo) Gapless(spf int64) (samples, delay, padding int64) {
 	switch {
-	case i.Joined && i.Frames == 0 && i.Delay >= 0:
-		return -1, i.Delay + DecoderDelay, 0
 	case i.Delay >= 0 && i.Frames > 0:
 		// LAME gapless: the decoder's fixed latency joins the encoder
 		// delay at the front and comes off the padding at the back.
@@ -46,6 +43,7 @@ func (i VBRInfo) Gapless(spf int64) (samples, delay, padding int64) {
 type Reader struct {
 	w   *Walker
 	cur int64 // next frame number ReadPacket delivers
+	pts int64 // where it starts on the packet timeline
 }
 
 // Reader returns the packet reader over a walk that has already begun. A walk
@@ -54,36 +52,48 @@ type Reader struct {
 // it.
 func (w *Walker) Reader() *Reader { return &Reader{w: w} }
 
-// ReadPacket yields one whole frame. Packet data is reused across calls.
+// ReadPacket yields one whole frame, with the trims a joined run's streams
+// put on it (joints.go). Packet data is reused across calls.
 func (r *Reader) ReadPacket(pkt *container.Packet) error {
+	r.w.reach(r.cur)
 	f, err := r.w.Frame(r.cur)
 	if err != nil {
 		return err
 	}
+	skip, pad := r.w.frameTrims(r.cur)
 	*pkt = container.Packet{
-		Track: 0,
+		Track:   0,
+		Skip:    skip,
+		Padding: pad,
 		Packet: codec.Packet{
 			Data: f.Data,
-			PTS:  r.cur * r.w.spf,
+			PTS:  r.pts,
 			Dur:  r.w.spf,
 			Sync: f.Sync,
 		},
 	}
 	r.cur++
+	r.pts += r.w.spf - skip - pad
 	return nil
 }
 
 // SeekSample repositions to the frame a decode aiming at sample must begin
 // at, and reports the sample that frame starts on. The landing precedes the
 // target by the backoff Landing computes; the caller's pre-roll decodes and
-// discards the rest, so the delivered position is sample-exact.
+// discards the rest, so the delivered position is sample-exact. Both are on
+// the packet timeline, which the trims of a joined run leave out.
 func (r *Reader) SeekSample(ctx context.Context, sample int64) (int64, error) {
-	land, err := r.w.Landing(ctx, sample/r.w.spf)
+	k, err := r.w.frameOf(ctx, sample)
+	if err != nil {
+		return 0, err
+	}
+	land, err := r.w.Landing(ctx, k)
 	if err != nil {
 		return 0, err
 	}
 	r.cur = land
-	return land * r.w.spf, nil
+	r.pts = land*r.w.spf - r.w.trimmedBefore(land)
+	return r.pts, nil
 }
 
 // Walk implements the walking half of container.Walker for the owner: the
@@ -96,9 +106,10 @@ func (r *Reader) Walked() bool { return r.w.Done() }
 
 // SettleLength settles the owner's track against the walk: once the index
 // reaches the end of the run, the run's frames are its length, and what the
-// track reports is what a read of it delivers. Before that it is a no-op,
-// and after it is idempotent, which is what lets the media wrappers call
-// Walk as often as they like.
+// track reports is what a read of it delivers. It marks the track free-format
+// where any frame of the run is (Walker.FreeFormat), as only the whole run
+// shows. Before that it is a no-op, and after it is idempotent, which is what
+// lets the media wrappers call Walk as often as they like.
 //
 // The declared-count comparison runs here too, for the one path that
 // finishes an index without walking to its end: a restore whose blob was
@@ -109,6 +120,11 @@ func (r *Reader) SettleLength(t *container.Track) error {
 	}
 	if err := r.w.compare(); err != nil {
 		return err
+	}
+	t.FreeFormat = t.FreeFormat || r.w.FreeFormat()
+	if r.w.streams != nil {
+		*t = r.w.settle(*t)
+		return nil
 	}
 	*t = container.SettleLength(*t, r.w.Frames()*r.w.spf)
 	return nil

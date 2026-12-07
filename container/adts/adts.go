@@ -61,18 +61,28 @@ func Match(head []byte) bool {
 // it is how a stream behind stray bytes is told from a sync word in them.
 func FindStart(window []byte) (int, bool) {
 	for i := 0; i+headerLen <= len(window); i++ {
-		if window[i] != 0xFF {
-			continue
-		}
-		h, ok := parseHeader(window[i:])
-		if !ok || i+h.frameLen+headerLen > len(window) {
-			continue
-		}
-		if nh, ok := parseHeader(window[i+h.frameLen:]); ok && h.kin(nh) {
+		if window[i] == 0xFF && Opens(window[i:]) {
 			return i, true
 		}
 	}
 	return 0, false
+}
+
+// Head reports whether b opens with a frame header, read alone.
+func Head(b []byte) bool {
+	_, ok := parseHeader(b)
+	return ok
+}
+
+// Opens reports whether b opens with a stream FindStart takes: a frame and a
+// kin header right behind it.
+func Opens(b []byte) bool {
+	h, ok := parseHeader(b)
+	if !ok || h.frameLen+headerLen > len(b) {
+		return false
+	}
+	nh, ok := parseHeader(b[h.frameLen:])
+	return ok && h.kin(nh)
 }
 
 // Chain counts the kin frames that follow one another from the start of

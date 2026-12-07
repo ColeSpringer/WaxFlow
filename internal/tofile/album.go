@@ -99,17 +99,21 @@ func CheckPieceTags(formatName, containerName string, number, total int, title s
 	if waxflow.TagsFit(formatName, containerName, ownTags(number, total, title)) == nil {
 		return nil
 	}
+	title, _ = meta.WritableText(title)
 	return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
 		"a %d-byte title is too large to embed in a piece's tags", len(title)))
 }
 
-// ownTags is what a piece is called, in the order it is embedded.
+// ownTags is what a piece is called, in the order it is embedded. The title
+// is a caller's text (a cue sheet's, a request's), so it is made writable
+// here, the one place the check, the muxer and the post-pass take it from:
+// written as given, a NUL splits it into two values in an APEv2 item.
 func ownTags(number, total int, title string) []container.Tag {
 	own := []container.Tag{
 		{Key: "TRACKNUMBER", Value: strconv.Itoa(number)},
 		{Key: "TRACKTOTAL", Value: strconv.Itoa(total)},
 	}
-	if title != "" {
+	if title, _ = meta.WritableText(title); title != "" {
 		own = append(own, container.Tag{Key: "TITLE", Value: title})
 	}
 	return own

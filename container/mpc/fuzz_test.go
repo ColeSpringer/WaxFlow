@@ -1,6 +1,7 @@
 package mpc_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/codec/musepack"
@@ -21,6 +22,21 @@ func FuzzDemux(f *testing.F) {
 		f.Add(raw[:40])
 	}
 	f.Add([]byte("MP+\x07"))
+	// Behind a leading tag whose size runs past the data or into the stream,
+	// and one holding a copy of the stream's head, padded or right ahead of
+	// it, or the whole stream; and a stream cut short ahead of a stub of its
+	// head.
+	for _, name := range []string{"seek.mpc", "seek-sv7.mpc"} {
+		raw := fixture(f, name)
+		f.Add(append(overTag(len(raw)+1000), raw...))
+		f.Add(append(overTag(100), raw...))
+		f.Add(append(overTag(500, raw[:1000], make([]byte, 37)), raw...))
+		f.Add(append(overTag(500, raw[:40]), raw...))
+		f.Add(append(overTag(500, raw), raw...))
+		f.Add(append(overTag(500, raw[:200], make([]byte, 3000)), raw...))
+		cut := slices.Concat(raw[:len(raw)-100], raw[:200])
+		f.Add(append(overTag(len(cut)+5000), cut...))
+	}
 	// A block behind the stream that passes for a tag and is none.
 	for _, name := range []string{"seek.mpc", "seek-sv7.mpc"} {
 		f.Add(append(fixture(f, name), overlappingTag()...))

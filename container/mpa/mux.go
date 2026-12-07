@@ -17,7 +17,7 @@ var _ container.Muxer = (*Muxer)(nil)
 // MuxerVersion is this muxer's term in the ADR-0004 cache key. Bump it for a
 // change to what gets written around unchanged encoded packets, which no
 // encoder or DSP version can notice.
-const MuxerVersion = "mpa-mux-4"
+const MuxerVersion = "mpa-mux-5"
 
 // Muxer writes one MP3 track as a bare Layer III elementary stream led by a
 // Xing/Info metadata frame with a LAME-format gapless extension. NeedsSeek
@@ -432,25 +432,47 @@ type infoFields struct {
 // MuxerOptions.DecodedTrims.
 //
 // A head trim under DecoderDelay clamps at zero, which is as close as the
-// field gets: it states the encoder's share, and that cannot be negative. So
-// a source claiming a head trim of, say, 100 decoded samples is written as 0
-// and read back as 529, and the common case of that is real rather than
-// hypothetical: an MP3 in an MP4 with no edit list probes with Delay 0
-// (container/mp4's gapless), and a remux of it declares 529.
-//
-// That is the right answer even though it is not a round trip. The 529 is
-// Layer III's own decoder latency: decoded sample 529 is the frame's first
-// input sample, so a container claiming a zero head trim is claiming its
-// decoder emits input sample 0 first, which no Layer III decoder does. The
-// clamp writes what the format can say and the reader restores the latency
-// the format defines. What it costs is that Track.Samples shrinks by 529
-// across such a remux, which the round-trip test states rather than asserts
-// away.
+// field gets: it states the encoder's share, and that cannot be negative, so
+// every reader adds the 529 back. A copy whose source states no head trim at
+// all (an MP3 in an MP4 with no edit list, a stream with no metadata frame)
+// therefore writes no extension (statesNoTrims), which every reader takes as
+// no trim, and decodes as its source does. One that states a head trim under
+// 529, or an end trim with none, the tag cannot carry, and RemuxFits keeps
+// the copy rung from taking it.
 func (m *Muxer) tagTrims(delay, padding int) (int, int) {
 	if !m.opts.DecodedTrims {
 		return delay, padding
 	}
 	return max(delay-DecoderDelay, 0), max(padding+DecoderDelay, 0)
+}
+
+// statesNoTrims reports whether the metadata frame carries no LAME extension:
+// a copy whose source states no head trim, which the extension cannot say
+// (tagTrims). It is fixed at Begin, so both callers of buildInfoFrame agree.
+func (m *Muxer) statesNoTrims() bool { return m.opts.DecodedTrims && m.opts.Delay == 0 }
+
+// RemuxFits reports whether a packet copy of t through this muxer decodes as
+// t does, t's trims being decoded-sample counts (MuxerOptions.DecodedTrims).
+// The metadata frame states a head trim of none, by stating no LAME
+// extension, or of DecoderDelay and more; an end trim only beside a head trim
+// it states, and only where the length is known up front, since a muxer that
+// cannot go back writes the frame before the packets' end is known. An end
+// trim riding on t's packets that nothing has read (Track.TrimsUnread) may be
+// there, so with no head trim t is measured first. A copy of free-format
+// frames fits nowhere: their stream's length is no bit rate a metadata
+// frame's header can state.
+func RemuxFits(t container.Track) bool {
+	switch {
+	case t.FreeFormat:
+		return false
+	case t.Delay == 0:
+		return t.Padding == 0 && !t.TrimsUnread
+	case t.Delay < DecoderDelay:
+		return false
+	case t.Padding > 0 && t.Samples < 0:
+		return false
+	}
+	return true
 }
 
 // buildInfoFrame constructs the leading metadata frame: a valid silent
@@ -487,6 +509,9 @@ func (m *Muxer) buildInfoFrame(f infoFields) []byte {
 	// fields and the gapless trims are lost.
 	const canonical = xingFlagFrames | xingFlagBytes | xingFlagTOC | xingFlagQuality
 	lame := lameBlockLen
+	if m.statesNoTrims() {
+		lame = 0
+	}
 	flags, used := pickFields(avail, lame, canonical)
 	if used+lame > avail {
 		lame = lamePrefixLen

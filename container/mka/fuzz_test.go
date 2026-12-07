@@ -39,6 +39,12 @@ func FuzzDemux(f *testing.F) {
 		f.Add(full[:len(full)/2])
 		f.Add(full[:min(len(full), 200)])
 	}
+	// A FLAC CodecPrivate in the marker form with other marker bytes, and
+	// in the bare 34-byte form.
+	flacFile := muxFLACFrom(f, 0)
+	marker := bytes.Index(flacFile, []byte("fLaC"))
+	f.Add(withFLACPrivate(f, flacFile, append([]byte("ABCD"), flacFile[marker+4:marker+42]...)))
+	f.Add(withFLACPrivate(f, flacFile, flacFile[marker+8:marker+42]))
 	// Junk ahead of the second cluster, which a resync steps over, and junk
 	// holding a false Cluster ID whose size runs past the file.
 	pcm := fixture(f, "seed-pcm.mka")

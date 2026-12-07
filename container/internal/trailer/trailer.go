@@ -16,8 +16,8 @@ import (
 	"encoding/binary"
 
 	"github.com/colespringer/waxflow/container/internal/apev2"
-	"github.com/colespringer/waxflow/container/internal/id3"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
+	"github.com/colespringer/waxflow/internal/id3"
 )
 
 // Kind names the structures, one bit each. Callers pass the set they

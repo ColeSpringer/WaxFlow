@@ -769,11 +769,10 @@ func id3Lead(size, n int) []byte {
 }
 
 // TestALeadingTagPastTheEndIsRefusedByName: a leading ID3v2 tag that states
-// more bytes than the data holds is refused in words that say so, with audio
-// behind it or not. A tag that ends at the end of the data leaves a scan of
-// what is left.
+// more bytes than the data holds, with no stream behind its frames and
+// padding, is refused in words that say so. A tag that ends at the end of the
+// data leaves a scan of what is left.
 func TestALeadingTagPastTheEndIsRefusedByName(t *testing.T) {
-	lying := append(id3Lead(1<<20, 10), fixture(t, "seek.mpc")...)
 	for _, tc := range []struct {
 		name string
 		file []byte
@@ -781,8 +780,6 @@ func TestALeadingTagPastTheEndIsRefusedByName(t *testing.T) {
 	}{
 		{"past the end", id3Lead(5002, 100), "musepack: leading ID3v2 tag declares 5002 bytes, past the 100 the data holds"},
 		{"a byte past the end", id3Lead(101, 100), "musepack: leading ID3v2 tag declares 101 bytes, past the 100 the data holds"},
-		{"past the end of a file with audio", lying,
-			"musepack: leading ID3v2 tag declares 1048576 bytes, past the " + strconv.Itoa(len(lying)) + " the data holds"},
 		{"ends at the end", id3Lead(100, 100), "musepack: not a Musepack stream"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

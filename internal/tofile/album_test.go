@@ -124,6 +124,26 @@ func TestPieceTags(t *testing.T) {
 	}
 }
 
+// TestPieceTitleIsWritable: a piece's title is a caller's text, and a NUL in
+// it split an APEv2 item into two values, so the title every writer takes is
+// the text before it. One the repair leaves empty is no title.
+func TestPieceTitleIsWritable(t *testing.T) {
+	a := Album{Tags: []container.Tag{{Key: "TITLE", Value: "The Rip"}}}
+	if got := tagValues(a.PieceTags(1, 2, "one\x00x"), "TITLE"); !slices.Equal(got, []string{"one"}) {
+		t.Errorf("TITLE = %q, want [one]", got)
+	}
+	if got := tagValues(a.PieceTags(1, 2, "\x00x"), "TITLE"); !slices.Equal(got, []string{"The Rip"}) {
+		t.Errorf("a title the repair empties gave TITLE = %q, want the album's", got)
+	}
+	if got := tagValues(a.PieceTags(1, 2, "caf\xe9"), "TITLE"); !slices.Equal(got, []string{"caf\uFFFD"}) {
+		t.Errorf("TITLE = %q, want the invalid byte shown as U+FFFD", got)
+	}
+	// The check measures the title the muxer is handed.
+	if err := CheckPieceTags("flac", "", 1, 12, "t\x00"+strings.Repeat("t", 60000)); err != nil {
+		t.Errorf("a title that fits once repaired was refused: %v", err)
+	}
+}
+
 // TestPostPassSkipsWhatTheMuxerEmbedded: the post-pass runs for an output
 // whose muxer is not the final tag writer, and never without an album or a
 // mapper.

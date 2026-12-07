@@ -54,6 +54,9 @@ const (
 	// maxHeaderPacket bounds a non-audio packet, the reference's own limit on
 	// what it will stage before the first audio block.
 	maxHeaderPacket = 61173
+	// opensNeed is what Opens reads to confirm a stream: the magic and the
+	// largest stream header packet, more than SV7's header and two frames.
+	opensNeed = 4 + maxHeaderPacket
 	// maxSeekEntriesKept is a retention cap, not a refusal: the reference
 	// halves its seek table's density until it fits this many entries, and so
 	// does the block index here.
@@ -86,11 +89,16 @@ func FindStart(window []byte) (int, bool) {
 		if j < 0 {
 			return 0, false
 		}
-		i += j
-		if b := window[i:]; len(b) >= 4 && (string(b[:4]) == "MPCK" && startsSV8(b[4:]) || string(b[:3]) == "MP+" && startsSV7(b)) {
+		if i += j; Opens(window[i:]) {
 			return i, true
 		}
 	}
+}
+
+// Opens reports whether b opens with a stream FindStart takes, by its header
+// there alone.
+func Opens(b []byte) bool {
+	return len(b) >= 4 && (string(b[:4]) == "MPCK" && startsSV8(b[4:]) || string(b[:3]) == "MP+" && startsSV7(b))
 }
 
 // startsSV8 reports whether p, the bytes behind the magic, open with a

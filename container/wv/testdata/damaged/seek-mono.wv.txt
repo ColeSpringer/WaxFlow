@@ -203,7 +203,7 @@ junk-tail seek 30000 landed 30000, then 30000 2000 328e1027
 junk-tail seek warnings 0
 junk-island-header file 45760 bytes: 8192 bytes of junk at 14706 and at 24392, every second one 0x77, the 1494 bytes between them whole
 junk-island-header open samples=40000 exact=true
-junk-island-header packets 20
+junk-island-header packets 19
 junk-island-header p0 0 2000 e99b8016
 junk-island-header p1 2000 2000 e589a544
 junk-island-header p2 4000 2000 2d075bae
@@ -215,18 +215,17 @@ junk-island-header p7 14000 2000 dcf9807a
 junk-island-header p8 16000 2000 e3b431ab
 junk-island-header p9 18000 2000 32ea708c
 junk-island-header p10 20000 2000 6eb20cb0
-junk-island-header p11 22000 2000 9d574890
-junk-island-header p12 24000 2000 a57488ee
-junk-island-header p13 26000 2000 a83c7ef9
-junk-island-header p14 28000 2000 51b98c89
-junk-island-header p15 30000 2000 328e1027
-junk-island-header p16 32000 2000 5dc6d0ca
-junk-island-header p17 34000 2000 14c2544e
-junk-island-header p18 36000 2000 c67159c9
-junk-island-header p19 38000 2000 5eccaa2b
+junk-island-header p11 24000 2000 a57488ee lost=2000 discont
+junk-island-header p12 26000 2000 a83c7ef9
+junk-island-header p13 28000 2000 51b98c89
+junk-island-header p14 30000 2000 328e1027
+junk-island-header p15 32000 2000 5dc6d0ca
+junk-island-header p16 34000 2000 14c2544e
+junk-island-header p17 36000 2000 c67159c9
+junk-island-header p18 38000 2000 5eccaa2b
 junk-island-header warnings 2
 junk-island-header w0 damage at 14706: 8192 unparsable bytes between blocks
-junk-island-header w1 damage at 25822: 8192 unparsable bytes between blocks
+junk-island-header w1 damage at 24360: a block of 2000 samples states 1462 bytes and does not decode as stated or as the bytes to the block behind it: 2000 samples lost
 junk-island-header seek 10000 landed 10000, then 10000 2000 5804981d
 junk-island-header seek 20000 landed 20000, then 20000 2000 6eb20cb0
 junk-island-header seek 30000 landed 30000, then 30000 2000 328e1027

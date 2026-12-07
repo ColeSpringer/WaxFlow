@@ -519,8 +519,14 @@ func TestTheWalksWindowHoldsOneResync(t *testing.T) {
 	if most := d.WalkResidentForTest(); most > junk+2*srcwin.Chunk {
 		t.Errorf("the walk's window held %d bytes, want at most one run of junk and two windows, %d", most, junk+2*srcwin.Chunk)
 	}
-	if _, resynced, _, done := d.PathForTest(); !done || resynced != 3*junk {
-		t.Errorf("the walk scanned %d bytes across resyncs, done %v; want %d and done", resynced, done, 3*junk)
+	// Each run lies where the block in front states its end, so the walk
+	// also looks through that block for one its samples lead into.
+	want := 3 * junk
+	for _, k := range []int{4, 9, 14} {
+		want += starts[k+1] - starts[k] - wavpack.BlockHeaderLen
+	}
+	if _, resynced, _, done := d.PathForTest(); !done || resynced != int64(want) {
+		t.Errorf("the walk scanned %d bytes across resyncs, done %v; want %d and done", resynced, done, want)
 	}
 }
 

@@ -212,7 +212,7 @@ func TestScanPortMatchesTheOldLoop(t *testing.T) {
 		now, nowSrc := walker()
 		confirms := seen.pastSpan
 		wantOff, wantHdr, want := oldNextCandidate(old, from, limit, &seen)
-		off, hdr, ok := now.nextCandidate(from, limit)
+		off, hdr, _, _, ok := now.nextCandidate(from, limit)
 		if off != wantOff || hdr != wantHdr || ok != want {
 			t.Fatalf("case %d: %d bytes ending at %d, scanning [%d, %d): nextCandidate = %d, %+v, %v; the old loop %d, %+v, %v",
 				i, n, end, from, limit, off, hdr, ok, wantOff, wantHdr, want)

@@ -47,6 +47,13 @@ func FuzzDemux(f *testing.F) {
 	// Header children found by their own object headers, the descriptors
 	// that read as a flag and a number pair among them.
 	f.Add(headerWalkSeed())
+	// A Header Extension whose data size states nothing over a child, and
+	// bytes too few for an object after the last child of the header.
+	ext := headerExtension(metadataObject(true, record{"WM/Mood", 0, utf16("Late")}))
+	le.PutUint32(ext[24+18:], 0)
+	ragged := threePackets()
+	ragged.extra = [][]byte{ext, {1, 2, 3}}
+	f.Add(ragged.build())
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		targets := []int64{0, 1000, 1 << 40}

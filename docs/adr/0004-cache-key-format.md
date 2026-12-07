@@ -786,3 +786,115 @@ the engine used to refuse moved no term: a stream behind chained ID3v2
 tags or a gap, a Matroska file cut short, PCM in Matroska with no stated
 channel count, MP3 in Matroska, an ASF header past 16 MiB, an MP4 whose
 `ftyp` follows a `free` box.
+
+## Amendment (2026-12-06): waxlabel v1.10.0's stream reads
+
+waxlabel v1.10.0 reads streams behind leading ID3v2 tags of a wrong size,
+MP3 files joined end to end, free-format MP3, damaged WavPack blocks, ASF
+objects past the header's count and MP4 tracks whose data lies in another
+file, and the native readers were brought to its answers where they are
+right (docs/upstream-requests.md lists where the library is not;
+MAINTENANCE.md names what was ported). Each term below moved because an
+unchanged file now delivers other samples or tags, or because a muxer
+writes other bytes for an unchanged source.
+
+Demuxers:
+
+- `mpa-demux-3`: MP3 files joined end to end play each as it plays alone,
+  where the run opened with the first file's delay, ended with the last
+  file's padding and played every join between as audio: a joined file's
+  metadata frame is no audio, its delay comes off where it begins (a front
+  trim on the packet, `container.Packet.Skip`, which no muxer writes), and
+  the file in front of it loses its padding there. Where the head states no
+  total, a metadata frame a read meets opens a file too, and a Xing or Info
+  frame that states no frame count keeps the delay and padding it states.
+  A free-format stream joined to one of stated rates plays where the run
+  ended at it, and a CRC-protected metadata frame whose tag LAME wrote where
+  it would lie without the CRC is read as one, where it played as a frame.
+  A stream behind a leading ID3v2 tag whose declared size lands inside it,
+  or covers a stale copy of its head, frames of another sample rate or
+  frames copied from further in, plays from its first frame, where it
+  played from wherever the declared end landed, and a stream joined to
+  itself behind one plays both copies, where the first was passed over as a
+  stale copy of the second's head. ID3 tags between joined
+  files pass by the library's joint rule, an ID3v1 tag closing the file in
+  front included, so a `cat` of tagged files plays them all; frames inside a
+  frame of a trailing ID3 tag with no footer are the tag's and no longer
+  play; and a free-format stream with damaged headers reads as the same
+  stream with stated rates does. The frame index a sidecar keeps moved to
+  `WXMPAIDX3`, and a stream with a joined file keeps none.
+- `adts-demux-3`: a stream behind a leading ID3v2 tag whose declared size
+  lands inside it, or covers a stale copy of its head, plays from its first
+  frame, a stream joined to itself behind one plays both copies, and frames
+  inside a frame of an ID3 tag between or behind its frames are the tag's and
+  no longer play; the other joint shapes change only a Strict verdict.
+- `wv-demux-4`: a block whose marker or size is damaged is read where its
+  header places it: past those, the stream's version, flags and shape, and
+  an index carrying on from the block in front. It spans what it states
+  where that lands on a block, a damaged block carrying on from it, or the
+  end of the data, else it runs to the block behind it that its samples lead
+  into; which span a packet carries is the one that decodes, and a block
+  read past damage goes out with an even size field no larger than a
+  block's. A whole block whose stated end lands on no block is cut at a
+  block inside it that its samples lead into, or read on to the block behind
+  it, or to the end of the data at the stream's end. A first block whose
+  size is damaged, or whose marker is damaged behind a leading tag, opens
+  the stream where it leads into the block behind it and decodes. A block
+  read past damage that does not decode is silence where it lies, and the
+  read goes on. A seek walk reports the damage it passes in the read's
+  words, so Strict refuses such a seek as before. A stream behind a leading
+  ID3v2 tag whose declared size lands inside it plays from its first block.
+- `asf-demux-4`: the Header Object's child count no longer limits what is
+  read: a value past it counts toward the number split as in any other
+  child. The Header Extension's children run to the end of the object, not
+  to its stated data size, and bytes at the end of the header or the
+  extension too few for an object are damage.
+- `mp4-demux-4`: a sound track whose every sample entry names a data
+  reference to another file (a `url ` or `urn ` entry naming it, an `alis`
+  holding its alias) is passed over for the file's next audio track; a movie
+  with none left is refused as "found: <codec> in another file".
+- `ogg-demux-3`: a FLAC frame where a metadata block is due, behind damage
+  among the header pages, ends the headers, so the stream reads whole where
+  a frame was once eaten, and a stream whose first frame is numbered past 0
+  keeps its start where only header pages were lost; Opus and Vorbis whose
+  comment header page is lost stay refused, as ffmpeg refuses them. Damage
+  among the first pages of the streams that begin together is resynced past
+  wherever it lies, in front of the read stream's own first page too, where
+  the file was refused: a first page met behind it before any other page is
+  one of those streams' and is passed over, and one met behind any other
+  page still begins a chained stream, as without the damage. Strict refuses
+  the damage as before.
+- `flacn-demux-3`, `apen-demux-3` and `mpc-demux-3`: two streams joined
+  behind a leading ID3v2 tag whose size declares exactly the second's start
+  read from the first, where the second was read and the first passed over:
+  a stream whole up to where the next of its kind opens is never passed
+  over (within the 64 KiB window the open reads). Ogg and WavPack files of
+  that shape read from the first stream too, under `ogg-demux-3` and
+  `wv-demux-4`.
+
+`mka-demux-3` stays: a FLAC track whose CodecPrivate marker is not `fLaC`
+was refused and now reads. `Track.FreeFormat`, which the MP3, MP4 and
+Matroska readers set from an MP3 track's first frame, changes only which
+rung answers (the direct play and the copy decline it), so no term moves for
+it.
+
+Muxers:
+
+- `mpa-mux-5`: a copy whose source states no head trim writes its metadata
+  frame with no LAME extension, where it wrote a zero every reader takes as
+  529 samples, so the copy decodes as its source does; a copy of MP3
+  carried in Matroska or MP4 whose trims are unread measures them first, so
+  it states the end trim the source holds. `RemuxVersion` stays `remux-6`:
+  every MP3 copy key moved with this term.
+
+Every cached entry of a source in one of these containers, and of an
+output in the MP3 form, misses once. A change that only reads a file the
+engine used to refuse moved no term: a FLAC, WavPack, Monkey's Audio,
+Musepack or ADTS stream behind a leading ID3v2 tag whose size runs past the
+end of the file; a FLAC, Monkey's Audio, Musepack or Ogg stream behind one whose
+size lands inside the stream; a WAV, AIFF, MP4, Matroska or ASF stream
+behind one of a wrong size; Monkey's Audio and Musepack behind a ninth tag
+that runs past the end; an Ogg stream behind a broken copy of its first
+page or a cut page-shaped prefix, or with page-shaped junk among its header
+pages; a Musepack SV7 stream whose header counts no frames, which read as no
+audio; a free-format MP3.

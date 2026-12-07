@@ -9,8 +9,10 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/aac"
 	"github.com/colespringer/waxflow/codec/flac"
+	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/mp4"
+	"github.com/colespringer/waxflow/container/mpa"
 	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/internal/muxseek"
 	"github.com/colespringer/waxflow/waxerr"
@@ -81,6 +83,13 @@ func remuxRow(track container.Track, format string) (*output, error) {
 // through to a transcode. An error means the request is wrong for every rung
 // (an invalid option, an unsupported format, a container the format cannot
 // produce).
+//
+// A plan answers for the trims track states. A join in an MP3 that only a
+// walk finds is no trim it states: the copy refuses at that join
+// (innerTrimRefusal), and a caller that must not see a copy stop part way
+// walks the source first (container.Walker). Free-format frames joined behind
+// frames of stated rates are the same: only a walk marks the track
+// (container.Track.FreeFormat), and the copy refuses at the first of them.
 func (e *Engine) PlanRemux(track container.Track, opts TranscodeOptions) (*RemuxPlan, error) {
 	plan, _, err := e.planRemux(track, opts, false)
 	return plan, err
@@ -111,6 +120,11 @@ func (e *Engine) planRemux(track container.Track, opts TranscodeOptions, segment
 		// An Ogg granule or an MP4 edit list names one end trim, so a copy
 		// would play an inner trim's frames. MidPadding is a walk's finding;
 		// copyPackets refuses mid-copy for a source nothing measured.
+		return nil, nil, nil
+	}
+	if track.Codec == codec.MP3 && !mpa.RemuxFits(track) {
+		// The MP3 muxer states a copy's trims and count in one metadata frame,
+		// which cannot carry every source's (mpa.RemuxFits).
 		return nil, nil, nil
 	}
 	// Muxers are single-track, so the muxed track is track 0, as in Transcode.
@@ -647,6 +661,22 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 	dst io.Writer, opts TranscodeOptions, run ...RunOption) (*TranscodeResult, error) {
 	x := newRunConfig(run)
 	patchable := muxseek.CanSeek(dst)
+	walked := false
+	// An MP3 copy states its trims in a frame written before the packets, so
+	// trims riding on them that nothing has read are measured first, by the
+	// caller or a walk (mpa.RemuxFits). A caller's measurement may also have
+	// met free-format frames the open did not (container.Track.FreeFormat).
+	if track.Codec == codec.MP3 {
+		switch {
+		case track.TrimsUnread:
+			var err error
+			if track, walked, err = measuredSource(ctx, demux, track, x.measured); err != nil {
+				return nil, err
+			}
+		case x.measured != nil:
+			track.FreeFormat = adoptMeasured(track, *x.measured).FreeFormat
+		}
+	}
 	plan, err := e.runPlan(track, opts)
 	if err != nil {
 		return nil, err
@@ -663,7 +693,6 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 	// it, and a source that keeps its trims on its packets has not read one.
 	// The caller's measurement has it, or a walk reads it. With none, or one
 	// beside a trim inside the run, the copy runs as it was planned.
-	walked := false
 	if fm.trimByLength && unreadEndTrim(track) {
 		measured, ok := track, false
 		if x.measured != nil {
@@ -674,7 +703,7 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 			if measured, ok, err = walkedTrack(ctx, demux, track.ID); err != nil {
 				return nil, err
 			}
-			walked = ok
+			walked = walked || ok
 		}
 		if ok && measured.Padding > 0 && measured.MidPadding == 0 {
 			track = measured
@@ -684,21 +713,29 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 		}
 	}
 	// Confirmed after the checks above, so a request that cannot work is
-	// refused before the payload is read, as in the transcode rung; a walk
-	// changes only the length, which no check above reads. A declared bound
-	// with no delay beside it is confirmed for any dst (unconfirmedBound): the
+	// refused before the payload is read, as in the transcode rung. A walk
+	// changes only the length, which no check above reads, and may meet
+	// free-format frames, which the plan declines. A declared bound with no
+	// delay beside it is confirmed for any dst (unconfirmedBound): the
 	// trailer cannot find a trim nothing states.
 	if !patchable || unconfirmedBound(track) {
 		if confirm := confirmableLength(track, demux); confirm != nil {
 			if err := confirm(ctx); err != nil {
 				return nil, err
 			}
+			_, isWalk := demux.(lengthWalker)
+			walked = walked || isWalk
 			for _, t := range demux.Tracks() {
 				if t.ID == track.ID {
 					track = t
 					plan.Track.Samples = t.Samples
 					plan.Track.SamplesExact, plan.Track.SamplesAdvisory = t.SamplesExact, t.SamplesAdvisory
 					break
+				}
+			}
+			if track.FreeFormat && !plan.Track.FreeFormat {
+				if _, err := e.runPlan(track, opts); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -809,6 +846,22 @@ func (e *Engine) runPlan(track container.Track, opts TranscodeOptions) (*RemuxPl
 	return plan, nil
 }
 
+// measuredSource is track with its trims read: the caller's measurement, or
+// a walk of demux where the measurement read none, and whether it walked. A
+// demuxer with no walk leaves them unread.
+func measuredSource(ctx context.Context, demux container.Demuxer, track container.Track, measured *container.Track) (container.Track, bool, error) {
+	if measured != nil {
+		if t := adoptMeasured(track, *measured); !t.TrimsUnread {
+			return t, false, nil
+		}
+	}
+	walked, ok, err := walkedTrack(ctx, demux, track.ID)
+	if err != nil || !ok {
+		return track, false, err
+	}
+	return adoptMeasured(track, walked), true, nil
+}
+
 // unreadEndTrim reports whether t may end in a trim nothing has read: its
 // trims ride on its packets, it declares no delay, and its codec has a trim
 // to state (gaplessSurvives).
@@ -903,6 +956,15 @@ func copyPackets(ctx context.Context, demux container.Demuxer, track int, perPac
 	// clamped to its packet: the end trim unless something plays after them.
 	var tail int64
 	var lastDur int64 // the previous packet's duration, the stream's block size
+	// mp3Frames: the packets are MP3 frames, whose free format no copy
+	// carries (freeFormatRefusal).
+	mp3Frames := false
+	for _, t := range demux.Tracks() {
+		if t.ID == track {
+			mp3Frames = t.Codec == codec.MP3
+			break
+		}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return copiedRun{}, waxerr.Wrap(waxerr.CodeCanceled, "remux canceled", err)
@@ -924,6 +986,9 @@ func copyPackets(ctx context.Context, demux container.Demuxer, track int, perPac
 		if pkt.Track != track {
 			continue
 		}
+		if mp3Frames && mp3.FreeFormatHead(pkt.Data) {
+			return copiedRun{}, freeFormatRefusal(pkt.PTS)
+		}
 		if pkt.Lost > 0 {
 			// Damage took these samples, and a decode delivers them as
 			// silence; the copy keeps the same timeline, in silent frames or
@@ -938,6 +1003,11 @@ func copyPackets(ctx context.Context, demux container.Demuxer, track int, perPac
 			}
 		}
 		lastDur = pkt.Dur
+		// No container carries a front trim on a packet, so the copy stops
+		// at one wherever it goes.
+		if pkt.Skip > 0 {
+			return copiedRun{}, innerTrimRefusal(pkt.Skip, copyTrimRemedy)
+		}
 		// Two clamps. The timeline's trim cannot reach past its packet; the
 		// trailer's is bounded only below, since a final trim larger than its
 		// frame is still the end trim and the settle removes the excess. Both
@@ -966,16 +1036,29 @@ func copyPackets(ctx context.Context, demux container.Demuxer, track int, perPac
 
 // innerTrimRefusal is a packet copy's refusal of a trim in the middle of the
 // stream that it cannot carry; remedy names the way past it, which differs by
-// rung. A remux into Matroska carries such a trim; a cut carries only the ones
-// its plan placed, since past an unplaced one the source's packets leave the
-// grid its windows snap to. The padded packet is already out, as with any
-// mid-copy refusal. The plan declines a source whose walk found one it cannot
-// carry (container.Track.MidPadding); this is the backstop for a source
-// nothing measured.
+// rung. A remux into Matroska carries an end trim there; a cut carries only
+// the ones its plan placed, since past an unplaced one the source's packets
+// leave the grid its windows snap to. No rung carries a front trim, which
+// only MP3 files joined end to end make. The padded packet is already out,
+// as with any mid-copy refusal. The plan declines a source whose walk or
+// head found one it cannot carry (container.Track.MidPadding); this is the
+// backstop for a source nothing measured.
 func innerTrimRefusal(pad int64, remedy string) error {
 	return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf(
-		"waxflow: this source trims %d samples in the middle of the stream (a Matroska DiscardPadding), which this rung cannot carry; %s",
+		"waxflow: this source trims %d samples in the middle of the stream (a Matroska DiscardPadding, or MP3 files joined end to end), which this rung cannot carry; %s",
 		pad, remedy))
+}
+
+// freeFormatRefusal is a packet copy's refusal of an MP3 frame of the free
+// format, which no destination a copy writes can state (mpa.RemuxFits). The
+// plan declines a source whose head or walk found one
+// (container.Track.FreeFormat); this is the backstop for frames joined behind
+// frames of stated rates in a source nothing walked. The frames before it are
+// already out, as with any mid-copy refusal.
+func freeFormatRefusal(at int64) error {
+	return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf(
+		"waxflow: this source holds MP3 frames of the free format from sample %d, which a copy cannot carry; measure the source first and the plan declines this rung, or transcode it",
+		at))
 }
 
 // copyTrimRemedy and cutTrimRemedy are the two ways past an inner trim, stated

@@ -238,6 +238,10 @@ func (s *Server) trackOnce(ctx context.Context, src *source.File, exact bool) (c
 				measured.Samples, measured.SamplesExact, measured.SamplesAdvisory, measured.SamplesCounted
 			track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
 			track.TrimsUnread = measured.TrimsUnread
+			// A walk can meet free-format frames joined behind a head of stated
+			// rates, which a plan read from this memo declines as it does the
+			// head's.
+			track.FreeFormat = track.FreeFormat || measured.FreeFormat
 		}
 		s.trackCache.put(key, track, info.Tags)
 		return track, nil

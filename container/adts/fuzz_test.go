@@ -33,6 +33,20 @@ func FuzzDemux(f *testing.F) {
 	tagged := fixture(f, "stereo.aac")
 	f.Add(slices.Concat(tagged, apeTag(f, "t"), lyricsTag(), v1Tag()))
 	f.Add(slices.Concat(tagged[:len(tagged)-30], apeTag(f, "t"), v1Tag()))
+	// Streams joined across tags, one whose size claims frames behind its
+	// own, one behind an ID3v1 tag, and tags that reach the end of the file
+	// with frames past theirs or inside a frame of one.
+	f.Add(slices.Concat(tagged, titleTag(nil, 0), tagged))
+	f.Add(slices.Concat(tagged, titleTag(nil, 1500), tagged))
+	f.Add(slices.Concat(tagged, v1Tag(), titleTag(nil, 0), tagged))
+	f.Add(slices.Concat(tagged, titleTag(tagged[:1500], 0)))
+	priv := slices.Concat([]byte("PRIV\x00\x00\x05\xde\x00\x00x\x00"), tagged[:1500])
+	f.Add(slices.Concat(tagged, titleTag(priv, 0)))
+	// A tag whose size nothing in it bears out, unsynchronised, over frames
+	// it would hide.
+	unsync := titleTag(tagged[:1500], 0)
+	unsync[5] |= 0x80
+	f.Add(slices.Concat(tagged, unsync, tagged))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// The core frame is 1024 samples; a stream the first-frame probe

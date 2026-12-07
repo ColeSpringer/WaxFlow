@@ -25,8 +25,8 @@ import (
 
 // sourceLint names the warnings that describe the source file rather than
 // this transfer: WaxFlow writes a fresh output, so an inherited encoder stamp
-// costs it nothing, and neither does a legacy tag block, whose values Read
-// carries (see legacyFloor) and whose other content it warns of by itself.
+// costs it nothing, and neither does a legacy tag block, whose values and
+// content Read carries (see legacyFloor) and whose rest it warns of by itself.
 // They become meta.Info.Notes, logged at Debug.
 //
 // Kept small on purpose. Anything that might mean a value did not survive as
@@ -58,10 +58,14 @@ var sourceLint = map[waxlabel.WarningCode]bool{
 	waxlabel.WarnMultiplexedStream: true,
 }
 
-// legacyOpaque is the warning for a legacy block holding what legacyFloor
-// cannot carry. The library has no code for it outside its linter.
-const legacyOpaque = "a legacy tag block holds more than tag values (a picture, chapters, a binary item, " +
-	"a Lyrics3 block or bytes that did not read); the output does not carry it"
+// legacyOpaque is the warning for a legacy block holding more than tag
+// values. Read carries its pictures, chapters, synced lyrics and qualified
+// comments and lyrics where the source's own tags lack them; nothing tells
+// that apart from what it cannot carry, so the warning names both. The
+// library has no code for it outside its linter.
+const legacyOpaque = "a legacy tag block holds more than tag values; its pictures, chapters and lyrics are carried " +
+	"where the main tags lack them, but a binary item, a Lyrics3 block, a frame no reader maps or bytes that " +
+	"did not read are not"
 
 // machineKeyLint spots an invalid-tag-key warning about an iTunes machine tag
 // (iTunSMPB, iTunNORM, iTunMOVI, iTunes_CDDB_*). Only MP4 freeforms draw the
@@ -72,22 +76,12 @@ const legacyOpaque = "a legacy tag block holds more than tag values (a picture, 
 // (iTunes rips and WaxFlow's own seekable AAC outputs all carry iTunSMPB)
 // about names that travel silently everywhere else, and the two that matter,
 // gapless and SoundCheck state, are values WaxFlow re-derives rather than
-// inherits. Any other invalid-tag-key stays a warning: that value really does
-// not survive onto the output.
-//
-// The offending native name lives only in the message prose (the code is
-// keyless by design), so this reads it off the first ": ". The library builds
-// every one of these warnings from one fixed phrase carrying exactly one, and
-// the name is the whole remainder, quoted since v1.9.0, so cutting there
-// takes a name containing ": " intact where cutting at the last would slice
-// through it. If the wording changes upstream these fall back to warnings,
-// which is noisy but not lossy.
+// inherits. Any other invalid-tag-key stays a warning, as does one naming no
+// field or a machine tag beside another: that value really does not survive
+// onto the output.
 func machineKeyLint(w waxlabel.Warning) bool {
-	if w.Code != waxlabel.WarnInvalidTagKey {
-		return false
-	}
-	_, name, ok := strings.Cut(w.Message, ": ")
-	return ok && strings.HasPrefix(strings.TrimPrefix(name, `"`), "iTun")
+	return w.Code == waxlabel.WarnInvalidTagKey && len(w.NativeNames) > 0 &&
+		!slices.ContainsFunc(w.NativeNames, func(n string) bool { return !strings.HasPrefix(n, "iTun") })
 }
 
 // Mapper is the waxlabel-backed meta.Mapper.
@@ -123,11 +117,32 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	for k, vs := range doc.Tags().All() {
 		info.Tags[string(k)] = vs
 	}
-	legacyFloor(info.Tags, doc.Families())
+	fams := doc.Families()
+	floored := legacyFloor(info.Tags, fams)
+	// LegacyContent copies every legacy picture, so it is read only where a
+	// legacy block holds something: content the tags do not show sets the
+	// opaque flag (a block of a cover alone lists no value), and a plain
+	// comment or lyric is a value.
+	var legacy []waxlabel.LegacyContent
+	if doc.HasOpaqueLegacyContent() || slices.ContainsFunc(fams, func(f waxlabel.FamilyValue) bool { return f.Legacy }) {
+		legacy = doc.LegacyContent()
+	}
 	filler := doc.Capabilities().TextDefaultLanguage()
 	info.CommentItems = textItems(doc.Comments(), filler)
 	info.LyricsItems = textItems(doc.Lyrics(), filler)
-	for _, ch := range doc.Chapters() {
+	// A COMMENT or LYRICS floored from a legacy block takes that block's
+	// descriptions and languages along.
+	if fam, ok := floored[string(tag.Comment)]; ok {
+		info.CommentItems = textItems(legacyItems(legacy, fam, func(l waxlabel.LegacyContent) []waxlabel.Comment { return l.Comments }), legacyFiller(fam))
+	}
+	if fam, ok := floored[string(tag.Lyrics)]; ok {
+		info.LyricsItems = textItems(legacyItems(legacy, fam, func(l waxlabel.LegacyContent) []waxlabel.Lyrics { return l.Lyrics }), legacyFiller(fam))
+	}
+	chapters := doc.Chapters()
+	if len(chapters) == 0 {
+		chapters = firstLegacy(legacy, func(l waxlabel.LegacyContent) []waxlabel.Chapter { return l.Chapters })
+	}
+	for _, ch := range chapters {
 		// Start, End, Title survive; per-chapter language and flags are
 		// a Matroska nicety no output of ours can carry.
 		info.Chapters = append(info.Chapters, container.Chapter{Start: ch.Start, End: ch.End, Title: ch.Title})
@@ -145,7 +160,11 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	if doc.HasOpaqueLegacyContent() {
 		info.Warnings = append(info.Warnings, legacyOpaque)
 	}
-	for _, sl := range doc.SyncedLyrics() {
+	synced := doc.SyncedLyrics()
+	if len(synced) == 0 {
+		synced = firstLegacy(legacy, func(l waxlabel.LegacyContent) []waxlabel.SyncedLyrics { return l.SyncedLyrics })
+	}
+	for _, sl := range synced {
 		out := meta.SyncedLyrics{Language: sl.Language, Description: sl.Description}
 		for _, l := range sl.Lines {
 			out.Lines = append(out.Lines, meta.SyncedLine{Time: l.Time, Text: l.Text})
@@ -154,19 +173,84 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	}
 	if opts.Pictures {
 		for _, p := range doc.Pictures() {
-			info.Pictures = append(info.Pictures, meta.Picture{
-				MIME:        p.MIME,
-				Description: p.Description,
-				Type:        uint8(p.Type),
-				Front:       p.Type == waxlabel.PicFrontCover,
-				Data:        p.Data,
-			})
+			info.Pictures = append(info.Pictures, picture(p))
 		}
+		info.Pictures = append(info.Pictures, legacyPictures(info.Pictures, legacy)...)
 		info.HasPictures = len(info.Pictures) > 0
 	} else {
-		info.HasPictures = doc.Inspect().PictureCount > 0
+		info.HasPictures = doc.Inspect().PictureCount > 0 ||
+			slices.ContainsFunc(legacy, func(l waxlabel.LegacyContent) bool { return len(l.Pictures) > 0 })
 	}
 	return info, nil
+}
+
+// picture is p in WaxFlow's model.
+func picture(p waxlabel.Picture) meta.Picture {
+	return meta.Picture{
+		MIME:        p.MIME,
+		Description: p.Description,
+		Type:        uint8(p.Type),
+		Front:       p.Type == waxlabel.PicFrontCover,
+		Data:        p.Data,
+	}
+}
+
+// legacyPictures is the legacy pictures of each role the canonical set lacks,
+// those of the first block in file order to hold the role.
+func legacyPictures(canonical []meta.Picture, legacy []waxlabel.LegacyContent) []meta.Picture {
+	held := map[uint8]bool{}
+	for _, p := range canonical {
+		held[p.Type] = true
+	}
+	var out []meta.Picture
+	for _, l := range legacy {
+		given := map[uint8]bool{}
+		for _, p := range l.Pictures {
+			if t := uint8(p.Type); !held[t] || given[t] {
+				given[t] = true
+				out = append(out, picture(p))
+			}
+		}
+		for t := range given {
+			held[t] = true
+		}
+	}
+	return out
+}
+
+// firstLegacy is the list of the first legacy block in file order to hold
+// one: a list read whole from one block, which two blocks' lists would not be.
+func firstLegacy[T any](legacy []waxlabel.LegacyContent, list func(waxlabel.LegacyContent) []T) []T {
+	for _, l := range legacy {
+		if items := list(l); len(items) > 0 {
+			return items
+		}
+	}
+	return nil
+}
+
+// legacyItems is the COMMENT or LYRICS items the legacy blocks of family fam
+// hold, in file order: the blocks legacyFloor took the values from.
+func legacyItems[T any](legacy []waxlabel.LegacyContent, fam waxlabel.Family, list func(waxlabel.LegacyContent) []T) []T {
+	var out []T
+	for _, l := range legacy {
+		if l.Family == fam {
+			out = append(out, list(l)...)
+		}
+	}
+	return out
+}
+
+// id3Filler is the language an ID3 frame holds for a text given none.
+var id3Filler = waxlabel.CapabilitiesFor(waxlabel.FormatMP3).TextDefaultLanguage()
+
+// legacyFiller is the filler language of a legacy block's text items (see
+// textItems). Only an ID3v2 tag holds them.
+func legacyFiller(fam waxlabel.Family) string {
+	if fam == waxlabel.FamilyID3v2 {
+		return id3Filler
+	}
+	return ""
 }
 
 // legacyFloor adds to tags the values only a legacy block holds: an MP3 whose
@@ -176,8 +260,9 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 // key the canonical view holds wins. The library lists a block's values one
 // entry each, so the first kind of block to hold a key gives every value it
 // has of it, a repeat once. Totals are floored after the numbers, so each is
-// held to the number it would sit beside (totalAgrees).
-func legacyFloor(tags map[string][]string, fams []waxlabel.FamilyValue) {
+// held to the number it would sit beside (totalAgrees). It returns the family
+// each floored key came from.
+func legacyFloor(tags map[string][]string, fams []waxlabel.FamilyValue) map[string]waxlabel.Family {
 	canonical := maps.Clone(tags)
 	from := map[string]waxlabel.Family{}
 	for _, totals := range [2]bool{false, true} {
@@ -203,6 +288,7 @@ func legacyFloor(tags map[string][]string, fams []waxlabel.FamilyValue) {
 			}
 		}
 	}
+	return from
 }
 
 // numberOf is the number key a track or disc total counts, "" for any other
@@ -302,8 +388,14 @@ func (m Mapper) Apply(ctx context.Context, path string, info *meta.Info, extra [
 	// every picture set below came off the source, so refusing one would fail a
 	// finished transcode over art the input already carried. waxlabel's own
 	// transfer engine opts out for the same reason.
-	opts := []waxlabel.WriteOption{waxlabel.WithAllowUnsupportedDrop(), waxlabel.WithUnrecognizedPictures()}
-	caps := doc.Capabilities(opts...)
+	//
+	// WithAllowUnwritableDrop drops an item no writer stores as given (a value
+	// or picture past the format's size for one, a chapter list longer than it
+	// counts) and writes the rest, as a copy does. The applier shapes what it
+	// can keep first, so the option is the backstop for the rest.
+	opts := []waxlabel.WriteOption{
+		waxlabel.WithAllowUnsupportedDrop(), waxlabel.WithUnrecognizedPictures(), waxlabel.WithAllowUnwritableDrop(),
+	}
 	a := applier{m: m, path: path}
 	ed := doc.Edit()
 	// vals is what each key ends up holding: info's values, then the extras',
@@ -358,34 +450,21 @@ func (m Mapper) Apply(ctx context.Context, path string, info *meta.Info, extra [
 		for _, p := range a.pictures(info.Pictures) {
 			ed.AddPicture(p)
 		}
-		if chs := a.chapters(info.Chapters, caps.Chapters.MaxItems); len(chs) > 0 {
+		if chs := a.chapters(info.Chapters); len(chs) > 0 {
 			ed.SetChapters(chs...)
 		}
-		if sets := a.synced(info.Synced, caps.SyncedLyrics.MaxItems); len(sets) > 0 {
+		if sets := a.synced(info.Synced); len(sets) > 0 {
 			ed.SetSyncedLyrics(sets...)
 		}
 	}
 	plan, err := ed.Prepare(opts...)
 	if err != nil {
-		// Two unrelated failures land here. The write refusals (a fragmented
-		// MP4, an iloc or saio the codec cannot patch, a picture or a tag block
-		// past the format's limit) mean this output cannot hold the metadata,
-		// the same answer ParseFile's refusal gives above. Everything else is
-		// the metadata itself being unwritable anywhere, and calling that an
-		// unsupported output blames the wrong file.
-		//
 		// No cancellation check: Prepare takes no context and does no I/O.
-		if errors.Is(err, wlerr.ErrFragmented) ||
-			errors.Is(err, wlerr.ErrUnsupportedFormat) ||
-			errors.Is(err, wlerr.ErrUnsupportedTag) ||
-			errors.Is(err, wlerr.ErrPictureTooLarge) ||
-			errors.Is(err, wlerr.ErrContentTooLarge) {
-			return waxerr.Wrap(waxerr.CodeUnsupportedFormat, "meta: output cannot take the metadata", err)
-		}
-		return waxerr.Wrap(waxerr.CodeInvalidRequest, "meta: metadata is not writable", err)
+		return prepareError(err)
 	}
 	// What the plan leaves out is a loss the caller cannot see, since Apply
-	// reports only an error. A whole item dropped is logged as one; a value
+	// reports only an error. A whole item dropped is logged as one (a chapter
+	// list or synced lyrics past the output's count among them); a value
 	// stored in reduced form is the ordinary cost of crossing formats.
 	for _, w := range plan.Report().Warnings {
 		if waxlabel.IsDiscardWarning(w.Code) {
@@ -417,11 +496,30 @@ func (m Mapper) Apply(ctx context.Context, path string, info *meta.Info, extra [
 	return nil
 }
 
-// applier shapes an Info into what Prepare takes whole. Prepare refuses an
-// edit over any one item it cannot write, which for a tagger is the right
-// answer to a mistyped flag and here would cost a finished transcode all of
-// its metadata over one value. So each item is made writable or left out, and
-// logged, the way the library's own copy drops an item and writes the rest.
+// prepareError codes a Prepare refusal. Two unrelated failures land there.
+// The write refusals (a fragmented MP4, an iloc or saio the codec cannot
+// patch, pictures or tag content past what the format holds together, a part
+// of the file the read limits cut short) mean this output cannot hold the
+// metadata, the same answer ParseFile's refusal gives. Everything else is the
+// metadata itself being unwritable anywhere, and calling that an unsupported
+// output blames the wrong file.
+func prepareError(err error) error {
+	if errors.Is(err, wlerr.ErrFragmented) ||
+		errors.Is(err, wlerr.ErrUnsupportedFormat) ||
+		errors.Is(err, wlerr.ErrUnsupportedTag) ||
+		errors.Is(err, wlerr.ErrPictureTooLarge) ||
+		errors.Is(err, wlerr.ErrContentTooLarge) ||
+		errors.Is(err, wlerr.ErrSizeTooLarge) {
+		return waxerr.Wrap(waxerr.CodeUnsupportedFormat, "meta: output cannot take the metadata", err)
+	}
+	return waxerr.Wrap(waxerr.CodeInvalidRequest, "meta: metadata is not writable", err)
+}
+
+// applier shapes an Info into an edit, as WaxFlow's policy for carried
+// metadata: text a writer cannot store is repaired the way a reader shows it,
+// a second picture of an icon role goes in as Other, and a chapter time no
+// writer stores is moved to one it does. Each keeps an item the library would
+// drop whole, and each is logged.
 type applier struct {
 	m    Mapper
 	path string
@@ -450,7 +548,7 @@ func (a applier) values(key string, vals []string) []string {
 }
 
 // pictures maps each picture to its role. The two icon roles hold one picture
-// each, and Prepare refuses a second, so a second goes in as Other.
+// each, so a second goes in as Other rather than being dropped.
 func (a applier) pictures(pics []meta.Picture) []waxlabel.Picture {
 	out := make([]waxlabel.Picture, 0, len(pics))
 	var icon, otherIcon bool
@@ -473,17 +571,12 @@ func (a applier) pictures(pics []meta.Picture) []waxlabel.Picture {
 	return out
 }
 
-// chapters is the list a writer takes, nil when it is longer than the output
-// stores: a format with a one-byte chapter count refuses the whole edit, and
-// a cut list would misplace every chapter after the cut. A start before zero
-// and an end before its start are times no writer stores, so they become the
-// start of the file and the open end.
-func (a applier) chapters(chs []container.Chapter, limit int) []waxlabel.Chapter {
-	if limit > 0 && len(chs) > limit {
-		a.m.logger().Warn("meta: metadata dropped, the output cannot hold it",
-			"path", a.path, "chapters", len(chs), "limit", limit)
-		return nil
-	}
+// chapters is the list a writer takes. A start before zero and an end before
+// its start are times no writer stores, and the library would drop the whole
+// list over one, so they become the start of the file and the open end. A
+// list longer than the output counts is left to the library, which drops it
+// whole: a cut list would misplace every chapter after the cut.
+func (a applier) chapters(chs []container.Chapter) []waxlabel.Chapter {
 	out := make([]waxlabel.Chapter, 0, len(chs))
 	for _, ch := range chs {
 		c := waxlabel.Chapter{Start: max(ch.Start, 0), End: ch.End, Title: a.text("chapter title", ch.Title)}
@@ -499,14 +592,10 @@ func (a applier) chapters(chs []container.Chapter, limit int) []waxlabel.Chapter
 	return out
 }
 
-// synced is the sets a writer takes, nil when there are more than the output
-// stores, for the reason chapters gives.
-func (a applier) synced(sets []meta.SyncedLyrics, limit int) []waxlabel.SyncedLyrics {
-	if limit > 0 && len(sets) > limit {
-		a.m.logger().Warn("meta: metadata dropped, the output cannot hold it",
-			"path", a.path, "syncedLyricsSets", len(sets), "limit", limit)
-		return nil
-	}
+// synced is the sets a writer takes, their text repaired. More sets than the
+// output stores are left to the library, which drops them all, for the reason
+// chapters gives.
+func (a applier) synced(sets []meta.SyncedLyrics) []waxlabel.SyncedLyrics {
 	out := make([]waxlabel.SyncedLyrics, 0, len(sets))
 	for _, sl := range sets {
 		lines := make([]waxlabel.SyncedLine, 0, len(sl.Lines))

@@ -18,6 +18,7 @@ import (
 
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -484,6 +485,9 @@ type opening struct {
 	lead    []container.Warning
 	sniffed bool
 	long    bool
+	// more lists the openings to try where this one does not open, found
+	// only then.
+	more func() ([]opening, error)
 }
 
 // refusal is the Strict refusal of the damage left in front of o's stream,
@@ -518,7 +522,8 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 		return nil, nil, err
 	}
 	var first, sniffed error
-	for _, o := range tries {
+	for i := 0; i < len(tries); i++ {
+		o := tries[i]
 		opts := openOptions{strict: strict, base: o.base, lead: o.lead}
 		// refused is what Strict says of this opening, should it be the one.
 		var refused error
@@ -527,7 +532,7 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 			switch {
 			case err == nil:
 				return demux, o.d, nil
-			case len(tries) == 1 || waxerr.CodeOf(err) == waxerr.CodeSourceUnreadable:
+			case len(tries) == 1 && o.more == nil || waxerr.CodeOf(err) == waxerr.CodeSourceUnreadable:
 				return nil, o.d, err // nothing to choose between
 			}
 			refused = err
@@ -555,6 +560,13 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 		if o.sniffed {
 			sniffed = err
 		}
+		if o.more != nil {
+			more, err := o.more()
+			if err != nil {
+				return nil, nil, err
+			}
+			tries = append(tries, more...)
+		}
 	}
 	if sniffed != nil {
 		return nil, nil, sniffed
@@ -564,18 +576,22 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 
 // resolve lists the ways to open src, the likeliest first (see openSource).
 //
-// Leading ID3v2 tags are skipped, up to maxLeadingTags of them chained, and
-// the sniff table is asked about what follows. A row that matches there is
-// the one opening. Otherwise the stream may start behind bytes that are no
-// tag, and the openings are, in order: a run of chainFrames kin MPEG or ADTS
-// frames, which no other stream's payload holds; each start a driver's own
-// structure confirms within startScan bytes (FindStart), earliest first; and
-// the mp3 row where its sniff matched a frame pair behind junk, or else the
-// row the extension hint names.
+// Leading ID3v2 tags are resolved first, up to maxLeadingTags of them chained
+// (resolveChain): a tag ends where its header declares when its frames and
+// padding bear that out, and short of it where a stream starts inside a size
+// they do not. The sniff table is asked about what follows. A row that
+// matches there is the one opening. Otherwise the stream may start behind
+// bytes that are no tag, and the openings are, in order: a run of chainFrames
+// kin MPEG or ADTS frames, which no other stream's payload holds; each start a
+// driver's own structure confirms within startScan bytes (FindStart),
+// earliest first; and the mp3 row where its sniff matched a frame pair behind
+// junk, or else the row the extension hint names.
 //
 // Behind tags every driver with a FindStart is asked. With no tag in front
 // only one whose start is checksummed is, since a start confirmed by shape
-// alone, in bytes nothing vouches for, is a guess.
+// alone, in bytes nothing vouches for, is a guess. A checksummed stream the
+// sniff matched that then does not open is looked for again behind its first
+// bytes, as a stream behind a broken copy of its own first page.
 //
 // Two limits are known. A magic right where the tags end takes its row,
 // whatever follows it. And a frame stream shorter than chainFrames behind the
@@ -592,27 +608,87 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 // Stray bytes the section leaves out are damage: handed to the demuxer to
 // report ahead of its own findings (container.DemuxerOptions.Lead), at their
 // file offset. A driver that reads past them itself reports them its own
-// way, and tags alone are no finding.
+// way, and tags alone are no finding. A tag whose declared size was not
+// believed is damage too, and where one was, the openings the declared sizes
+// alone give follow the others, found only where those do not open.
 func resolve(src container.Source, hint string) ([]opening, error) {
-	// One read covers both the ID3v2 check and the sniff; only a present
-	// tag forces a second read past it.
+	// One read covers both the ID3v2 check and the sniff where no tag leads.
 	head, err := readHead(src, max(maxSniffNeed, 10))
 	if err != nil {
 		return nil, err
 	}
-	base, size := int64(0), src.Size()
-	for range maxLeadingTags {
-		skip := id3v2Size(head)
-		if skip <= 0 || skip >= size-base {
-			break
-		}
-		base += skip
-		if head, err = readHead(sectionSource{src, base}, max(maxSniffNeed, 10)); err != nil {
+	var c chain
+	if id3.Size(head) > 0 {
+		var cache *headCache
+		if c, cache, err = resolveChain(src, head); err != nil {
 			return nil, err
 		}
+		head = cache.held(c.end, max(maxSniffNeed, 10))
 	}
+	tries, err := openingsAt(src, c.end, c.lead, hint, head)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.lead) > 0 {
+		// The openings the declared sizes give carry no warning of the sizes:
+		// they are the file as read before the sizes were doubted, which
+		// reported none.
+		declared := func() ([]opening, error) {
+			base, err := pastChainEnd(src)
+			if err != nil || base == c.end {
+				return nil, err
+			}
+			more, err := openingsAt(src, base, nil, hint, nil)
+			more = slices.DeleteFunc(more, func(o opening) bool {
+				return slices.ContainsFunc(tries, func(p opening) bool { return p.d == o.d && p.base == o.base })
+			})
+			for i := range more {
+				more[i].sniffed = false
+			}
+			return more, err
+		}
+		if len(tries) == 0 {
+			if tries, err = declared(); err != nil {
+				return nil, err
+			}
+		} else {
+			last := &tries[len(tries)-1]
+			then := last.more
+			last.more = func() ([]opening, error) {
+				var more []opening
+				if then != nil {
+					var err error
+					if more, err = then(); err != nil {
+						return nil, err
+					}
+				}
+				rest, err := declared()
+				return append(more, rest...), err
+			}
+		}
+	}
+	if len(tries) == 0 {
+		return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: unrecognized input (no magic bytes matched)")
+	}
+	return tries, nil
+}
+
+// openingsAt lists the ways to open the stream src holds from base, lead
+// being what was found in front of it, as resolve orders them, none where
+// nothing matched. head is the sniff's read at base, nil where it is not
+// read yet.
+func openingsAt(src container.Source, base int64, lead []container.Warning, hint string, head []byte) ([]opening, error) {
 	if base > 0 {
 		src = sectionSource{src, base}
+	}
+	if head == nil {
+		var err error
+		if head, err = readHead(src, max(maxSniffNeed, 10)); err != nil {
+			if base > 0 && waxerr.CodeOf(err) == waxerr.CodeUnsupportedFormat {
+				return nil, nil // no bytes left behind the tags
+			}
+			return nil, err
+		}
 	}
 	var tries []opening
 	var found *driver
@@ -649,19 +725,33 @@ func resolve(src container.Source, hint string) ([]opening, error) {
 			return frames >= chainFrames
 		}
 		for _, st := range starts {
-			o := opening{src: src, d: st.d, base: base, long: long(st.d, int(st.at))}
+			o := opening{src: src, d: st.d, base: base, lead: lead, long: long(st.d, int(st.at))}
 			if !st.d.leads && st.at > 0 {
-				gap := container.Warning{Offset: base, Kind: container.Damage,
-					Msg: fmt.Sprintf("%d bytes in front of the stream belong to no tag", st.at)}
-				o = opening{src: sectionSource{src, st.at}, d: st.d, base: base + st.at, lead: []container.Warning{gap}}
+				o = opening{src: sectionSource{src, st.at}, d: st.d, base: base + st.at, lead: gapAt(lead, base, st.at)}
 			}
 			tries = append(tries, o)
 		}
 		if found != nil {
-			tries = append(tries, opening{src: src, d: found, base: base, sniffed: true, long: long(found, limit)})
+			tries = append(tries, opening{src: src, d: found, base: base, lead: lead, sniffed: true, long: long(found, limit)})
 		}
 	} else {
-		tries = append(tries, opening{src: src, d: found, base: base, sniffed: true})
+		o := opening{src: src, d: found, base: base, lead: lead, sniffed: true}
+		if found.behind != nil {
+			// A checksummed stream that does not open where it matched may
+			// lie behind a broken copy of its own first page.
+			o.more = func() ([]opening, error) {
+				window, err := readHead(src, startScan+startConfirm)
+				if err != nil {
+					return nil, err
+				}
+				at, ok := found.behind(window)
+				if !ok || at >= startScan {
+					return nil, nil
+				}
+				return []opening{{src: sectionSource{src, int64(at)}, d: found, base: base + int64(at), lead: gapAt(lead, base, int64(at))}}, nil
+			}
+		}
+		tries = append(tries, o)
 	}
 	if found == nil {
 		if ext := strings.ToLower(strings.TrimPrefix(hint, ".")); ext != "" {
@@ -671,7 +761,7 @@ func resolve(src container.Source, hint string) ([]opening, error) {
 				}
 				// A driver that reads past stray bytes itself is already there.
 				if !slices.ContainsFunc(tries, func(o opening) bool { return o.d == &drivers[i] && o.d.leads }) {
-					tries = append(tries, opening{src: src, d: &drivers[i], base: base})
+					tries = append(tries, opening{src: src, d: &drivers[i], base: base, lead: lead})
 				}
 				break
 			}
@@ -686,10 +776,14 @@ func resolve(src container.Source, hint string) ([]opening, error) {
 		}
 		return 1
 	})
-	if len(tries) == 0 {
-		return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: unrecognized input (no magic bytes matched)")
-	}
 	return tries, nil
+}
+
+// gapAt is lead and the n stray bytes at base in front of a stream.
+func gapAt(lead []container.Warning, base, n int64) []container.Warning {
+	gap := container.Warning{Offset: base, Kind: container.Damage,
+		Msg: fmt.Sprintf("%d bytes in front of the stream belong to no tag", n)}
+	return append(slices.Clip(lead), gap)
 }
 
 // start is a stream start a driver confirmed, at bytes into the source.
@@ -747,26 +841,6 @@ func readHead(src container.Source, n int64) ([]byte, error) {
 		return head[:got], nil
 	}
 	return nil, waxerr.Wrap(waxerr.CodeSourceUnreadable, "format: reading file head", err)
-}
-
-// id3v2Size returns the total byte length of a leading ID3v2 tag, or 0.
-// WAV and AIFF never carry one, but MP3 and ADTS sources routinely do, so
-// the sniff table always looks past it.
-func id3v2Size(head []byte) int64 {
-	if len(head) < 10 || string(head[:3]) != "ID3" {
-		return 0
-	}
-	for _, b := range head[6:10] {
-		if b&0x80 != 0 {
-			return 0 // not syncsafe: treat as absent rather than guess
-		}
-	}
-	n := int64(head[6])<<21 | int64(head[7])<<14 | int64(head[8])<<7 | int64(head[9])
-	n += 10
-	if head[5]&0x10 != 0 {
-		n += 10 // footer
-	}
-	return n
 }
 
 // sectionSource offsets a Source, hiding what leads the stream from drivers

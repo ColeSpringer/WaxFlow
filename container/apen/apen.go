@@ -36,13 +36,18 @@ func FindStart(window []byte) (int, bool) {
 		if j < 0 {
 			return 0, false
 		}
-		i += j
-		b := window[i:]
-		if !ape.Match(b) {
-			continue
-		}
-		if _, err := ape.ParseHeader(b[:min(len(b), ape.MaxHeaderLen)]); err == nil {
+		if i += j; Opens(window[i:]) {
 			return i, true
 		}
 	}
+}
+
+// Opens reports whether b opens with a file FindStart takes, by its header
+// there alone.
+func Opens(b []byte) bool {
+	if !ape.Match(b) {
+		return false
+	}
+	_, err := ape.ParseHeader(b[:min(len(b), ape.MaxHeaderLen)])
+	return err == nil
 }

@@ -27,6 +27,7 @@ type fxMovie struct {
 	lead           [][]byte // boxes ahead of ftyp
 	moov           [][]byte // further moov children, behind everything else
 	mdia           [][]byte // further children of the sound track's mdia, behind its own
+	dinf           []byte   // the sound track's dinf box, one self-contained url entry when nil
 	trak           [][]byte // further traks, complete, behind the text tracks
 	movieTimescale uint32   // 8000 when 0
 }
@@ -121,7 +122,7 @@ func (m fxMovie) head(base int64) []byte {
 	moov := [][]byte{
 		makeFullBox("mvhd", 0, 0, u32(0), u32(0), u32(scale), u32(dur),
 			u32(0x00010000), u16(0x0100), u16(0), make([]byte, 8), unityMatrix(), make([]byte, 24), u32(9)),
-		fxSoundTrak(1, entry, unit, frames, base, dur, m.chap, m.mdia),
+		fxSoundTrakDinf(1, entry, unit, frames, base, dur, m.chap, m.mdia, m.dinf),
 	}
 	off := base + int64(len(payload))
 	for _, tt := range m.text {
@@ -146,18 +147,27 @@ func (m fxMovie) head(base int64) []byte {
 // fxSoundTrak renders a sound track of frames samples of unit bytes each,
 // in one chunk at off, timed one tick a sample at 8 kHz.
 func fxSoundTrak(id uint32, entry []byte, unit, frames int, off int64, movieDur uint32, chap []uint32, mdiaExtra [][]byte) []byte {
+	return fxSoundTrakDinf(id, entry, unit, frames, off, movieDur, chap, mdiaExtra, nil)
+}
+
+// fxSoundTrakDinf is fxSoundTrak with the track's own dinf box, one
+// self-contained url entry when nil.
+func fxSoundTrakDinf(id uint32, entry []byte, unit, frames int, off int64, movieDur uint32, chap []uint32, mdiaExtra [][]byte, dinf []byte) []byte {
 	stbl := makeBox("stbl",
 		makeFullBox("stsd", 0, 0, u32(1), entry),
 		makeFullBox("stts", 0, 0, u32(1), u32(uint32(frames)), u32(1)),
 		makeFullBox("stsc", 0, 0, u32(1), u32(1), u32(uint32(frames)), u32(1)),
 		makeFullBox("stsz", 0, 0, u32(uint32(unit)), u32(uint32(frames))),
 		makeFullBox("stco", 0, 0, u32(1), u32(uint32(off))))
+	if dinf == nil {
+		dinf = makeBox("dinf", makeFullBox("dref", 0, 0, u32(1), makeFullBox("url ", 0, 1)))
+	}
 	mdia := append([][]byte{
 		makeFullBox("mdhd", 0, 0, u32(0), u32(0), u32(8000), u32(uint32(frames)), u16(0x55C4), u16(0)),
 		makeFullBox("hdlr", 0, 0, u32(0), []byte("soun"), make([]byte, 12), []byte{0}),
 		makeBox("minf",
 			makeFullBox("smhd", 0, 0, u16(0), u16(0)),
-			makeBox("dinf", makeFullBox("dref", 0, 0, u32(1), makeFullBox("url ", 0, 1))),
+			dinf,
 			stbl)}, mdiaExtra...)
 	trak := [][]byte{fxTkhd(id, movieDur)}
 	if chap != nil {

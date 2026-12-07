@@ -147,6 +147,45 @@ func TestSplitJobTagsItsPieces(t *testing.T) {
 	}
 }
 
+// TestSplitJobWritesOneTitle: a piece title holding a NUL read back from a
+// WavPack piece as two values, the muxer writing it as given; every writer of
+// a piece takes the text before the NUL.
+func TestSplitJobWritesOneTitle(t *testing.T) {
+	root := t.TempDir()
+	writeLongWAV(t, root)
+	ref := writeTaggedRip(t, root)
+	res := openRoots(t, root)
+	srcID := pinID(t, res, ref)
+	for _, tc := range []struct {
+		name   string
+		params outshape.Params
+	}{
+		{"embedded by the muxer", outshape.Params{Format: "wavpack"}},
+		{"through the post-pass", outshape.Params{Format: "flac", FLACLevel: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &recordingMapper{}
+			r := openRunner(t, Config{Dir: t.TempDir(), Resolver: res, Meta: m})
+			j, err := r.Create(Request{
+				Type: TypeSplit, Src: source.Ref(ref), SourceID: srcID, Params: tc.params,
+				Cuts: []int64{2 * 44100}, Pieces: TitledPieces([]string{"one\x00x", "two"}), TrackTotal: 2,
+			})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			done := waitJob(t, r, j.ID, StateDone)
+			out := done.Outputs[0]
+			tags := m.applied[out.File]
+			if tc.params.Format != "flac" {
+				tags = probeTags(t, r.OutputPath(done, 0))
+			}
+			if got := tags["TITLE"]; !slices.Equal(got, []string{"one"}) {
+				t.Errorf("%s: TITLE = %q, want [one]", out.File, got)
+			}
+		})
+	}
+}
+
 func probeTags(t *testing.T, path string) map[string][]string {
 	t.Helper()
 	f, err := os.Open(path)

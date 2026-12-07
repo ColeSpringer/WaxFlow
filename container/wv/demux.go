@@ -52,12 +52,15 @@ const (
 	maxLookahead = 1 << 22
 	// maxGaps bounds the gaps in the indexes kept as holes.
 	maxGaps = 1 << 10
+	// maxTailMends bounds the tail scan's candidates whose run to the end is
+	// asked for a block whose marker or size is damaged.
+	maxTailMends = 2
 )
 
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
-const DemuxerVersion = "wv-demux-3"
+const DemuxerVersion = "wv-demux-4"
 
 // Demuxer reads one WavPack track from a native .wv source.
 type Demuxer struct {
@@ -84,6 +87,24 @@ type Demuxer struct {
 	off   int64 // offset of the current undelivered block
 	cur   wavpack.BlockHeader
 	valid bool
+	// fix is how the current block is read past damage, and fixed says its
+	// span is settled: a whole block's is when the read or a walk leaves it.
+	// reported says the damage the read or a walk finds there was told.
+	fix      fix
+	fixed    bool
+	reported bool
+	// held is the silence the blocks read past damage that do not decode owe,
+	// which the next packet carries as its hole.
+	held int64
+	// mended holds a block read past damage with its marker and size
+	// restored.
+	mended []byte
+	// behind says a tag led the source, so a first block whose marker is
+	// damaged may open it.
+	behind bool
+	// clear is bytes a resync found no block in; scanWork what resyncs read.
+	clear    span
+	scanWork int64
 	// pts and lost are where the current audio block goes on the timeline and
 	// what a hole in front of it took. next is where the read reaches once it
 	// is delivered, and own where its own numbering says the next one starts.
@@ -105,7 +126,10 @@ type Demuxer struct {
 	whole bool
 
 	first wavpack.BlockHeader // the first audio block's header
-	path  path
+	// firstFix is how the first audio block is read where its marker or size
+	// is damaged, which a seek that lands on it reads again.
+	firstFix fix
+	path     path
 
 	// tagFloor is the lowest offset a tag may start at, the first block's end,
 	// and loose says the tail scan found no block that tiles onto the data's
@@ -124,6 +148,7 @@ type Demuxer struct {
 // container.Warner, and container.Tagger.
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
 	d := &Demuxer{w: srcwin.New(src, src.Size(), "wavpack: reading block data"), log: diag.New("wavpack: ", opts)}
+	d.behind = opts != nil && opts.Base > 0
 	if err := d.parse(); err != nil {
 		return nil, err
 	}
@@ -151,7 +176,8 @@ func (d *Demuxer) note(off int64, format string, args ...any) {
 }
 
 func (d *Demuxer) parse() error {
-	if !Match(d.w.Peek(0, 4)) {
+	matched := Match(d.w.Peek(0, 4))
+	if !matched && (!d.behind || d.w.Err() != nil) {
 		if d.w.Err() != nil {
 			return d.w.Err()
 		}
@@ -165,12 +191,26 @@ func (d *Demuxer) parse() error {
 	// file's RIFF wrapper in one of its own before the audio starts.
 	off := int64(0)
 	var h wavpack.BlockHeader
+	var first fix // how a first block whose marker or size is damaged is read
+	var cfg wavpack.Config
 	for i := 0; ; i++ {
 		var ok bool
 		h, ok = d.blockPeek(off)
 		if !ok {
 			if d.w.Err() != nil {
 				return d.w.Err()
+			}
+			if h, first, cfg, ok = d.damagedFirst(off, i > 0 || matched); ok {
+				if err := d.warn(off, "%s", damagedFinding(h)); err != nil {
+					return err
+				}
+				break
+			}
+			if d.w.Err() != nil {
+				return d.w.Err()
+			}
+			if !matched && i == 0 {
+				return malformed("not a WavPack file")
 			}
 			// A first block refused only for its version is named for it.
 			if i == 0 {
@@ -191,18 +231,21 @@ func (d *Demuxer) parse() error {
 		off += h.Size
 	}
 
-	block := d.w.Peek(off, int(h.Size))
-	if int64(len(block)) != h.Size {
-		if d.w.Err() != nil {
-			return d.w.Err()
+	if first.kind == fixNone {
+		block := d.w.Peek(off, int(h.Size))
+		if int64(len(block)) != h.Size {
+			if d.w.Err() != nil {
+				return d.w.Err()
+			}
+			return malformed("first block truncated")
 		}
-		return malformed("first block truncated")
-	}
-	cfg, err := wavpack.ProbeBlock(block)
-	if err != nil {
-		return err
+		var err error
+		if cfg, err = wavpack.ProbeBlock(block); err != nil {
+			return err
+		}
 	}
 	d.cfg = cfg
+	d.clear = span{} // a scan before the track's shape was known took any shape
 
 	f := cfg.Format()
 	if err := f.Valid(); err != nil {
@@ -214,6 +257,8 @@ func (d *Demuxer) parse() error {
 	}
 	d.firstBlock, d.initialIndex, d.first = off, h.BlockIndex, h
 	d.off, d.cur, d.valid, d.whole = off, h, true, true
+	d.firstFix = first
+	d.fix, d.fixed, d.reported = first, first.kind != fixNone, false
 	d.settle()
 
 	// The declared total is the encoder's back-patched length and counts from
@@ -386,16 +431,27 @@ func (d *Demuxer) scanTail() (tail, bool) {
 	audioEnd := d.w.DataEnd()
 	lo := max(d.firstBlock, audioEnd-maxTailScan)
 	passed, step := int64(-1), int64(0) // the block passed over, and its step's from
+	// mends bounds the candidates whose run to the end may hold a block read
+	// past damage: each such block costs a resync and a decode.
+	mends := maxTailMends
 	try := func(cand, from int64) bool {
 		if passed >= 0 && cand >= passed {
 			return false // offered before the pass
 		}
 		h, ok := d.blockAt(cand)
-		if !ok || !h.Audio() || !d.tilesToEnd(cand+h.Size, audioEnd) {
+		if !ok || !h.Audio() {
+			return false
+		}
+		mend := mends > 0 && d.fits(h)
+		if mend {
+			mends--
+		}
+		at, last, tiles := d.tilesToEnd(cand, h, audioEnd, mend)
+		if !tiles {
 			return false
 		}
 		if t.any == 0 {
-			t.any = h.BlockIndex + int64(h.BlockSamples)
+			t.any = last.BlockIndex + int64(last.BlockSamples)
 		}
 		if !d.fits(h) {
 			if t.sure {
@@ -404,7 +460,7 @@ func (d *Demuxer) scanTail() (tail, bool) {
 			}
 			return false
 		}
-		t.off, t.held, t.index, t.end = cand, from, h.BlockIndex, h.BlockIndex+int64(h.BlockSamples)
+		t.off, t.held, t.index, t.end = at, from, last.BlockIndex, last.BlockIndex+int64(last.BlockSamples)
 		return true
 	}
 	found := d.scanBack(lo, audioEnd, try)
@@ -481,8 +537,13 @@ func (d *Demuxer) walkTail() (t tail, ok bool) {
 	}
 	t.sure = true
 	changed := false // behind a change of shape only any is still counted
+	own := h.BlockIndex + int64(h.BlockSamples)
+	var f fix
+	if off == d.firstBlock {
+		f = d.firstFix
+	}
 	for {
-		if h.Audio() {
+		if h.Audio() && f.kind == fixNone {
 			t.any = h.BlockIndex + int64(h.BlockSamples)
 		}
 		switch {
@@ -491,15 +552,25 @@ func (d *Demuxer) walkTail() (t tail, ok bool) {
 			// A stray block is stepped over; a change of shape ends the read.
 			t.sure = false
 			changed = !ok || !d.stray(h, t.end-d.initialIndex)
+		case f.kind == fixDamaged:
+			// Read past damage, which only a decode vouches for: never the
+			// tail, and the walk is no longer sure.
+			t.sure, own = false, h.BlockIndex+int64(h.BlockSamples)
 		default:
 			if ok && h.BlockIndex != t.end {
 				t.sure = false
 			}
 			t.off, t.held, t.index, t.end, ok = off, off, h.BlockIndex, h.BlockIndex+int64(h.BlockSamples), true
+			own = t.end
 		}
 		d.w.Trim(off)
+		if f.kind == fixNone {
+			h, f, _ = d.extent(off, h, d.readLook)
+		}
+		// A block read past damage is one the walk does not decode.
+		t.sure = t.sure && f.kind == fixNone
 		end := off + h.Size
-		if off, h, found = d.after(end); !found {
+		if off, h, f, found = d.step(end, own, d.readLook, false); !found {
 			if d.w.Err() != nil {
 				return tail{}, false
 			}
@@ -557,42 +628,72 @@ func (d *Demuxer) headBears(first wavpack.BlockHeader, t tail) bool {
 	if t.off == d.firstBlock {
 		return true
 	}
-	end := d.firstBlock + first.Size
+	end, own := d.firstBlock+first.Size, first.BlockIndex+int64(first.BlockSamples)
 	for range maxMetaBlocks + 1 {
 		// An exact read first: an intact stream holds the header here.
-		off, h, ok := end, wavpack.BlockHeader{}, false
-		if h, ok = d.blockPeek(end); !ok {
-			if off, h, ok = d.nextCandidate(end, end+maxResync); !ok {
-				return false
-			}
-		}
-		if h.Audio() {
-			return d.fits(h) && h.BlockIndex == first.BlockIndex+int64(first.BlockSamples)
+		off, h, f, ok := d.step(end, own, d.peekLook, false)
+		switch {
+		case !ok:
+			return false
+		case f.kind == fixDamaged:
+			return true // its index carries on from the first block's
+		case h.Audio():
+			return d.fits(h) && h.BlockIndex == own
 		}
 		end = off + h.Size
 	}
 	return false
 }
 
-// tilesToEnd reports whether the blocks from off tile exactly to end. It is
-// the tail scan's confirmation: a real last audio block is followed only by
-// the sample-free blocks a stream signs off with, and they land on the end of
-// the audio exactly. A "wvpk" the payload happened to spell does not.
-func (d *Demuxer) tilesToEnd(off, end int64) bool {
+// peekLook is the open's read of a header: exactly its bytes.
+func (d *Demuxer) peekLook(off int64) []byte { return d.w.Peek(off, wavpack.BlockHeaderLen) }
+
+// tilesToEnd reports whether the blocks behind the audio block h at cand
+// tile exactly to end. It is the tail scan's confirmation: a real last audio
+// block is followed only by the sample-free blocks a stream signs off with,
+// and they land on the end of the audio exactly. A "wvpk" the payload
+// happened to spell does not. With mend, a block of the stream whose marker
+// or size is damaged tiles too, and the last such that decodes is the tail
+// it returns; one that does not is no sample the read delivers. One whose
+// span only a decode settles (fixLoose) tiles only where it decodes.
+func (d *Demuxer) tilesToEnd(cand int64, h wavpack.BlockHeader, end int64, mend bool) (int64, wavpack.BlockHeader, bool) {
+	type mended struct {
+		off int64
+		h   wavpack.BlockHeader
+		f   fix
+	}
+	var met []mended
+	off, own := cand+h.Size, h.BlockIndex+int64(h.BlockSamples)
 	for range maxMetaBlocks + 1 {
 		switch {
 		case off == end:
-			return true
+			for _, m := range slices.Backward(met) {
+				if d.pick(m.off, m.f) > 0 {
+					return m.off, m.h, true
+				}
+				if m.f.kind == fixLoose {
+					return cand, h, false
+				}
+			}
+			return cand, h, d.w.Err() == nil
 		case off > end:
-			return false
+			return cand, h, false
 		}
-		h, ok := d.blockAt(off)
+		b, ok := d.blockAt(off)
 		if !ok {
-			return false
+			if !mend || d.w.Err() != nil {
+				return cand, h, false
+			}
+			var f fix
+			if b, f, ok = d.mendAt(off, own); !ok {
+				return cand, h, false
+			}
+			met = append(met, mended{off, b, f})
+			own = b.BlockIndex + int64(b.BlockSamples)
 		}
-		off += h.Size
+		off += b.Size
 	}
-	return false
+	return cand, h, false
 }
 
 // blockAt parses the block header at off and reports whether a whole block
@@ -648,10 +749,14 @@ func (d *Demuxer) confirm(off int64, hdr []byte) (wavpack.BlockHeader, bool) {
 	if int64(len(b)) < h.Size+wavpack.BlockHeaderLen {
 		return wavpack.BlockHeader{}, false
 	}
-	if _, ok := d.block(end, b[h.Size:]); !ok {
-		return wavpack.BlockHeader{}, false
+	if _, ok := d.block(end, b[h.Size:]); ok {
+		return h, true
 	}
-	return h, true
+	// Or a damaged block of the stream carrying on from it, as a read finds.
+	if _, _, ok := d.damagedAt(b[h.Size:], h.BlockIndex+int64(h.BlockSamples)); ok && h.Audio() {
+		return h, true
+	}
+	return wavpack.BlockHeader{}, false
 }
 
 // magic is the block marker the scans look for.
@@ -660,8 +765,17 @@ var magic = []byte("wvpk")
 // nextCandidate scans [from, limit) for a confirmable block header. It is the
 // resync path after damage and the bisection probe.
 func (d *Demuxer) nextCandidate(from, limit int64) (int64, wavpack.BlockHeader, bool) {
+	// Bytes an earlier scan found no block in hold none now: whether one
+	// confirms is a function of the bytes.
+	start := from
+	if c := d.clear; from >= c.lo && from < c.hi {
+		start = c.hi
+	}
 	var h wavpack.BlockHeader
-	off, ok := d.w.Scan(from, limit, magic, wavpack.BlockHeaderLen, func(off int64, hdr []byte) srcwin.Verdict {
+	if start >= limit {
+		return 0, h, false
+	}
+	off, ok := d.w.Scan(start, limit, magic, wavpack.BlockHeaderLen, func(off int64, hdr []byte) srcwin.Verdict {
 		got, ok := d.confirm(off, hdr)
 		if !ok {
 			return srcwin.Skip
@@ -669,20 +783,23 @@ func (d *Demuxer) nextCandidate(from, limit int64) (int64, wavpack.BlockHeader, 
 		h = got
 		return srcwin.Take
 	})
+	end := min(limit, d.w.DataEnd())
+	if ok {
+		end = off
+	}
+	if d.w.Err() == nil {
+		d.scanWork += max(end-start, 0)
+		if c := d.clear; from >= c.lo && from <= c.hi {
+			d.clear.hi = max(c.hi, end)
+		} else {
+			d.clear = span{from, end}
+		}
+	}
 	return off, h, ok
 }
 
-// after is the block a read steps to from end, where the one before it
-// ended: the block that starts there, or the first one a resync confirms.
-func (d *Demuxer) after(end int64) (int64, wavpack.BlockHeader, bool) {
-	if end >= d.w.DataEnd() {
-		return 0, wavpack.BlockHeader{}, false
-	}
-	if h, ok := d.blockAt(end); ok {
-		return end, h, true
-	}
-	return d.nextCandidate(end, end+maxResync)
-}
+// span is the bytes [lo, hi).
+type span struct{ lo, hi int64 }
 
 // stray reports whether h is an audio block of another shape whose index does
 // not carry on from the stream's own numbering: not this stream's, and
@@ -695,8 +812,19 @@ func (d *Demuxer) stray(h wavpack.BlockHeader, own int64) bool {
 // and stepping over stray blocks, and places it when it carries samples. The
 // step is taken once its findings are reported, so Strict leaves the read be.
 // ctx stops a walk that places it, with the step not taken.
-func (d *Demuxer) advance(ctx context.Context) error {
-	end := d.off + d.cur.Size
+func (d *Demuxer) advance(ctx context.Context, loose bool) error {
+	d.resolve()
+	if err := d.w.Err(); err != nil {
+		return err
+	}
+	// A block read past damage that no read delivered is settled as a read
+	// settles it, in the same words, as the walk leaves it.
+	if d.fix.kind != fixNone && !d.reported {
+		if _, err := d.settleMended(); err != nil {
+			return err
+		}
+	}
+	end, own := d.off+d.cur.Size, d.own+d.initialIndex
 	type finding struct {
 		off int64
 		msg string
@@ -726,7 +854,7 @@ func (d *Demuxer) advance(ctx context.Context) error {
 			d.valid = false
 			return nil
 		}
-		off, h, ok := d.after(end)
+		off, h, f, ok := d.step(end, own, d.readLook, loose)
 		if !ok {
 			if d.w.Err() != nil {
 				return d.w.Err()
@@ -771,10 +899,14 @@ func (d *Demuxer) advance(ctx context.Context) error {
 		case alone != "":
 			found = append(found, finding{off, alone})
 		}
+		// A damaged block is told as the walk steps onto it.
+		if f.kind == fixDamaged {
+			found = append(found, finding{off, damagedFinding(h)})
+		}
 		if err := report(); err != nil {
 			return err
 		}
-		d.off, d.cur = off, h
+		d.off, d.cur, d.fix, d.fixed, d.reported = off, h, f, f.kind != fixNone, false
 		if h.Audio() && d.fits(h) {
 			d.pts, d.lost, d.next, d.own = at.pts, at.lost, at.next, at.own
 			if at.back {
@@ -784,6 +916,15 @@ func (d *Demuxer) advance(ctx context.Context) error {
 			d.outrun.placed = true
 		}
 		return nil
+	}
+}
+
+// resolve settles the current block's span, once, as the read leaves it: a
+// whole block's from what its stated end lands on (extent).
+func (d *Demuxer) resolve() {
+	if !d.fixed {
+		d.cur, d.fix, _ = d.extent(d.off, d.cur, d.readLook)
+		d.fixed = true
 	}
 }
 
@@ -804,7 +945,7 @@ func (d *Demuxer) vouched(end, endOff int64) bool {
 // the open and on a seek's landing.
 func (d *Demuxer) settle() {
 	p, n := d.pos(d.cur), int64(d.cur.BlockSamples)
-	d.pts, d.lost, d.next, d.own = p, 0, p+n, p+n
+	d.pts, d.lost, d.next, d.own, d.held = p, 0, p+n, p+n, 0
 }
 
 // placement is where an audio block goes and where the read then stands.
@@ -918,22 +1059,24 @@ func (d *Demuxer) walkPath(ctx context.Context) error {
 			break
 		}
 		d.w.Trim(p.end)
-		off := p.end
-		h, ok := d.blockPeek(off)
+		off, h, f, ok := d.step(p.end, p.own, d.walkLook, false)
 		if d.w.Err() != nil {
 			return d.w.Err()
 		}
 		if !ok {
-			off, h, ok = d.nextCandidate(p.end, p.end+maxResync)
-			if d.w.Err() != nil {
+			p.done = true // trailing bytes: a read ends here
+			break
+		}
+		stated := h.Size
+		if f.kind == fixNone {
+			// Where the block behind it starts, as the read finds it.
+			var scanned int64
+			if h, f, scanned = d.extent(off, h, d.walkLook); d.w.Err() != nil {
 				return d.w.Err()
 			}
-			if !ok {
-				p.done = true // trailing bytes: a read ends here
-				break
-			}
-			p.resynced += off - p.end
+			p.resynced += scanned
 		}
+		p.resynced += off - p.end
 		p.hops++
 		switch own := p.own - d.initialIndex; {
 		case !h.Audio() || d.stray(h, own):
@@ -945,7 +1088,7 @@ func (d *Demuxer) walkPath(ctx context.Context) error {
 			case at < own:
 				p.back = true
 			case at > own:
-				if len(p.gaps) < maxGaps && d.vouched(at+n, off+h.Size) {
+				if len(p.gaps) < maxGaps && d.vouched(at+n, off+stated) {
 					p.gaps = append(p.gaps, off)
 				} else {
 					p.back = true
@@ -987,7 +1130,7 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 		h := d.cur
 		if !h.Audio() {
 			// Stream metadata (a RIFF trailer, an MD5 signature), not a packet.
-			if err := d.advance(context.Background()); err != nil {
+			if err := d.advance(context.Background(), true); err != nil {
 				return err
 			}
 			continue
@@ -995,18 +1138,39 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 		if err := d.checkShape(h); err != nil {
 			return err
 		}
-		data := d.w.BytesAt(d.off, int(h.Size))
-		if int64(len(data)) != h.Size {
-			if d.w.Err() != nil {
-				return d.w.Err()
+		var data []byte
+		if !d.fix.damaged() {
+			// The block as it states itself, read before what lies behind it.
+			if data = d.w.BytesAt(d.off, int(h.Size)); int64(len(data)) != h.Size {
+				if d.w.Err() != nil {
+					return d.w.Err()
+				}
+				return waxerr.New(waxerr.CodeSourceUnreadable, "wavpack: reading block data")
 			}
-			return waxerr.New(waxerr.CodeSourceUnreadable, "wavpack: reading block data")
 		}
-		pts, lost := d.pts, d.lost
+		if d.resolve(); d.w.Err() != nil {
+			return d.w.Err()
+		}
+		if d.fix.kind != fixNone {
+			var err error
+			if data, err = d.readMended(); err != nil {
+				return err
+			}
+		}
+		// The silence in front: a hole's, and the blocks' that did not decode.
+		pts, lost := d.pts, d.lost+d.held
+		if data == nil {
+			if err := d.advance(context.Background(), true); err != nil {
+				return err
+			}
+			d.held = lost + int64(h.BlockSamples)
+			continue
+		}
 		d.outrun.tailRead = d.outrun.tailRead || d.off == d.outrun.tail
-		if err := d.advance(context.Background()); err != nil {
+		if err := d.advance(context.Background(), true); err != nil {
 			return err
 		}
+		d.held = 0
 		*pkt = container.Packet{
 			Track: 0,
 			Lost:  lost,
@@ -1023,6 +1187,10 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 	if d.w.Err() != nil {
 		return d.w.Err()
 	}
+	// Silence owed with no packet behind to carry it is no sample the read
+	// delivers.
+	d.next -= d.held
+	d.held = 0
 	if err := d.settleEnd(); err != nil {
 		return err
 	}
@@ -1132,7 +1300,11 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 		}
 		return 0, malformed("cannot relocate any block for seeking")
 	}
-	d.off, d.cur, d.valid = off, h, true
+	d.off, d.cur, d.fix, d.fixed, d.valid = off, h, fix{}, false, true
+	if off == d.firstBlock && d.firstFix.kind != fixNone {
+		d.fix, d.fixed = d.firstFix, true
+	}
+	d.reported = false
 	d.settle()
 	// Walk forward to the block holding the target, stepping over the
 	// sample-free blocks a stream ends with (an MD5 signature, a RIFF
@@ -1143,7 +1315,7 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 	// The walk places the blocks it steps to as a read does, in the read's
 	// words, and lands on a block's own index. A block of another shape is
 	// stepped over and never landed on: a read delivers none.
-	lastOff, lastH := d.off, d.cur
+	lastOff, lastH, lastFix, lastFixed := d.off, d.cur, d.fix, d.fixed
 	// whole holds while the landing still counts from the first block.
 	whole := off == d.firstBlock
 	d.whole = false
@@ -1168,14 +1340,16 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 				d.whole = whole
 				return d.pts, nil
 			}
-			lastOff, lastH = d.off, d.cur
+			lastOff, lastH, lastFix, lastFixed = d.off, d.cur, d.fix, d.fixed
 		}
 		d.w.Trim(d.off)
-		if err := d.advance(ctx); err != nil {
+		// A seek lands on no block only a decode would make one of.
+		if err := d.advance(ctx, false); err != nil {
 			return 0, err
 		}
 	}
-	d.off, d.cur, d.valid = lastOff, lastH, true
+	d.off, d.cur, d.fix, d.fixed, d.valid = lastOff, lastH, lastFix, lastFixed, true
+	d.reported = false
 	d.settle()
 	d.whole = whole
 	return d.pts, nil
@@ -1188,8 +1362,11 @@ func (d *Demuxer) pos(h wavpack.BlockHeader) int64 { return h.BlockIndex - d.ini
 // found from probe offsets, then hands back the earliest block of the final
 // window.
 func (d *Demuxer) bisect(sample int64) (int64, wavpack.BlockHeader, bool) {
-	lo, loH, ok := d.firstBlock, wavpack.BlockHeader{}, false
-	if loH, ok = d.blockAt(lo); !ok || !loH.Audio() {
+	lo, loH, ok := d.firstBlock, d.first, d.firstFix.kind != fixNone
+	if !ok {
+		loH, ok = d.blockAt(lo)
+	}
+	if !ok || !loH.Audio() {
 		lo, loH, ok = d.nextAudio(lo, lo+maxResync)
 		if !ok {
 			return 0, wavpack.BlockHeader{}, false

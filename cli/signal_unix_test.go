@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -373,8 +374,10 @@ func TestKilledTranscodeLeavesNoPartialOutput(t *testing.T) {
 		sc := bufio.NewScanner(stdout)
 		ok := sc.Scan() && sc.Text() == "encoding"
 		held <- ok
-		for sc.Scan() {
-		}
+		// Drained to EOF whatever the lines hold (a scan stops at a token past
+		// its buffer), so the child never blocks on a full pipe and Wait,
+		// which needs every read done, can return.
+		io.Copy(io.Discard, stdout)
 	}()
 	done := make(chan error, 1)
 	go func() {

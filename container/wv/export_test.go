@@ -83,3 +83,9 @@ const (
 	MaxHopsForTest = maxHops
 	MaxGapsForTest = maxGaps
 )
+
+// ScanWorkForTest is how many bytes the resyncs have looked through.
+func (d *Demuxer) ScanWorkForTest() int64 { return d.scanWork }
+
+// MaxSpanForTest is the most bytes a block read past damage may span.
+const MaxSpanForTest = maxSpan
