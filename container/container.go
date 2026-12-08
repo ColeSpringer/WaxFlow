@@ -190,11 +190,13 @@ type Track struct {
 	Delay   int64
 	Padding int64
 	// MidPadding is the samples trimmed inside the run by per-packet trims
-	// that audio follows (Packet.Padding, Packet.Skip). Two containers state
-	// them: Matroska, whose walk finds them, so it is zero there until a walk
-	// has run; and a bare MP3 of files joined end to end, which states at
+	// that audio follows (Packet.Padding, Packet.Skip). Three containers
+	// state them: Matroska, whose walk finds them, so it is zero there until
+	// a walk has run; a bare MP3 of files joined end to end, which states at
 	// open the trims at the joins its headers name and takes in those a walk
-	// finds. It is zero on every other container.
+	// finds; and a chained Ogg file (Chained), whose walk counts the trims at
+	// its seams, each link's end trim and the next one's front trim, with
+	// TrimsUnread set until it has. It is zero on every other container.
 	//
 	// It is what a packet copy has to know and a trailer cannot say. The
 	// delivered audio is already right either way (a reader drops each
@@ -221,9 +223,10 @@ type Track struct {
 	MidTrims []PacketTrim
 	// TrimsUnread marks Padding, MidPadding and MidTrims as not read yet, so
 	// a zero there means unknown where on any other track it means none.
-	// Matroska states its trims on its packets (Packet.Padding), and a
+	// Matroska states its trims on its packets (Packet.Padding), a
 	// fragmented MP4 whose edit list rounds its length has only a bound for
-	// its end until the fragments are counted. Walk reads them and clears it.
+	// its end until the fragments are counted, and a chained Ogg file's
+	// seams trim the packets that hold them. Walk reads them and clears it.
 	// A bare MP3 leaves it false though its head states no total: what a walk
 	// may add there is the trims of files joined on, which a copy refuses
 	// where it meets them (see waxflow's PlanRemux).
@@ -323,6 +326,11 @@ type Track struct {
 	// only a walk sets it for them, so a copy nothing walked refuses at the
 	// first one.
 	FreeFormat bool
+	// Chained counts the links of a chained Ogg file behind its first, each
+	// opening with its own codec configuration (Packet.Config); an open that
+	// sees one states 1 until Walk counts them. The copy and cut rungs
+	// decline a track with any.
+	Chained int
 }
 
 // PacketTrim is one trim inside a run: a Packet.Padding on a packet audio
@@ -426,6 +434,10 @@ type Packet struct {
 	// positions (WavPack), whose length then counts it; elsewhere it writes
 	// silent frames into the hole first.
 	Lost int64
+	// Config is the codec configuration of the chained stream (Track.Chained)
+	// this packet is the first delivered from, from which a reader builds its
+	// decoder afresh; nil otherwise. Borrowed, like Data.
+	Config []byte
 	codec.Packet
 }
 
@@ -591,10 +603,12 @@ func DamageOf(d Demuxer) int {
 // Walker is implemented by demuxers whose open defers a walk of the payload:
 // a frame index built lazily (MP3, bare or inside a WAV or an AIFF-C; ADTS),
 // a cluster walk behind an advisory length (Matroska), a fragmented MP4's
-// run of moof headers behind whatever its head declared, or a WMA v1/v2
-// track's frame count behind ASF's rounded duration. Walk finishes that
-// walk through the owner's normal warn path, so under Strict damage past the
-// head becomes the malformed error and under tolerance it lands in Warnings.
+// run of moof headers behind whatever its head declared, a WMA v1/v2
+// track's frame count behind ASF's rounded duration, or the links of a
+// chained Ogg file (Track.Chained), behind no length.
+// Walk finishes that walk through the owner's normal warn path, so under
+// Strict damage past the head becomes the malformed error and under
+// tolerance it lands in Warnings.
 // Walked reports whether the walk has run to the end of the payload: a run
 // read to its end where the read is the walk (an MP3 frame index, a WMA v1/v2
 // frame count), a restored complete index, a walk taken at open. A walk that

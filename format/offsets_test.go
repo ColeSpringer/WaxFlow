@@ -347,9 +347,9 @@ func TestErrorOffsetsAreFileOffsetsBehindALeadingTag(t *testing.T) {
 	table := binary.LittleEndian.Uint32(ape[8:]) + binary.LittleEndian.Uint32(ape[12:])
 	frames := int64(binary.LittleEndian.Uint32(ape[table:]))
 	binary.LittleEndian.PutUint32(ape[table:], uint32(frames)+1)
-	// Cut short, the first audio packet is not whole.
+	// The first audio packet's key is no key, so no packet is whole there.
 	mpcRaw := readFixture(t, "testdata", "sine-s16.mpc")
-	mpcRaw = mpcRaw[:len(mpcRaw)-100]
+	mpcRaw[45] = 0
 
 	for _, c := range []struct {
 		name, hint string

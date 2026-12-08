@@ -460,7 +460,15 @@ Entries follow this format:
 > a second copy of the MPEG-1 filterbank beside codec/mp3's, kept separate so
 > the reference's arithmetic order is reproduced exactly and a shipped codec
 > stays untouched. The encoders in the same tarball (mpcenc, libmpcenc,
-> libmpcpsy) and mppenc 1.16 are LGPL and were never opened, and mpcchap, the
+> libmpcpsy) and mppenc 1.16 are LGPL. On 2026-12-07 parts of their sources
+> were opened, against ADR-0001: mppenc's mppenc.c, wave_in.c, encode_sv7.c,
+> bitstream.c and tags.c, mpcenc's mpcenc.c and wave_in.c, and libmpcenc's
+> bitstream.c, encode_sv7.c and libmpcenc.h (libmpcpsy was not), by the
+> analysis of what the tools write to a pipe and by the sessions writing and
+> reviewing container/mpc's readers of that output. No code of theirs is in
+> WaxFlow: container/mpc detects what the tools write, and the facts it relies
+> on are recorded from the tools' output alone, by a session that did not
+> open their sources, in docs/notes/musepack-encoder-output.md. mpcchap, the
 > chapter editor beside them, is GPL: `make mpc-tools` builds them as
 > test-time fixture generators only (mpcchap against `scripts/mpcchap`, our
 > stub of the libcuefile API its cue-sheet path links, since the tarball

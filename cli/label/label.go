@@ -58,14 +58,14 @@ var sourceLint = map[waxlabel.WarningCode]bool{
 	waxlabel.WarnMultiplexedStream: true,
 }
 
-// legacyOpaque is the warning for a legacy block holding more than tag
-// values. Read carries its pictures, chapters, synced lyrics and qualified
-// comments and lyrics where the source's own tags lack them; nothing tells
-// that apart from what it cannot carry, so the warning names both. The
-// library has no code for it outside its linter.
-const legacyOpaque = "a legacy tag block holds more than tag values; its pictures, chapters and lyrics are carried " +
-	"where the main tags lack them, but a binary item, a Lyrics3 block, a frame no reader maps or bytes that " +
-	"did not read are not"
+// legacyUncarried is the warning for legacy content no accessor returns
+// (Document.HasUncarriedLegacyContent). Read carries the rest of a legacy
+// block, its values, pictures, chapters, synced lyrics and qualified
+// comments and lyrics, where the source's own tags lack them; where they
+// hold their own, those win, as for a value, and a legacy copy is left out
+// unreported. The library has no code for it outside its linter.
+const legacyUncarried = "a legacy tag block holds content that is not carried: a Lyrics3 block, a frame or item " +
+	"no reader carries whole, items or bytes past what was read, a tag chained behind a stray one, or bytes kept with it"
 
 // machineKeyLint spots an invalid-tag-key warning about an iTunes machine tag
 // (iTunSMPB, iTunNORM, iTunMOVI, iTunes_CDDB_*). Only MP4 freeforms draw the
@@ -82,6 +82,29 @@ const legacyOpaque = "a legacy tag block holds more than tag values; its picture
 func machineKeyLint(w waxlabel.Warning) bool {
 	return w.Code == waxlabel.WarnInvalidTagKey && len(w.NativeNames) > 0 &&
 		!slices.ContainsFunc(w.NativeNames, func(n string) bool { return !strings.HasPrefix(n, "iTun") })
+}
+
+// stampConflict spots a conflicting-families warning whose every conflict is
+// over ENCODER: ffmpeg's Matroska muxer writes the stamp at segment and at
+// track scope, Lavf beside Lavc, on every file it makes, and a file output
+// drops the stamp anyway (meta.WithoutEncoding). The warning names its key in
+// its message alone, so the families tell which keys are in conflict; a
+// legacy value the canonical tags lack is unselected too, and is no conflict.
+func stampConflict(w waxlabel.Warning, fams []waxlabel.FamilyValue) bool {
+	if w.Code != waxlabel.WarnConflictingFamilies {
+		return false
+	}
+	conflicts := false
+	for _, f := range fams {
+		if f.Selected || f.Legacy {
+			continue
+		}
+		if f.Key != tag.Encoder {
+			return false
+		}
+		conflicts = true
+	}
+	return conflicts
 }
 
 // Mapper is the waxlabel-backed meta.Mapper.
@@ -119,6 +142,9 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	}
 	fams := doc.Families()
 	floored := legacyFloor(info.Tags, fams)
+	if vs := info.Tags[string(tag.Lyrics)]; len(vs) > 0 {
+		info.Tags[string(tag.Lyrics)] = unterminated(vs)
+	}
 	// LegacyContent copies every legacy picture, so it is read only where a
 	// legacy block holds something: content the tags do not show sets the
 	// opaque flag (a block of a cover alone lists no value), and a plain
@@ -151,14 +177,14 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	// start order, and these chapters take a demuxer's place.
 	container.SortChapters(info.Chapters)
 	for _, w := range doc.Warnings() {
-		if sourceLint[w.Code] || machineKeyLint(w) {
+		if sourceLint[w.Code] || machineKeyLint(w) || stampConflict(w, fams) {
 			info.Notes = append(info.Notes, w.String())
 			continue
 		}
 		info.Warnings = append(info.Warnings, w.String())
 	}
-	if doc.HasOpaqueLegacyContent() {
-		info.Warnings = append(info.Warnings, legacyOpaque)
+	if doc.HasUncarriedLegacyContent() {
+		info.Warnings = append(info.Warnings, legacyUncarried)
 	}
 	synced := doc.SyncedLyrics()
 	if len(synced) == 0 {
@@ -258,15 +284,17 @@ func legacyFiller(fam waxlabel.Family) string {
 // of one. The library's canonical view leaves them out, since a tagger editing
 // in place keeps the block, but a transcode writes a fresh file without it. A
 // key the canonical view holds wins. The library lists a block's values one
-// entry each, so the first kind of block to hold a key gives every value it
-// has of it, a repeat once. Totals are floored after the numbers, so each is
-// held to the number it would sit beside (totalAgrees). It returns the family
-// each floored key came from.
+// entry each, so the first kind of block to hold a key, by legacyRank, gives
+// every value it has of it, a repeat once. Totals are floored after the
+// numbers, so each is held to the number it would sit beside (totalAgrees).
+// It returns the family each floored key came from.
 func legacyFloor(tags map[string][]string, fams []waxlabel.FamilyValue) map[string]waxlabel.Family {
 	canonical := maps.Clone(tags)
 	from := map[string]waxlabel.Family{}
+	ranked := slices.Clone(fams)
+	slices.SortStableFunc(ranked, func(a, b waxlabel.FamilyValue) int { return legacyRank(a.Family) - legacyRank(b.Family) })
 	for _, totals := range [2]bool{false, true} {
-		for _, f := range fams {
+		for _, f := range ranked {
 			if !f.Legacy || f.Targeted || len(f.Values) == 0 || (numberOf(f.Key) != "") != totals {
 				continue
 			}
@@ -289,6 +317,24 @@ func legacyFloor(tags map[string][]string, fams []waxlabel.FamilyValue) map[stri
 		}
 	}
 	return from
+}
+
+// legacyRank orders the kinds of legacy block for the floor: a stray ID3v2
+// tag ahead of the stream, then an APEv2 tag behind it, then ID3v1, whose
+// 30-byte fields cut what the others hold whole. That is file order in every
+// layout taggers write, the order LegacyContent gives the pictures in, so a
+// file's tags and pictures come from the same block. The library lists the
+// families behind the stream first.
+func legacyRank(f waxlabel.Family) int {
+	switch f {
+	case waxlabel.FamilyID3v2:
+		return 0
+	case waxlabel.FamilyAPEv2:
+		return 1
+	case waxlabel.FamilyID3v1:
+		return 3
+	}
+	return 2
 }
 
 // numberOf is the number key a track or disc total counts, "" for any other
@@ -341,6 +387,17 @@ func sameNumber(a, b string) bool {
 	return x == y
 }
 
+// unterminated is vs, each without a trailing NUL. Every USLT frame mutagen
+// writes ends its text with its encoding's terminator, which the library
+// keeps in the lyrics (COMM reads clean), and /lyrics served it.
+func unterminated(vs []string) []string {
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = strings.TrimSuffix(v, "\x00")
+	}
+	return out
+}
+
 // textItems carries a source's COMMENT or LYRICS items, nil when none has a
 // description or a language to tell. filler is the language the source's
 // format writes for a text given none (ID3's "eng"): read back, it says
@@ -351,6 +408,7 @@ func textItems[T ~struct{ Text, Description, Language string }](items []T, fille
 	out := make([]meta.TextItem, len(items))
 	for i, it := range items {
 		out[i] = meta.TextItem(it)
+		out[i].Text = strings.TrimSuffix(out[i].Text, "\x00")
 		if filler != "" && strings.EqualFold(out[i].Language, filler) {
 			out[i].Language = ""
 		}

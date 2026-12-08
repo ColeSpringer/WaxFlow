@@ -16,6 +16,7 @@ import (
 	"github.com/colespringer/waxflow/container/internal/codecname"
 	"github.com/colespringer/waxflow/container/internal/diag"
 	"github.com/colespringer/waxflow/container/internal/mpegframes"
+	"github.com/colespringer/waxflow/container/internal/trailer"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -23,7 +24,13 @@ var (
 	_ container.Demuxer = (*Demuxer)(nil)
 	_ container.Seeker  = (*Demuxer)(nil)
 	_ container.Warner  = (*Demuxer)(nil)
+	_ container.Tagger  = (*Demuxer)(nil)
 )
+
+// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// by every track. Bump it for a change that makes the demuxer deliver other
+// samples or tags for a file that has not changed.
+const DemuxerVersion = "aiff-demux-2"
 
 // Hostile-input caps (ADR-0005 invariants).
 const (
@@ -48,6 +55,8 @@ type Demuxer struct {
 	// truncated is how far COMM's count runs past what SSND holds
 	// (container.Truncated).
 	truncated int64
+	// tags are the fields of an ID3v1 tag behind the FORM chunk.
+	tags map[string][]string
 }
 
 // commFormat is what a COMM chunk resolves to: the codec, the configuration
@@ -113,6 +122,13 @@ func (d *Demuxer) parse() error {
 		return malformed("not an AIFF/AIFF-C file")
 	}
 	aifc := string(head[8:12]) == idAIFC
+	// stated is where the FORM chunk ends by its own size, where it states
+	// one. No chunk lies past it, and an ID3v1 tag there is one a tagger
+	// appended.
+	stated := int64(math.MaxInt64)
+	if n := be.Uint32(head[4:]); n != 0 {
+		stated = 8 + int64(n)
+	}
 
 	var (
 		commSeen  bool
@@ -126,6 +142,15 @@ func (d *Demuxer) parse() error {
 	for chunks := 0; off+8 <= size; chunks++ {
 		if chunks >= maxChunks {
 			return malformed("more than %d chunks", maxChunks)
+		}
+		if off >= stated && size-off == trailer.ID3v1Len {
+			tagged, err := d.readID3v1(off)
+			if err != nil {
+				return err
+			}
+			if tagged {
+				break
+			}
 		}
 		var hdr [8]byte
 		if err := container.ReadFull(d.src, hdr[:], off); err != nil {
@@ -274,8 +299,23 @@ func (d *Demuxer) parse() error {
 		SamplesExact:   true,
 		SourceBitDepth: cf.sourceBits,
 		Default:        true,
+		DemuxerVersion: DemuxerVersion,
 	}
 	return nil
+}
+
+// readID3v1 reads the 128 bytes at off, the last in the file, as an ID3v1
+// tag, the file's tags where they are one, and reports whether they are.
+func (d *Demuxer) readID3v1(off int64) (bool, error) {
+	var b [trailer.ID3v1Len]byte
+	if err := container.ReadFull(d.src, b[:], off); err != nil {
+		return false, container.ShortRead("aiff: reading trailing tag", err)
+	}
+	tags, ok := trailer.ReadID3v1(b[:])
+	if ok && len(tags) > 0 {
+		d.tags = tags
+	}
+	return ok, nil
 }
 
 // unitName names a unit for a message, so a length warning says which kind
@@ -439,7 +479,8 @@ func (d *Demuxer) startMPEG(cf commFormat, dataOff, dataBytes, commUnits int64) 
 		// here. Those state their length in units this walk counts, so the
 		// number and the decode cannot differ; this one has a writer's
 		// metadata frame or nothing at all.
-		Default: true,
+		Default:        true,
+		DemuxerVersion: DemuxerVersion,
 	}
 	return nil
 }
@@ -494,6 +535,14 @@ func (d *Demuxer) Tracks() []container.Track { return []container.Track{d.track}
 
 // Warnings returns damage tolerated during parsing.
 func (d *Demuxer) Warnings() []container.Warning { return d.log.List() }
+
+// Tags returns the fields of an ID3v1 tag behind the FORM chunk, under
+// canonical uppercase keys: nil with none. It is the floor WaxFlow puts under
+// every legacy block: the tag library does not read this one, and the fold
+// adds a key only where the mapper's tags hold none, as cli/label's
+// legacyFloor carries what an MP3's lone ID3v1 tag holds. As with any legacy
+// block, a value a tagger cleared from the main tags comes back from it.
+func (d *Demuxer) Tags() map[string][]string { return d.tags }
 
 // DamageCount implements container.Damaged.
 func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }

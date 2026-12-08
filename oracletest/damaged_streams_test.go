@@ -27,6 +27,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/format"
+	"github.com/colespringer/waxflow/internal/testutil"
 )
 
 // bothRead is what both readers make of one file: waxlabel's format and
@@ -163,26 +164,31 @@ func TestDamagedWavPackLastBlockWithNoTotal(t *testing.T) {
 }
 
 // TestUncountedMusepackSV7: a header that counts no frames reads as the
-// header that counts them, to both readers; how far apart they lie is the
-// distance every SV7 stream puts between them. waxlabel counts 1152 samples
-// a frame, the last frame's count and the synthesis delay not taken; the
-// engine's length is the reference decoder's (libmpcdec r475 trims the same).
+// header that counts them, to both readers, and both read the length the
+// reference decoder (libmpcdec r475) plays: the frames less what the last one
+// lacks where the stream is true-gapless, else less the synthesis delay. The
+// decay fixture's last frame is whole and the frame behind it long, as a
+// loud ending at a high quality makes it; written with both of its last
+// frame's counts as 0, which libmpcdec plays the same, the walk stops at that
+// count and the frame behind it, not at a frame read from their bits.
 func TestUncountedMusepackSV7(t *testing.T) {
-	for _, name := range []string{"seek-sv7.mpc", "gapless-sv7.mpc"} {
-		t.Run(name, func(t *testing.T) {
-			raw := repoFile(t, "container", "mpc", "testdata", name)
-			frames := int64(binary.LittleEndian.Uint32(raw[4:]))
-			zero := bytes.Clone(raw)
-			clear(zero[4:8])
-			counted, uncounted := readBoth(t, raw, "mpc"), readBoth(t, zero, "mpc")
-			untrimmed := time.Duration(math.Round(float64(frames*1152-counted.samples) / float64(counted.rate) * float64(time.Second)))
-			const why = "(waxlabel's SV7 length is 1152 samples a frame, untrimmed)"
-			agree(t, counted, untrimmed, why)
-			agree(t, uncounted, untrimmed, why)
-			if uncounted.samples != counted.samples || uncounted.dur != counted.dur {
-				t.Errorf("uncounted: waxlabel %v, the engine %d samples; counted: %v and %d", uncounted.dur, uncounted.samples, counted.dur, counted.samples)
-			}
-		})
+	for _, name := range []string{"seek-sv7.mpc", "gapless-sv7.mpc", "decay-sv7.mpc"} {
+		raw := repoFile(t, "container", "mpc", "testdata", name)
+		shapes := map[string][]byte{"": raw}
+		if name == "decay-sv7.mpc" {
+			shapes[", counted 0"] = testutil.SV7CountedZero(t, raw)
+		}
+		for shape, counted := range shapes {
+			t.Run(name+shape, func(t *testing.T) {
+				c, u := readBoth(t, counted, "mpc"), readBoth(t, testutil.SV7Uncounted(counted), "mpc")
+				agree(t, c, 0, "")
+				agree(t, u, 0, "")
+				if clean := readBoth(t, raw, "mpc"); c.samples != clean.samples || u.samples != clean.samples || u.dur != c.dur {
+					t.Errorf("uncounted: waxlabel %v, the engine %d samples; counted: %v and %d; as written %d",
+						u.dur, u.samples, c.dur, c.samples, clean.samples)
+				}
+			})
+		}
 	}
 }
 

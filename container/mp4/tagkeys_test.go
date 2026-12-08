@@ -3,6 +3,8 @@ package mp4
 import (
 	"slices"
 	"testing"
+
+	"github.com/colespringer/waxflow/container/internal/trailer"
 )
 
 // TestVocabularyTablesAgree holds the write direction to the read one:
@@ -116,8 +118,9 @@ func TestMuxKey(t *testing.T) {
 
 // TestGenreTable pins the ends of the numeric genre table gnre indexes.
 func TestGenreTable(t *testing.T) {
-	if len(id3v1Genres) != 192 || id3v1Genres[0] != "Blues" || id3v1Genres[17] != "Rock" || id3v1Genres[191] != "Psybient" {
-		t.Errorf("genre table has %d entries, %q first and %q last", len(id3v1Genres), id3v1Genres[0], id3v1Genres[len(id3v1Genres)-1])
+	g := trailer.Genres
+	if len(g) != 192 || g[0] != "Blues" || g[17] != "Rock" || g[191] != "Psybient" {
+		t.Errorf("genre table has %d entries, %q first and %q last", len(g), g[0], g[len(g)-1])
 	}
 }
 

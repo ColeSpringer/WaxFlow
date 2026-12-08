@@ -46,7 +46,7 @@ const (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every Ogg track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "ogg-demux-3"
+const DemuxerVersion = "ogg-demux-4"
 
 // mappingCtor pairs a BOS signature with a mapping constructor. A nil make is a
 // codec recognized (so errors can name it) but not yet decodable.
@@ -83,7 +83,35 @@ type Demuxer struct {
 	mapping mapping
 	serial  uint32
 	track   container.Track
-	log     diag.Log
+	log     *diag.Log
+	// start is where the stream's first page lies: 0, or a later link's in
+	// a chained file. linking says the stream is a link of a chain, read to
+	// its own end: its open reads no tail, since the file's is another
+	// link's.
+	start   int64
+	linking bool
+	// group is the serials of the first pages the stream begins among.
+	group []uint32
+	// want is the codec and format a later link has to match to play on
+	// as the first link's track; nil for the first.
+	want *container.Track
+	// stopAt is the first page of another stream that ended the read, the
+	// next link's, 0 for none; next is what lies behind the stream's last
+	// page once looked for (nextLink, looked).
+	stopAt int64
+	next   seam
+	looked bool
+	// listed is where the findings stood when the open found a chain.
+	listed container.WarningsMark
+	// chain is the links a chained file plays, nil for a file the open read
+	// as one stream.
+	chain *chain
+	// walker is a paused walk's pass, and walkErr what stopped one for good.
+	walker  *cursor
+	walkErr error
+	walking bool // a walk's reader, which settles nothing a read settles
+	// bound, when set, is where the link ends, which a seek bisects inside.
+	bound int64
 	// truncated is how far the headers' total runs past the pages
 	// (container.Truncated).
 	truncated int64
@@ -110,17 +138,17 @@ type Demuxer struct {
 	// not back, so no seek or length reads it; -1 when there is none.
 	disowned int64
 
-	off      int64  // next page read position
-	win      window // the bytes every page read and resync take from
-	page     page   // current page of our serial
-	seg      int    // next segment index in page
-	segOff   int    // byte offset of that segment within the page body
-	partial  []byte // packet reassembly across pages
-	pktPage  int64  // offset of the page the current packet began on
-	pktSeq   uint32 // and that page's sequence number
-	pktTaken int64  // and the stream's pages read in order up to it
-	taken    int64  // the stream's pages read in order
-	skipCont bool   // drop a continued packet head (after seek/resync)
+	off      int64   // next page read position
+	win      *window // the bytes every page read and resync take from
+	page     page    // current page of our serial
+	seg      int     // next segment index in page
+	segOff   int     // byte offset of that segment within the page body
+	partial  []byte  // packet reassembly across pages
+	pktPage  int64   // offset of the page the current packet began on
+	pktSeq   uint32  // and that page's sequence number
+	pktTaken int64   // and the stream's pages read in order up to it
+	taken    int64   // the stream's pages read in order
+	skipCont bool    // drop a continued packet head (after seek/resync)
 	eos      bool
 	// grouped says the read is still among the first pages of the streams
 	// that begin together: the open met damage there, and no page but a
@@ -181,14 +209,30 @@ type page struct {
 }
 
 // NewDemuxer parses an Ogg source up to its first audio packet. The returned
-// Demuxer implements container.Seeker and container.Warner.
+// Demuxer implements container.Seeker, container.Warner and
+// container.Walker. A file whose tail shows a stream beginning behind the
+// first link's is a chain, read link by link (chain.go), whose length waits
+// for Walk.
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
-	d := &Demuxer{src: src, totalSize: src.Size(), win: newWindow(src), log: diag.New("ogg: ", opts), whole: true, strayNext: -1, strayEnd: -1}
+	found := diag.New("ogg: ", opts)
+	d := linkAt(src, newWindow(src), &found, 0, src.Size())
+	d.linking = false
 	if err := d.parse(); err != nil {
 		return nil, err
 	}
 	d.opened = true
+	if d.linking {
+		d.openChain()
+		d.listed = d.log.Mark()
+	}
 	return d, nil
+}
+
+// linkAt is a demuxer for the link whose first page is at start, which ends
+// by end at the latest, reading through win and listing its findings in log.
+func linkAt(src container.Source, win *window, log *diag.Log, start, end int64) *Demuxer {
+	return &Demuxer{src: src, start: start, totalSize: end, linking: true, win: win, log: log,
+		whole: true, strayNext: -1, strayEnd: -1}
 }
 
 // malformed reports bytes that deviate from this format: truncated,
@@ -394,15 +438,22 @@ func (d *Demuxer) advancePage() (bool, error) {
 			// of the damage, whatever its serial.
 			_, name := sniffMapping(p.body)
 			d.note(p.off, "ignoring an additional stream: %s", name)
+			if len(d.group) <= maxBOSPages {
+				d.group = append(d.group, p.serial)
+			}
 			continue
 		case p.serial != d.serial && !bos:
 			d.grouped = false
 			continue // concurrent stream, not ours
 		case p.serial != d.serial:
-			// A chained stream is a well-formed Ogg carrying a second
-			// logical bitstream this build plays none of; the file is not
-			// damaged for having one, so Strict must not refuse it.
-			d.note(p.off, "chained stream ignored")
+			// Another stream's first page behind every first page: a chained
+			// stream (RFC 3533 section 4), which ends the read. A link of a
+			// chain the open found ends there; another file is not damaged
+			// for carrying one, so Strict must not refuse it.
+			d.stopAt = p.off
+			if !d.linking {
+				d.note(p.off, "chained stream ignored")
+			}
 			return false, nil
 		}
 		d.grouped = false
@@ -515,7 +566,7 @@ func (d *Demuxer) parse() error {
 		bosSeq  uint32 // the stream's first page's sequence number
 		damaged error  // the first damage in front of the stream's first page
 	)
-	off := int64(0)
+	off := d.start
 	for i := 0; ; i++ {
 		if i > maxBOSPages {
 			return malformed("more than %d beginning-of-stream pages", maxBOSPages)
@@ -551,6 +602,7 @@ func (d *Demuxer) parse() error {
 		if !ok || p.flags&flagBOS == 0 {
 			break
 		}
+		d.group = append(d.group, p.serial)
 		pkt := p.body
 		ctor, name := sniffMapping(pkt)
 		if ctor != nil && !haveBOS {
@@ -558,6 +610,13 @@ func (d *Demuxer) parse() error {
 			extra, err := m.parseID(pkt)
 			if err != nil {
 				return err
+			}
+			if w := d.want; w != nil {
+				// A later link plays on only in the first link's codec and
+				// format, which its identification header states.
+				if f := m.format(); m.codecID() != w.Codec || f.Valid() == nil && f != w.Fmt {
+					return otherStream{codec: m.codecID(), fmt: f, want: *w}
+				}
 			}
 			d.mapping = m
 			d.serial, bosSeq = p.serial, p.seq
@@ -581,7 +640,7 @@ func (d *Demuxer) parse() error {
 		return unsupported("no supported stream (found: %s)", strings.Join(found, ", "))
 	}
 	if len(found) > 0 {
-		d.note(0, "ignoring %d additional stream(s): %s", len(found), strings.Join(found, ", "))
+		d.note(d.start, "ignoring %d additional stream(s): %s", len(found), strings.Join(found, ", "))
 	}
 
 	// Consume header packets, then find the first audio packet.
@@ -606,7 +665,20 @@ func (d *Demuxer) parse() error {
 			return err
 		}
 		if pkt == nil {
-			if werr := d.warn(d.off, "stream has no audio packets"); werr != nil {
+			// A link of a chain that holds none, as a stream rip can, is
+			// not damage, where a file of no audio is. The open looks no
+			// further than the page behind it for a link; a first link
+			// with one behind it is the first of a chain, which plays on
+			// into the links behind it.
+			var behind page
+			follows := d.stopAt > 0
+			if ok, err := d.readPage(d.off, &behind); !follows && err == nil && ok {
+				follows = behind.flags&flagBOS != 0
+			}
+			if d.want != nil || follows {
+				d.note(d.off, "a chained stream holds no audio packets and plays none")
+				d.linking = true
+			} else if werr := d.warn(d.off, "stream has no audio packets"); werr != nil {
 				return werr
 			}
 			d.empty = true
@@ -713,24 +785,41 @@ func (d *Demuxer) parse() error {
 		first.start = 0
 	}
 
-	// lastEnd is computed lazily, since a mapping may not need it at all. It
-	// reads one tail window in the common case and widens only when that
-	// window holds nothing to read the end off. Every mapping asks for it now:
-	// the FLAC one verifies its declared total against it (mapflac.go), where
-	// it used to skip the read whenever a total was declared.
+	// The tail says where the stream ends, one window read in the common
+	// case, widening only when that window holds nothing to read the end
+	// off: every mapping asks (lastEnd), and the FLAC one verifies its
+	// declared total against it (mapflac.go). It also says whether another
+	// stream begins behind the first link's: the stream is then a link of a
+	// chain, whose own end no tail states, and its length waits for a walk.
+	var t tail
+	if !d.linking && !d.empty {
+		if t, err = d.readTail(); err != nil {
+			return err
+		}
+		d.linking = t.chained
+	}
 	var (
 		unconfirmed bool
 		tailErr     error
+		read        = !d.empty // t is what lastEnd reads first
 	)
 	lastEnd := func() int64 {
 		if d.empty {
 			return 0
 		}
-		t, err := d.readTail()
-		if err != nil {
-			tailErr = err
+		if d.linking {
 			return -1
 		}
+		if !read {
+			// Read again: the frames' positions count from an origin a
+			// stray head moves.
+			var err error
+			if t, err = d.readTail(); err != nil {
+				tailErr = err
+				return -1
+			}
+		}
+		read = false
 		if d.mapping.selfTiming() {
 			// FLAC frames say where they are, within what the bytes can hold,
 			// those a hole at the head took among them.
@@ -804,6 +893,9 @@ func (d *Demuxer) parse() error {
 	}
 	d.track, d.stated = track, track.Samples
 	d.exact = d.mapping.selfTiming() && track.SamplesExact
+	if d.linking {
+		d.stated = -1 // a link's length is what a read of it delivers
+	}
 	return nil
 }
 
@@ -1030,8 +1122,14 @@ func (d *Demuxer) lastOfPage() bool {
 	return true
 }
 
-// Tracks returns the single decoded track.
-func (d *Demuxer) Tracks() []container.Track { return []container.Track{d.track} }
+// Tracks returns the single decoded track: the links' together in a chained
+// file.
+func (d *Demuxer) Tracks() []container.Track {
+	if d.chain != nil {
+		return []container.Track{d.chain.track}
+	}
+	return []container.Track{d.track}
+}
 
 // Warnings returns damage tolerated during parsing.
 func (d *Demuxer) Warnings() []container.Warning { return d.log.List() }
@@ -1040,13 +1138,27 @@ func (d *Demuxer) Warnings() []container.Warning { return d.log.List() }
 func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
 
 // TruncatedSamples implements container.Truncated. Only a mapping whose
-// headers declare a total has one to fall short of: FLAC's STREAMINFO.
-func (d *Demuxer) TruncatedSamples(int) int64 { return d.truncated }
+// headers declare a total has one to fall short of: FLAC's STREAMINFO, each
+// link's in a chained file.
+func (d *Demuxer) TruncatedSamples(int) int64 {
+	if d.chain != nil {
+		return d.chain.truncated
+	}
+	return d.truncated
+}
 
 func (d *Demuxer) truncatedBy(samples int64) { d.truncated = samples }
 
 // ReadPacket yields one codec packet. Packet data is reused across calls.
 func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
+	if d.chain != nil {
+		return d.step(&d.chain.read, pkt)
+	}
+	return d.readLink(pkt)
+}
+
+// readLink is ReadPacket within one link.
+func (d *Demuxer) readLink(pkt *container.Packet) error {
 	var (
 		data     []byte
 		pts, dur int64
@@ -1155,7 +1267,7 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 func (d *Demuxer) settleEnd() error {
 	t := d.track
 	fm, ok := d.mapping.(*flacMapping)
-	if !ok || !d.whole || !t.SamplesExact || d.count == t.Samples {
+	if !ok || !d.whole || !t.SamplesExact || d.count == t.Samples || d.walking || d.chain != nil {
 		return nil
 	}
 	// Short of it the frames are damaged; past it they are only more than
@@ -1181,6 +1293,18 @@ func (d *Demuxer) MeasureSamples(ctx context.Context, track int) (int64, error) 
 	if track != 0 {
 		return 0, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("ogg: no track %d", track))
 	}
+	if c := d.chain; c != nil {
+		// A chain's length is what its walk counts.
+		if c.walked {
+			return c.track.Samples, nil
+		}
+		return -1, nil
+	}
+	return d.measureLink(ctx)
+}
+
+// measureLink is MeasureSamples within one link.
+func (d *Demuxer) measureLink(ctx context.Context) (int64, error) {
 	if !d.mapping.selfTiming() {
 		return -1, nil
 	}
@@ -1205,7 +1329,7 @@ func (d *Demuxer) MeasureSamples(ctx context.Context, track int) (int64, error) 
 				err = waxerr.Annotate("ogg: measure canceled", ctx.Err())
 				return
 			}
-			if err = d.ReadPacket(&pkt); err != nil {
+			if err = d.readLink(&pkt); err != nil {
 				break
 			}
 		}
@@ -1359,12 +1483,21 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 	if sample < 0 {
 		return 0, waxerr.New(waxerr.CodeInvalidRequest, "ogg: negative seek target")
 	}
+	if d.chain != nil {
+		return d.seekChain(ctx, sample)
+	}
+	return d.seekLink(ctx, sample)
+}
+
+// seekLink is SeekSample within one link.
+func (d *Demuxer) seekLink(ctx context.Context, sample int64) (int64, error) {
 	if d.empty {
 		return 0, nil
 	}
 	// sample is raw, so the end it is held to is the front trim plus the
 	// length the open gave: a seek reaches what it reached before a read.
-	if end := d.track.Delay + d.stated; d.stated > 0 && sample >= end {
+	// A link of a chain is held to the chain's.
+	if end := d.track.Delay + d.stated; d.stated > 0 && d.bound <= 0 && sample >= end {
 		sample = end - 1
 	}
 	// A seek canceled on the way leaves the read and its findings as they
@@ -1656,6 +1789,9 @@ func (d *Demuxer) bisectFrames(ctx context.Context, target int64) (int64, error)
 // or after mid, below hi, and whether what that page states is before it.
 func (d *Demuxer) narrow(ctx context.Context, probe func(mid, hi int64) (off int64, before bool, err error)) (int64, error) {
 	lo, hi := d.firstData, d.totalSize
+	if d.bound > 0 {
+		hi = d.bound
+	}
 	for hi-lo > seekWindow {
 		if err := container.WalkCanceled(ctx, "ogg: "); err != nil {
 			return 0, err
@@ -1706,8 +1842,14 @@ func (d *Demuxer) frameAt(off, limit int64) (int64, int64, bool, error) {
 // when visit returns false, or on an error: a source failure, or a resync
 // that found no page, returned as they are.
 func (d *Demuxer) walkPages(off, limit int64, visit func(at int64, p *page, resynced bool) bool) error {
+	return d.walkPagesFrom(off, limit, false, visit)
+}
+
+// walkPagesFrom is walkPages, which with synced takes off for where a page
+// begins, as at the end of the page before it, and resyncs only where none
+// does.
+func (d *Demuxer) walkPagesFrom(off, limit int64, synced bool, visit func(at int64, p *page, resynced bool) bool) error {
 	var p page
-	synced := false
 	for off < limit {
 		at, resynced := off, false
 		if synced {
@@ -1758,6 +1900,23 @@ type tail struct {
 	// unstated is the first page after that one that completes a packet
 	// without stating a granule.
 	unstated int64
+	// For the first link's open: the last page of a stream its first pages
+	// do not name and the last page of its own stream; chained says the
+	// first lies behind the second, so another stream begins behind it.
+	foreignAt, oursAt int64
+	chained           bool
+}
+
+// see takes in p, a page of the tail, for whether a stream begins behind
+// the first link.
+func (t *tail) see(d *Demuxer, p *page) {
+	switch {
+	case p.serial == d.serial:
+		t.oursAt = p.off
+	case !slices.Contains(d.group, p.serial):
+		t.foreignAt = p.off
+	}
+	t.chained = t.foreignAt > t.oursAt
 }
 
 // readTail scans the file tail for what says where the stream ends, -1 for
@@ -1771,7 +1930,7 @@ func (d *Demuxer) readTail() (tail, error) {
 	frames := d.mapping.selfTiming()
 	for _, window := range []int64{maxPageSize + 64<<10, 1 << 20, 4 << 20} {
 		from := max(d.firstData, d.totalSize-window)
-		t := tail{off: -1, granule: -1, frameEnd: -1, unstated: -1}
+		t := tail{off: -1, granule: -1, frameEnd: -1, unstated: -1, foreignAt: -1, oursAt: -1}
 		var (
 			hdr  []byte // the head of the packet in progress
 			open bool   // a packet is in progress and its head was read
@@ -1779,6 +1938,9 @@ func (d *Demuxer) readTail() (tail, error) {
 		err := d.walkPages(from, d.totalSize, func(at int64, p *page, resynced bool) bool {
 			if resynced {
 				open = false // whatever was in progress is lost
+			}
+			if !d.linking {
+				t.see(d, p)
 			}
 			if p.serial == d.serial {
 				switch {
@@ -1795,6 +1957,9 @@ func (d *Demuxer) readTail() (tail, error) {
 		})
 		if waxerr.CodeOf(err) == waxerr.CodeSourceUnreadable {
 			return tail{}, err
+		}
+		if t.chained {
+			return t, nil
 		}
 		done := t.granule >= 0
 		if frames {

@@ -13,50 +13,46 @@ import (
 )
 
 // measureSweep is one committed fixture per container and codec the tree
-// decodes, with the route MeasureLength takes for it and how far a read of an
-// un-walked open runs past the measure.
+// decodes, with the route MeasureLength takes for it.
 var measureSweep = []struct {
 	what, route string
-	over        int64
 	path        []string
 }{
-	{"flac", "exact", 0, []string{"testdata", "sine-s16.flac"}},
-	{"wav pcm", "exact", 0, []string{"testdata", "sine-s16.wav"}},
-	{"wav a-law", "exact", 0, []string{"testdata", "sine-alaw.wav"}},
-	{"wav mu-law", "exact", 0, []string{"testdata", "sine-ulaw.wav"}},
-	{"wav ima adpcm", "exact", 0, []string{"testdata", "sine-ima.wav"}},
-	{"wav ms adpcm", "exact", 0, []string{"testdata", "sine-msadpcm.wav"}},
-	{"wav mp3", "walk", 0, []string{"container", "riff", "testdata", "mp3.wav"}},
-	{"aiff pcm", "exact", 0, []string{"testdata", "sine-s16.aiff"}},
-	{"aiff-c ima4", "exact", 0, []string{"testdata", "sine-ima4.aifc"}},
-	{"ogg vorbis", "exact", 0, []string{"container", "ogg", "testdata", "golden-vorbis.ogg"}},
-	{"ogg opus", "exact", 0, []string{"container", "ogg", "testdata", "golden-opus.opus"}},
-	{"ogg flac", "exact", 0, []string{"testdata", "sine-s16.oga"}},
-	{"mp4 alac", "seek", 0, []string{"container", "mp4", "testdata", "alac-stereo.m4a"}},
-	{"mp4 he-aac", "seek", 0, []string{"codec", "aac", "testdata", "fdk_he_v1.m4a"}},
-	{"mp4 pcm", "seek", 0, []string{"container", "mp4", "testdata", "pcm-sowt.mov"}},
-	{"mp4 g.711", "seek", 0, []string{"container", "mp4", "testdata", "g711-alaw.mov"}},
-	{"mp4 mp3", "seek", 0, []string{"container", "mp4", "testdata", "mp3.mp4"}},
-	// Un-walked, a fragmented movie delivers its last packet whole, past the
-	// last trun's duration: TestFragmentedLengthWalkedAndNot.
-	{"mp4 fragmented ima4", "walk", 60, []string{"container", "mp4", "testdata", "ima4-frag.mov"}},
-	{"matroska opus", "walk", 0, []string{"container", "mka", "testdata", "seed-opus.webm"}},
-	{"matroska flac", "walk", 0, []string{"container", "mka", "testdata", "seed-flac.mka"}},
-	{"matroska pcm", "walk", 0, []string{"container", "mka", "testdata", "seed-pcm.mka"}},
-	{"adts aac-lc", "walk", 0, []string{"container", "adts", "testdata", "golden-lc-44k-stereo.aac"}},
-	{"adts he-aac", "walk", 0, []string{"codec", "aac", "testdata", "fdk_he_v1.aac"}},
-	{"monkey's audio", "exact", 0, []string{"testdata", "sine-s16.ape"}},
-	{"wavpack", "exact", 0, []string{"testdata", "sine-s16.wv"}},
-	{"wma v1", "walk", 0, []string{"container", "asf", "testdata", "sine-wmav1.wma"}},
-	{"wma v2", "walk", 0, []string{"testdata", "sine-s16.wma"}},
-	{"wma v2 windows", "walk", 0, []string{"container", "asf", "testdata", "ms-v2-44100-2ch-128k.wma"}},
-	{"wma pro", "decode", 0, []string{"container", "asf", "testdata", "pro-s16.wma"}},
-	{"wma lossless", "decode", 0, []string{"container", "asf", "testdata", "lossless-s16.wma"}},
-	{"wma voice", "decode", 0, []string{"container", "asf", "testdata", "voice-mono.wma"}},
-	{"musepack sv7", "exact", 0, []string{"container", "mpc", "testdata", "seek-sv7.mpc"}},
-	{"musepack sv8", "exact", 0, []string{"container", "mpc", "testdata", "seek.mpc"}},
-	{"mp3 cbr", "walk", 0, []string{"testdata", "sine-cbr128.mp3"}},
-	{"mp3 vbr", "walk", 0, []string{"testdata", "sine-vbr.mp3"}},
+	{"flac", "exact", []string{"testdata", "sine-s16.flac"}},
+	{"wav pcm", "exact", []string{"testdata", "sine-s16.wav"}},
+	{"wav a-law", "exact", []string{"testdata", "sine-alaw.wav"}},
+	{"wav mu-law", "exact", []string{"testdata", "sine-ulaw.wav"}},
+	{"wav ima adpcm", "exact", []string{"testdata", "sine-ima.wav"}},
+	{"wav ms adpcm", "exact", []string{"testdata", "sine-msadpcm.wav"}},
+	{"wav mp3", "walk", []string{"container", "riff", "testdata", "mp3.wav"}},
+	{"aiff pcm", "exact", []string{"testdata", "sine-s16.aiff"}},
+	{"aiff-c ima4", "exact", []string{"testdata", "sine-ima4.aifc"}},
+	{"ogg vorbis", "exact", []string{"container", "ogg", "testdata", "golden-vorbis.ogg"}},
+	{"ogg opus", "exact", []string{"container", "ogg", "testdata", "golden-opus.opus"}},
+	{"ogg flac", "exact", []string{"testdata", "sine-s16.oga"}},
+	{"mp4 alac", "seek", []string{"container", "mp4", "testdata", "alac-stereo.m4a"}},
+	{"mp4 he-aac", "seek", []string{"codec", "aac", "testdata", "fdk_he_v1.m4a"}},
+	{"mp4 pcm", "seek", []string{"container", "mp4", "testdata", "pcm-sowt.mov"}},
+	{"mp4 g.711", "seek", []string{"container", "mp4", "testdata", "g711-alaw.mov"}},
+	{"mp4 mp3", "seek", []string{"container", "mp4", "testdata", "mp3.mp4"}},
+	{"mp4 fragmented ima4", "walk", []string{"container", "mp4", "testdata", "ima4-frag.mov"}},
+	{"matroska opus", "walk", []string{"container", "mka", "testdata", "seed-opus.webm"}},
+	{"matroska flac", "walk", []string{"container", "mka", "testdata", "seed-flac.mka"}},
+	{"matroska pcm", "walk", []string{"container", "mka", "testdata", "seed-pcm.mka"}},
+	{"adts aac-lc", "walk", []string{"container", "adts", "testdata", "golden-lc-44k-stereo.aac"}},
+	{"adts he-aac", "walk", []string{"codec", "aac", "testdata", "fdk_he_v1.aac"}},
+	{"monkey's audio", "exact", []string{"testdata", "sine-s16.ape"}},
+	{"wavpack", "exact", []string{"testdata", "sine-s16.wv"}},
+	{"wma v1", "walk", []string{"container", "asf", "testdata", "sine-wmav1.wma"}},
+	{"wma v2", "walk", []string{"testdata", "sine-s16.wma"}},
+	{"wma v2 windows", "walk", []string{"container", "asf", "testdata", "ms-v2-44100-2ch-128k.wma"}},
+	{"wma pro", "decode", []string{"container", "asf", "testdata", "pro-s16.wma"}},
+	{"wma lossless", "decode", []string{"container", "asf", "testdata", "lossless-s16.wma"}},
+	{"wma voice", "decode", []string{"container", "asf", "testdata", "voice-mono.wma"}},
+	{"musepack sv7", "exact", []string{"container", "mpc", "testdata", "seek-sv7.mpc"}},
+	{"musepack sv8", "exact", []string{"container", "mpc", "testdata", "seek.mpc"}},
+	{"mp3 cbr", "walk", []string{"testdata", "sine-cbr128.mp3"}},
+	{"mp3 vbr", "walk", []string{"testdata", "sine-vbr.mp3"}},
 }
 
 // measureRouteOf names the route MeasureLength takes for a freshly opened
@@ -94,25 +90,25 @@ func TestMeasureLengthEqualsTheDecode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			measureEqualsDecode(t, raw, filepath.Ext(c.path[len(c.path)-1])[1:], c.route, c.over)
+			measureEqualsDecode(t, raw, filepath.Ext(c.path[len(c.path)-1])[1:], c.route)
 		})
 	}
 	// Ogg streams starting past granule 0, and a native FLAC whose first frame
 	// is not numbered 0, built at test time.
 	for _, c := range oggStartCases(t, 2) {
 		t.Run("ogg "+c.name+" start", func(t *testing.T) {
-			measureEqualsDecode(t, c.shifted, c.hint, "exact", 0)
+			measureEqualsDecode(t, c.shifted, c.hint, "exact")
 		})
 	}
 	t.Run("flac first frame past 0", func(t *testing.T) {
 		twin := transcodeBytes(t, loopedWAV(t, 2), waxflow.TranscodeOptions{Format: "flac"})
-		measureEqualsDecode(t, testutil.RenumberFLACFrames(t, twin, 1000), "flac", "exact", 0)
+		measureEqualsDecode(t, testutil.RenumberFLACFrames(t, twin, 1000), "flac", "exact")
 	})
 }
 
 // measureEqualsDecode is one row of the sweep: raw takes route, and measures
-// exactly what a read delivers, over past the measure for a fresh open.
-func measureEqualsDecode(t *testing.T, raw []byte, hint, wantRoute string, over int64) {
+// exactly what a read delivers, of the measured media and of a fresh open.
+func measureEqualsDecode(t *testing.T, raw []byte, hint, wantRoute string) {
 	t.Helper()
 	open := func() format.Media {
 		med, err := format.Open(container.BytesSource(raw), hint, nil)
@@ -141,9 +137,8 @@ func measureEqualsDecode(t *testing.T, raw []byte, hint, wantRoute string, over 
 	if read := readLength(t, med); got.Samples != read {
 		t.Errorf("measured %d, a read of the measured media delivers %d", got.Samples, read)
 	}
-	if fresh := readLength(t, open()); fresh != got.Samples+over {
-		t.Errorf("measured %d, a read of a fresh open delivers %d, want %d past the measure",
-			got.Samples, fresh, over)
+	if fresh := readLength(t, open()); fresh != got.Samples {
+		t.Errorf("measured %d, a read of a fresh open delivers %d", got.Samples, fresh)
 	}
 }
 

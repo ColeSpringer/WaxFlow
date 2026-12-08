@@ -91,7 +91,10 @@ func TestSV7Realignment(t *testing.T) {
 // TestSV7TailRegimes pins the decay-frame rule and the length that follows
 // from it: the frame past the header's count exists exactly when the last
 // frame's sample count exceeds what the synthesis delay leaves in the frame
-// before it, and the stream's own count wins over the header's.
+// before it, and the stream's own count wins over the header's, as the
+// reference plays it. A header count of 1152 against another in the stream
+// is mppenc's stdout output, no damage, so Strict takes it; any other
+// difference is damage.
 func TestSV7TailRegimes(t *testing.T) {
 	frames := []sv7Frame{randomFrame(1, 200), randomFrame(2, 300), randomFrame(3, 250)}
 	decay := randomFrame(4, 120)
@@ -104,15 +107,20 @@ func TestSV7TailRegimes(t *testing.T) {
 		wantSamples int64
 		wantTotal   int64
 		warn        string
+		note        bool // the warning is a note, which Strict takes
 	}{
-		{"short tail, no decay frame", true, 480, 480, false, 2*1152 + 480, 3, ""},
-		{"exactly the threshold", true, 671, 671, false, 2*1152 + 671, 3, ""},
-		{"long tail with its decay frame", true, 700, 700, true, 2*1152 + 700, 4, ""},
-		{"full last frame written as zero", true, 0, 0, true, 3 * 1152, 4, ""},
-		{"stream and header disagree", true, 500, 700, true, 2*1152 + 700, 4, "the header says the last frame holds 500 samples, the stream says 700"},
-		{"decay frame missing", true, 700, 700, false, 3*1152 - 481, 3, "need a decay frame the stream does not hold"},
-		{"not gapless", false, 700, 700, false, 3*1152 - 481, 3, ""},
-		{"tail past a frame", true, 480, 1500, false, 2*1152 + 480, 3, "more than a frame holds"},
+		{"short tail, no decay frame", true, 480, 480, false, 2*1152 + 480, 3, "", false},
+		{"exactly the threshold", true, 671, 671, false, 2*1152 + 671, 3, "", false},
+		{"long tail with its decay frame", true, 700, 700, true, 2*1152 + 700, 4, "", false},
+		{"full last frame written as zero", true, 0, 0, true, 3 * 1152, 4, "", false},
+		{"stream and header disagree", true, 500, 700, true, 2*1152 + 700, 4, "the header says the last frame holds 500 samples, the stream says 700", false},
+		{"header whole, stream short", true, 1152, 700, true, 2*1152 + 700, 4, "the header says the last frame holds 1152 samples, the stream says 700", true},
+		{"header whole, stream whole", true, 1152, 0, true, 3 * 1152, 4, "", false},
+		{"header short, stream whole", true, 700, 1152, true, 3 * 1152, 4, "the header says the last frame holds 700 samples, the stream says 1152", false},
+		{"header 0, stream short", true, 0, 416, false, 2*1152 + 416, 3, "the header says the last frame holds 0 samples, a whole frame, the stream says 416", false},
+		{"decay frame missing", true, 700, 700, false, 3*1152 - 481, 3, "need a decay frame the stream does not hold", false},
+		{"not gapless", false, 700, 700, false, 3*1152 - 481, 3, "", false},
+		{"tail past a frame", true, 480, 1500, false, 2*1152 + 480, 3, "more than a frame holds", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -141,7 +149,11 @@ func TestSV7TailRegimes(t *testing.T) {
 				t.Errorf("warnings %v lack %q", warnings, c.warn)
 			}
 			if c.warn != "" {
-				if _, err := mpc.NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Strict: true}); err == nil {
+				_, err := mpc.NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Strict: true})
+				switch {
+				case c.note && err != nil:
+					t.Errorf("strict mode refused a stream that only noted: %v", err)
+				case !c.note && err == nil:
 					t.Error("strict mode accepted a stream that warned")
 				}
 			}
@@ -395,9 +407,11 @@ func TestSeekLandsEarlyEnough(t *testing.T) {
 // landing, with a fresh decoder and the state the packet carries, is
 // bit-identical to the linear decode from the landing on, once the synthesis
 // history has refilled. Both noise-substitution fixtures are in the matrix, so
-// the generator state the landing carries is what makes them pass.
+// the generator state the landing carries is what makes them pass; so are
+// streams whose header holds mppenc's placeholder count, walked to their
+// trailer, one past a quiet tail whose frames read as one.
 func TestSeekDecodesTheRightSamples(t *testing.T) {
-	for _, name := range []string{"seek.mpc", "seek-sv7.mpc", "seek-pns.mpc", "gapless-sv7.mpc"} {
+	for _, name := range []string{"seek.mpc", "seek-sv7.mpc", "seek-pns.mpc", "gapless-sv7.mpc", "stdout-pipe-1000-sv7.mpc", "quiet-tail-sv7.mpc"} {
 		t.Run(name, func(t *testing.T) {
 			raw := fixture(t, name)
 			d := open(t, raw, true)

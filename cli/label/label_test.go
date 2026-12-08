@@ -16,6 +16,7 @@ import (
 	"time"
 
 	waxlabel "github.com/colespringer/waxlabel"
+	"github.com/colespringer/waxlabel/tag"
 	wlerr "github.com/colespringer/waxlabel/waxerr"
 
 	"github.com/colespringer/waxflow"
@@ -801,28 +802,35 @@ func id3Chap(id string, start, end uint32, title string) []byte {
 }
 
 // strayRich is a FLAC stream behind a stray ID3v2 tag holding a cover,
-// chapters, synced lyrics and qualified comments and lyrics, an iTunNORM
-// machine comment among them.
-func strayRich(flac []byte) []byte {
+// chapters, synced lyrics and qualified comments and lyrics, each frame one
+// a reader carries, then the frames more.
+func strayRich(flac []byte, more ...[]byte) []byte {
 	sylt := id3Frame("SYLT", []byte("\x00eng\x02\x01desc\x00"),
 		[]byte("la\x00"), binary.BigEndian.AppendUint32(nil, 0), []byte("li\x00"), binary.BigEndian.AppendUint32(nil, 100))
 	toc := id3Frame("CTOC", []byte("toc\x00\x03\x02c1\x00c2\x00"))
-	return append(id3v23(
+	frames := [][]byte{
 		id3Frame("TIT2", []byte{0}, []byte("legacy title")),
 		id3Pic(3, "front"),
 		id3Text("COMM", "deu", "cdesc", "legacy comment"),
-		id3Text("COMM", "eng", "iTunNORM", " 00000A2C 00000A2C"),
 		id3Text("USLT", "fra", "ldesc", "legacy lyrics"),
 		id3Text("USLT", "eng", "", "plain lyrics"),
 		toc, id3Chap("c2", 100, 300, "two"), id3Chap("c1", 0, 100, "one"),
 		sylt,
-	), flac...)
+	}
+	return append(id3v23(append(frames, more...)...), flac...)
+}
+
+// warnsUncarried reports whether info carries the warning for legacy
+// content no accessor returns.
+func warnsUncarried(info *meta.Info) bool {
+	return slices.Contains(info.Warnings, label.LegacyUncarried)
 }
 
 // TestLegacyContentIsCarried: what a legacy block holds beside its values
 // (a stray ID3v2 tag's cover, chapters and lyrics, an APEv2 tag's covers)
-// came out of a transcode lost, with a warning. The source's own tags win
-// each kind they hold.
+// came out of a transcode lost, with a warning. Carried, it draws none. The
+// source's own tags win each kind they hold, and the legacy copy is left out
+// unreported, as a legacy value is beside the source's own.
 func TestLegacyContentIsCarried(t *testing.T) {
 	read := func(t *testing.T, src []byte, pictures bool) *meta.Info {
 		t.Helper()
@@ -853,6 +861,9 @@ func TestLegacyContentIsCarried(t *testing.T) {
 		if !read(t, src, false).HasPictures {
 			t.Error("without payloads, HasPictures is false over a carried cover")
 		}
+		if warnsUncarried(info) {
+			t.Errorf("carried covers warned: %v", info.Warnings)
+		}
 	})
 	t.Run("the source's own cover wins its role", func(t *testing.T) {
 		path := writeEncoded(t, "flac", "own.flac")
@@ -874,6 +885,9 @@ func TestLegacyContentIsCarried(t *testing.T) {
 		if !bytes.Equal(info.Pictures[0].Data, own) {
 			t.Error("the legacy front cover replaced the source's own")
 		}
+		if warnsUncarried(info) {
+			t.Errorf("a legacy cover the source's own outranks warned: %v", info.Warnings)
+		}
 	})
 	t.Run("a stray ID3v2 tag's content", func(t *testing.T) {
 		info := read(t, strayRich(encode(t, "flac")), true)
@@ -889,10 +903,13 @@ func TestLegacyContentIsCarried(t *testing.T) {
 			t.Errorf("synced = %+v, want the one set of two lines", info.Synced)
 		}
 		if got := info.Tags["COMMENT"]; !slices.Equal(got, []string{"legacy comment"}) {
-			t.Errorf("COMMENT = %q, want the legacy comment and no machine one", got)
+			t.Errorf("COMMENT = %q, want the legacy comment", got)
 		}
 		if want := []meta.TextItem{{Text: "legacy comment", Description: "cdesc", Language: "deu"}}; !slices.Equal(info.CommentItems, want) {
 			t.Errorf("comments = %+v, want %+v", info.CommentItems, want)
+		}
+		if warnsUncarried(info) {
+			t.Errorf("a stray tag whose every frame is carried warned: %v", info.Warnings)
 		}
 		// "eng" is ID3's filler for a text given no language: it reads as none.
 		if want := []meta.TextItem{{Text: "legacy lyrics", Description: "ldesc", Language: "fra"}, {Text: "plain lyrics"}}; !slices.Equal(info.LyricsItems, want) {
@@ -908,6 +925,17 @@ func TestLegacyContentIsCarried(t *testing.T) {
 			!slices.Equal(back.CommentItems, info.CommentItems) {
 			t.Errorf("the MP3 holds %d pictures, %d chapters, %d synced sets and comments %+v",
 				len(back.Pictures), len(back.Chapters), len(back.Synced), back.CommentItems)
+		}
+	})
+	// An iTunes machine comment is no comment to carry, from a legacy block
+	// as from the source's own tags.
+	t.Run("a machine comment in a stray tag", func(t *testing.T) {
+		info := read(t, strayRich(encode(t, "flac"), id3Text("COMM", "eng", "iTunNORM", " 00000A2C 00000A2C")), false)
+		if got := info.Tags["COMMENT"]; !slices.Equal(got, []string{"legacy comment"}) {
+			t.Errorf("COMMENT = %q, want the legacy comment and no machine one", got)
+		}
+		if want := []meta.TextItem{{Text: "legacy comment", Description: "cdesc", Language: "deu"}}; !slices.Equal(info.CommentItems, want) {
+			t.Errorf("comments = %+v, want %+v", info.CommentItems, want)
 		}
 	})
 	t.Run("the source's own chapters win", func(t *testing.T) {
@@ -928,6 +956,9 @@ func TestLegacyContentIsCarried(t *testing.T) {
 		if !info.HasPictures {
 			t.Error("without payloads, HasPictures is false over a legacy cover")
 		}
+		if warnsUncarried(info) {
+			t.Errorf("legacy chapters the source's own outrank warned: %v", info.Warnings)
+		}
 	})
 	// A stray tag of a cover alone holds no value, so the family view lists
 	// nothing legacy and only the opaque flag says the block is there.
@@ -940,30 +971,212 @@ func TestLegacyContentIsCarried(t *testing.T) {
 		if slices.ContainsFunc(doc.Families(), func(f waxlabel.FamilyValue) bool { return f.Legacy }) {
 			t.Fatal("the fixture lists a legacy value; this cell covers nothing")
 		}
-		if got := types(read(t, src, true).Pictures); !slices.Equal(got, []uint8{3}) {
+		info := read(t, src, true)
+		if got := types(info.Pictures); !slices.Equal(got, []uint8{3}) {
 			t.Errorf("picture types = %v, want the legacy front cover", got)
 		}
 		if !read(t, src, false).HasPictures {
 			t.Error("without payloads, HasPictures is false over a legacy cover")
 		}
+		if warnsUncarried(info) {
+			t.Errorf("a carried cover warned: %v", info.Warnings)
+		}
 	})
 }
 
-// TestUncarriedLegacyContentWarns: a binary APEv2 item that is no cover is
-// legacy content nothing carries, and a note saying the block is "preserved"
-// would be the only word on it.
+// TestUncarriedLegacyContentWarns: legacy content no accessor returns is
+// lost on every output, and a note saying the block is "preserved" would be
+// the only word on it. What the accessors return is carried and draws no
+// warning, the stray cover alone that drew one among it.
 func TestUncarriedLegacyContentWarns(t *testing.T) {
-	src := append(encode(t, "flac"), apev2(apeItem{key: "Title", value: "ape title"},
-		apeItem{key: "Blob", value: "\x00\x01\x02binary", binary: true})...)
-	info, err := label.New().Read(t.Context(), container.BytesSource(src), "flac", meta.ReadOptions{Pictures: true})
+	flac, mp3 := encode(t, "flac"), encode(t, "mp3")
+	title := id3Frame("TIT2", []byte{0}, []byte("stray title"))
+	priv := id3Frame("PRIV", []byte("owner\x00data"))
+	lyrics := "LYRICSBEGIN" + "IND0000210" + "LYR00005hello"
+	lyrics3 := []byte(lyrics + fmt.Sprintf("%06d", len(lyrics)) + "LYRICS200")
+	cover := apeItem{key: "Cover Art (Front)", value: "c.png\x00" + string(smallPNG()), binary: true}
+	// A chapter whose TIT3 subframe no reader carries, though its times and
+	// title are.
+	described := id3Frame("CHAP", []byte("c1\x00"), binary.BigEndian.AppendUint32(nil, 0), binary.BigEndian.AppendUint32(nil, 100),
+		[]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		id3Frame("TIT2", []byte{0}, []byte("one")), id3Frame("TIT3", []byte{0}, []byte("about one")))
+	type cell struct {
+		name, hint string
+		src        []byte
+		warns      bool
+		noPictures bool // the source holds no picture a reader returns
+	}
+	cells := []cell{
+		{"a binary APEv2 item that is no cover", "flac", slices.Concat(flac, apev2(apeItem{key: "Title", value: "ape title"},
+			apeItem{key: "Blob", value: "\x00\x01\x02binary", binary: true})), true, true},
+		{"an APEv2 item whose name no key takes", "flac", slices.Concat(flac, apev2(apeItem{key: "Odd~Name", value: "odd"})), true, true},
+		{"a Lyrics3 block", "mp3", slices.Concat(mp3, lyrics3, id3v1("Old Title", "Old Artist")), true, true},
+		{"an ID3v2 frame no reader maps", "flac", slices.Concat(id3v23(title, priv), flac), true, true},
+		{"a chapter holding a frame beside its title", "flac", slices.Concat(id3v23(id3Frame("CTOC", []byte("toc\x00\x03\x01c1\x00")), described), flac), true, true},
+		// A legacy strip loses it, and nothing tells it from any other frame
+		// no reader carries whole, though the source's own tags drop the same
+		// frame without a word.
+		{"an iTunes machine comment in a stray tag", "flac", slices.Concat(id3v23(title, id3Text("COMM", "eng", "iTunNORM", " 00000A2C")), flac), true, true},
+		{"a tag chained behind a stray one", "flac", slices.Concat(id3v23(title), id3v23(id3Frame("TIT2", []byte{0}, []byte("chained"))), flac), true, true},
+		{"a stray cover alone", "flac", slices.Concat(id3v23(id3Pic(3, "front")), flac), false, false},
+		{"a stray tag's values", "flac", slices.Concat(id3v23(title, id3Text("COMM", "deu", "d", "qualified")), flac), false, true},
+		{"an APEv2 cover behind a FLAC stream", "flac", slices.Concat(flac, apev2(cover)), false, false},
+		{"an APEv2 cover behind an MP3 stream", "mp3", slices.Concat(mp3, apev2(cover)), false, false},
+		{"an ID3v1 tag", "mp3", slices.Concat(mp3, id3v1("Old Title", "Old Artist")), false, true},
+	}
+	// Every host a stray tag can lead. Monkey's Audio and Musepack streams
+	// are committed fixtures: the engine writes the one only to a seekable
+	// destination and the other not at all.
+	fixture := func(path ...string) []byte {
+		raw, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, path...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for _, host := range []struct {
+		hint   string
+		stream []byte
+	}{
+		{"wv", encode(t, "wavpack")},
+		{"ape", fixture("container", "apen", "testdata", "seek.ape")},
+		{"ogg", encode(t, "vorbis")},
+		{"mpc", fixture("container", "mpc", "testdata", "seek-sv7.mpc")},
+	} {
+		cells = append(cells,
+			cell{"a stray cover alone ahead of " + host.hint, host.hint, slices.Concat(id3v23(id3Pic(3, "front")), host.stream), false, false},
+			cell{"a stray frame no reader maps ahead of " + host.hint, host.hint, slices.Concat(id3v23(title, priv), host.stream), true, true})
+	}
+	for _, tc := range cells {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := label.New().Read(t.Context(), container.BytesSource(tc.src), tc.hint, meta.ReadOptions{Pictures: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := warnsUncarried(info); got != tc.warns {
+				t.Errorf("warned %v, want %v: warnings %v, notes %v", got, tc.warns, info.Warnings, info.Notes)
+			}
+			if got := len(info.Pictures) > 0 || info.HasPictures; got == tc.noPictures {
+				t.Errorf("%d pictures, HasPictures %v; want pictures %v", len(info.Pictures), info.HasPictures, !tc.noPictures)
+			}
+		})
+	}
+}
+
+// TestLegacyBlocksRankInFileOrder: where two legacy blocks hold a key, the
+// one ahead in the file speaks for it, as it does for the pictures. The
+// library lists the families behind the stream first, so a FLAC stream
+// behind a stray ID3v2 tag and ahead of an APEv2 tag took its values and
+// comment from the APEv2 tag and its cover from the ID3v2 tag, and one ahead
+// of an ID3v1 tag took the ID3v1 tag's title, cut to 30 bytes.
+func TestLegacyBlocksRankInFileOrder(t *testing.T) {
+	read := func(t *testing.T, src []byte) *meta.Info {
+		t.Helper()
+		info, err := label.New().Read(t.Context(), container.BytesSource(src), "flac", meta.ReadOptions{Pictures: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	flac := encode(t, "flac")
+	t.Run("a stray ID3v2 tag ahead of an APEv2 tag", func(t *testing.T) {
+		src := slices.Concat(id3v23(
+			id3Frame("TPE1", []byte{0}, []byte("Stray Artist")),
+			id3Text("COMM", "deu", "cdesc", "stray comment"),
+			id3Pic(3, "stray front"),
+		), flac, apev2(
+			apeItem{key: "Artist", value: "Ape Artist"},
+			apeItem{key: "Comment", value: "ape comment"},
+			apeItem{key: "Cover Art (Front)", value: "c.png\x00" + string(smallPNG()) + "ape front", binary: true},
+		))
+		info := read(t, src)
+		if got := info.Tags["ARTIST"]; !slices.Equal(got, []string{"Stray Artist"}) {
+			t.Errorf("ARTIST = %q, want the stray tag's", got)
+		}
+		if got := info.Tags["COMMENT"]; !slices.Equal(got, []string{"stray comment"}) {
+			t.Errorf("COMMENT = %q, want the stray tag's", got)
+		}
+		if want := []meta.TextItem{{Text: "stray comment", Description: "cdesc", Language: "deu"}}; !slices.Equal(info.CommentItems, want) {
+			t.Errorf("comments = %+v, want %+v", info.CommentItems, want)
+		}
+		if len(info.Pictures) != 1 || !bytes.HasSuffix(info.Pictures[0].Data, []byte("stray front")) {
+			t.Errorf("pictures = %d, want the stray tag's front cover alone", len(info.Pictures))
+		}
+	})
+	t.Run("a stray ID3v2 tag ahead of an ID3v1 tag", func(t *testing.T) {
+		const title = "A Rather Long Song Title That Runs Past Thirty Bytes"
+		src := slices.Concat(id3v23(id3Frame("TIT2", []byte{0}, []byte(title))), flac, id3v1(title, "Old Artist"))
+		if got := read(t, src).Tags["TITLE"]; !slices.Equal(got, []string{title}) {
+			t.Errorf("TITLE = %q, want the stray tag's whole title", got)
+		}
+	})
+}
+
+// TestEncoderStampConflictIsANote: ffmpeg's Matroska muxer stamps ENCODER at
+// segment and at track scope with two values, which the library reports as
+// conflicting on every file it makes. A file output drops the stamp, so it is
+// a note; any other conflict stays a warning.
+func TestEncoderStampConflictIsANote(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "container", "mka", "testdata", "seed-flac.mka"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(info.Warnings, func(w string) bool { return strings.Contains(w, "legacy tag block holds more") }) {
-		t.Errorf("a binary item only a legacy tag holds drew no warning: warnings %v, notes %v", info.Warnings, info.Notes)
+	info, err := label.New().Read(t.Context(), container.BytesSource(raw), "mka", meta.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(info.Pictures) != 0 || info.HasPictures {
-		t.Errorf("a binary item read as %d pictures", len(info.Pictures))
+	conflict := func(s string) bool { return strings.Contains(s, "conflicting-families") }
+	if slices.ContainsFunc(info.Warnings, conflict) || !slices.ContainsFunc(info.Notes, conflict) {
+		t.Errorf("an ENCODER conflict is a warning or nothing: warnings %v, notes %v", info.Warnings, info.Notes)
+	}
+	w := waxlabel.Warning{Code: waxlabel.WarnConflictingFamilies}
+	fam := func(key tag.Key, selected, legacy bool) waxlabel.FamilyValue {
+		return waxlabel.FamilyValue{Key: key, Selected: selected, Legacy: legacy, Values: []string{"v"}}
+	}
+	for _, tc := range []struct {
+		name string
+		w    waxlabel.Warning
+		fams []waxlabel.FamilyValue
+		note bool
+	}{
+		{"ENCODER alone", w, []waxlabel.FamilyValue{fam(tag.Encoder, true, false), fam(tag.Encoder, false, false)}, true},
+		{"ENCODER beside a legacy value", w, []waxlabel.FamilyValue{fam(tag.Encoder, false, false), fam(tag.Title, false, true)}, true},
+		{"TITLE", w, []waxlabel.FamilyValue{fam(tag.Encoder, false, false), fam(tag.Title, false, false)}, false},
+		{"nothing unselected", w, []waxlabel.FamilyValue{fam(tag.Encoder, true, false)}, false},
+		{"another code", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey}, []waxlabel.FamilyValue{fam(tag.Encoder, false, false)}, false},
+	} {
+		if got := label.StampConflict(tc.w, tc.fams); got != tc.note {
+			t.Errorf("%s: a note %v, want %v", tc.name, got, tc.note)
+		}
+	}
+}
+
+// TestLyricsTerminatorIsTrimmed: every USLT frame mutagen writes (Picard,
+// beets, mid3v2) ends its text with the encoding's terminator, and the tag
+// library keeps it in the lyrics; the /lyrics endpoint served it.
+func TestLyricsTerminatorIsTrimmed(t *testing.T) {
+	mp3 := encode(t, "mp3")
+	for _, tc := range []struct {
+		name, lang, desc string
+	}{{"plain", "eng", ""}, {"qualified", "fra", "ldesc"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := slices.Concat(id3v23(id3Frame("USLT", []byte{0}, []byte(tc.lang+tc.desc+"\x00la la\nline two\x00"))), mp3)
+			info, err := label.New().Read(t.Context(), container.BytesSource(src), "mp3", meta.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Tags["LYRICS"]; !slices.Equal(got, []string{"la la\nline two"}) {
+				t.Errorf("LYRICS = %q, want the text without its terminator", got)
+			}
+			for _, it := range info.LyricsItems {
+				if strings.HasSuffix(it.Text, "\x00") {
+					t.Errorf("lyrics item %q keeps its terminator", it.Text)
+				}
+			}
+			if tc.desc != "" && len(info.LyricsItems) != 1 {
+				t.Errorf("lyrics items = %+v, want the qualified one", info.LyricsItems)
+			}
+		})
 	}
 }
 

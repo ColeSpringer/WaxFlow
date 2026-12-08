@@ -3,6 +3,7 @@ package mpc_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"testing"
@@ -11,30 +12,37 @@ import (
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/mpc"
 	"github.com/colespringer/waxflow/format"
+	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// uncounted is raw, an SV7 stream at its start, with its header's frame
-// count zeroed.
-func uncounted(raw []byte) []byte {
-	out := bytes.Clone(raw)
-	clear(out[4:8])
-	return out
-}
+var uncounted = testutil.SV7Uncounted
 
 // TestAnSV7HeaderCountingNoFramesIsWalked: a header that counts no frames
-// states no length, so the frames are walked to the stream's end and the
-// stream reads as the one whose header counts them, sample for sample, with
-// a warning Strict refuses on.
+// states no length, so the frames are walked to the trailer behind the last
+// and the stream reads as the one whose header counts them, sample for
+// sample, with a warning Strict refuses on. The trailer is a last-frame count
+// of up to 671 and zeros, or a larger count, or 0 for a whole frame, and a
+// decay frame: one counted 0 whose decay frame runs to 16384 bits or more
+// opens with a legal frame length, and the stdout header counts its last
+// frame other than the trailer does, which the trailer's count overrules.
 func TestAnSV7HeaderCountingNoFramesIsWalked(t *testing.T) {
-	for _, name := range []string{"gapless-sv7.mpc", "seek-sv7.mpc"} {
-		raw := fixture(t, name)
+	for _, c := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"gapless-sv7.mpc", fixture(t, "gapless-sv7.mpc")},
+		{"seek-sv7.mpc", fixture(t, "seek-sv7.mpc")},
+		{"piped-sv7.mpc", fixture(t, "piped-sv7.mpc")},
+		{"decay-sv7.mpc, its whole last frame counted 0", testutil.SV7CountedZero(t, fixture(t, "decay-sv7.mpc"))},
+	} {
+		name, raw := c.name, c.raw
 		zero := uncounted(raw)
 		want, got := open(t, raw, false), open(t, zero, false)
 		if a, b := want.Tracks()[0], got.Tracks()[0]; a.Samples != b.Samples || a.SamplesExact != b.SamplesExact || a.Delay != b.Delay || !bytes.Equal(a.CodecConfig, b.CodecConfig) {
 			t.Errorf("%s: the uncounted stream's track is %+v, the counted one's %+v", name, b, a)
 		}
-		if w := got.Warnings(); len(w) != 1 || !strings.Contains(w[0].Msg, "the header counts no frames") {
-			t.Errorf("%s: warnings %v, want the uncounted header named", name, w)
+		if w := got.Warnings(); len(w) != len(want.Warnings())+1 || !strings.Contains(w[0].Msg, "the header counts no frames") {
+			t.Errorf("%s: warnings %v, want the uncounted header named in front of the counted stream's %v", name, w, want.Warnings())
 		}
 		if a, b := decodeAll(t, open(t, raw, false)), decodeAll(t, open(t, zero, false)); !slices.Equal(a, b) {
 			t.Errorf("%s: the uncounted stream decodes %d samples, the counted one %d, or other ones", name, len(b), len(a))
@@ -81,6 +89,27 @@ func TestAnSV7HeaderCountingNoFramesIsWalked(t *testing.T) {
 	a, b := decodedThroughFormat(t, raw), decodedThroughFormat(t, uncounted(raw))
 	if a != b {
 		t.Errorf("tagged.mpc: an uncounted header decodes %d samples, the counted one %d", b, a)
+	}
+}
+
+// TestAnEmptyEncodeCutShortIsDamage: from a WAV holding no samples, mppenc
+// 1.16 writes to a file or stdout a header that counts no frames and one
+// frame of 64 bits. Cut into that frame, the stream delivers nothing, and
+// says so.
+func TestAnEmptyEncodeCutShortIsDamage(t *testing.T) {
+	empty, err := hex.DecodeString("4d502b07000000000000a05c0000000000000000000008c800040074ffffff0ff0ffffff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cut := 1; cut <= 4; cut++ {
+		b := empty[:len(empty)-cut]
+		d := open(t, b, false)
+		if !hasWarning(d.Warnings(), "first frame is not whole") || d.Tracks()[0].Samples != 0 {
+			t.Errorf("cut by %d: %d samples, warnings %v", cut, d.Tracks()[0].Samples, d.Warnings())
+		}
+		if _, err := mpc.NewDemuxer(container.BytesSource(b), &container.DemuxerOptions{Strict: true}); err == nil {
+			t.Errorf("cut by %d: Strict took it", cut)
+		}
 	}
 }
 

@@ -292,10 +292,13 @@ func TestFrameMustConsumeItsDeclaredBits(t *testing.T) {
 	}
 }
 
-// TestBlockMustEndInPadding pins the SV8 check: a block with a byte or more
-// past its last frame is refused, as the reference refuses it.
+// TestBlockMustEndInPadding pins the SV8 check: a full block with a byte or
+// more past its last frame is refused, as the reference refuses it.
 func TestBlockMustEndInPadding(t *testing.T) {
-	cfg, _, pkts := demuxAll(t, readFile(t, repoPath("testdata", "sine-s16.mpc")))
+	cfg, _, pkts := demuxAll(t, readFile(t, codecFixture("sv8-blocks.mpc")))
+	if h, _, _, _ := musepack.ParsePacketHeader(pkts[0], cfg); h.Frames != cfg.FramesPerBlock() {
+		t.Fatalf("the first block decodes %d frames, not a full block's %d", h.Frames, cfg.FramesPerBlock())
+	}
 	pkt := append(append([]byte(nil), pkts[0]...), 0)
 	dec, err := musepack.NewDecoder(cfg, cfg.Format())
 	if err != nil {

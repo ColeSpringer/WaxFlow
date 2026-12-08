@@ -38,3 +38,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/wmfenc/wmfenc.ps
 A regeneration is not byte-identical: the encoder writes a fresh File ID GUID
 each run. The declared play duration (266188 samples) is advisory and short
 of the decode, as on every Media Foundation file.
+
+## `pipe-wmav1-mono.wma`, `pipe-wmav1-stereo.wma`, `pipe-wmav2-mono.wma`, `pipe-wmav2-stereo.wma`
+
+ffmpeg writing to a pipe, which it cannot seek back in: the File Properties
+Object sets the Broadcast flag, states a play duration of the pre-roll alone
+and no packets, and the Data Object states its own 50 bytes and no packets.
+Each carries a title, an artist and two chapters. The same command writing to
+a file is the seekable twin, whose packets are byte for byte these. Made with
+ffmpeg 8.0.1 by:
+
+```sh
+printf ';FFMETADATA1\ntitle=Pipe Title\nartist=Pipe Artist\n\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=700\ntitle=One\n\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=700\nEND=1500\ntitle=Two\n' > meta.txt
+for v in 1 2; do for c in 1 2; do n=mono; [ $c = 2 ] && n=stereo
+  ffmpeg -v error -f lavfi -i anoisesrc=seed=3:a=0.3:r=44100:d=1.5 -i meta.txt \
+    -map 0:a -map_metadata 1 -map_chapters 1 -ac $c -c:a wmav$v -b:a 32k \
+    -f asf pipe:1 > pipe-wmav$v-$n.wma
+done; done
+```

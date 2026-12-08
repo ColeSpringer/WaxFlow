@@ -5,8 +5,9 @@ import "math/bits"
 // bitReader reads MSB-first bit fields from a byte slice at an absolute bit
 // position, bounded by a bit length that need not be a whole number of bytes:
 // an SV7 frame states its length in bits, and the pad bits behind it are not
-// payload. A read past the end latches over and returns zeros; every parse
-// loop checks it where a wrong answer would otherwise pass as an odd stream.
+// payload. The bound may lie past the slice, whose bits there read as zeros.
+// A read past the bound latches over and returns zeros; every parse loop
+// checks it where a wrong answer would otherwise pass as an odd stream.
 //
 // Both stream versions read through this one reader. SV7 is written as
 // little-endian 32-bit words read MSB-first, and the container realigns each
@@ -69,7 +70,10 @@ func (r *bitReader) bit() uint32 {
 	if r.pos >= r.end {
 		return r.overrun()
 	}
-	b := r.data[r.pos>>3] >> (7 - r.pos&7) & 1
+	var b byte
+	if i := r.pos >> 3; i < len(r.data) {
+		b = r.data[i] >> (7 - r.pos&7) & 1
+	}
 	r.pos++
 	return uint32(b)
 }

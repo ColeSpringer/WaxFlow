@@ -22,6 +22,25 @@ func FuzzDemux(f *testing.F) {
 		f.Add(raw[:40])
 	}
 	f.Add([]byte("MP+\x07"))
+	// SV7 streams whose header counts no frames; the stdout header; a whole
+	// last frame counted 0.
+	zero := testutil.SV7CountedZero(f, fixture(f, "decay-sv7.mpc"))
+	f.Add(fixture(f, "piped-sv7.mpc"))
+	f.Add(zero)
+	for _, raw := range [][]byte{fixture(f, "gapless-sv7.mpc"), fixture(f, "piped-sv7.mpc"), zero} {
+		f.Add(testutil.SV7Uncounted(raw))
+	}
+	// mppenc's stdout headers, trailers ending a word, a quiet tail whose
+	// frames read as a trailer ahead of the encoder's, and a header an APEv2
+	// tag overwrote; the trailer shapes uncounted.
+	for _, name := range []string{"stdout-file-300-sv7.mpc", "stdout-pipe-1000-sv7.mpc", "tag-over-header-sv7.mpc"} {
+		f.Add(fixture(f, name))
+	}
+	for _, name := range []string{"aligned-count-sv7.mpc", "aligned-decay-sv7.mpc", "quiet-tail-sv7.mpc"} {
+		raw := fixture(f, name)
+		f.Add(raw)
+		f.Add(testutil.SV7Uncounted(raw))
+	}
 	// Behind a leading tag whose size runs past the data or into the stream,
 	// and one holding a copy of the stream's head, padded or right ahead of
 	// it, or the whole stream; and a stream cut short ahead of a stub of its
@@ -48,6 +67,28 @@ func FuzzDemux(f *testing.F) {
 		f.Add(tagBehindJunk(f, name))
 		f.Add(footerIntoFirstFrame(f, name))
 	}
+	// A raw-PCM placeholder ahead of fewer frames and a trailer, and cut
+	// short; a block cut where its last frame ends past the bytes left; a
+	// block whose raised size swallows the rest of the stream.
+	rawPlaceholder := withHeader(fixture(f, "stdout-pipe-300-sv7.mpc"), 75*44100, 1152)
+	f.Add(rawPlaceholder)
+	f.Add(rawPlaceholder[:len(rawPlaceholder)*2/3])
+	f.Add(producer(f, "sv8-cut-overrun.mpc"))
+	// An uncounted stream cut 8 bits into the count behind its last frame.
+	f.Add(buildSV7(sv7Header{maxBand: 20, gapless: true, last: 1152},
+		[]sv7Frame{randomFrame(1, 100), randomFrame(2, 100), randomFrame(3, 76)}, 300, nil)[:68])
+	// A tagged pipe output; one whose count ends a word, cut into its zero
+	// word; a quiet tail behind a tag, and behind zeros.
+	f.Add(slices.Concat(fixture(f, "stdout-pipe-300-sv7.mpc"), apeTag(f, "Piped")))
+	f.Add(fixture(f, "aligned-count-sv7.mpc")[:6464+2])
+	q := fixture(f, "quiet-tail-sv7.mpc")
+	f.Add(slices.Concat(q, footerOnlyTag("A")))
+	f.Add(slices.Concat(q, make([]byte, 5)))
+	// One cut behind a count past 671, short of its decay frame.
+	decay := randomFrame(4, 120)
+	f.Add(buildSV7(sv7Header{maxBand: 20, gapless: true, last: 1152},
+		[]sv7Frame{randomFrame(1, 100), randomFrame(2, 100), randomFrame(3, 36)}, 700, &decay)[:64])
+	f.Add(raisedSize(f, fixture(f, "seek-pns.mpc"), 3))
 	f.Add(buildSV8(sv8Packet("SH", shPayload(sv8Header{count: 3000, freq: 0, maxBand: 20, channels: 2, blockPwr: 0}))))
 	f.Add(buildSV8(sv8Packet("SH", shPayload(sv8Header{count: 0, freq: 1, maxBand: 31, channels: 1, blockPwr: 14})), sv8Packet("AP", apBlock(30)), sv8Packet("SE", nil)))
 	f.Add(buildSV7(sv7Header{frames: 2, maxBand: 20, gapless: true, last: 700}, []sv7Frame{randomFrame(1, 100), randomFrame(2, 50)}, 700, nil))

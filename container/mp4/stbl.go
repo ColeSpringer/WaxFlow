@@ -66,6 +66,13 @@ type sampleTable struct {
 	short     int64
 	shortDur  int64
 	truncated int64
+
+	// lastTrim is what the table's last sample decodes past the duration the
+	// table gives it (endTrim): the end trim of a writer that states it there
+	// rather than in an edit list. 0 for a table cut short, whose last sample
+	// is not the stream's. lastTicks is that sample's stts delta, in ticks.
+	lastTrim  int64
+	lastTicks int64
 }
 
 // The Layer III seek backoff, container/mpa's rule restated for a sample
@@ -595,6 +602,7 @@ func (d *Demuxer) buildTimeBase(st *sampleTable, stts []sttsEntry, timescale, ra
 		}
 		count := min(e.count, st.total-sample)
 		ticks += count * e.delta
+		st.lastTicks = e.delta // the extension below carries the last run on
 		delta := e.delta
 		if rescale {
 			delta = rescaleTicks(e.delta, rate, timescale)

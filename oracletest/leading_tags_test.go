@@ -29,6 +29,7 @@ import (
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/mpa"
 	"github.com/colespringer/waxflow/format"
+	"github.com/colespringer/waxflow/internal/testutil"
 )
 
 // syncsafe is n as a sync-safe integer.
@@ -109,6 +110,7 @@ func leadCells(t *testing.T) ([]leadStream, []leadCell) {
 		{"ape", repoFile(t, "testdata", "sine-s16.ape"), nil},
 		{"musepack SV8", repoFile(t, "testdata", "sine-s16.mpc"), nil},
 		{"musepack SV7", repoFile(t, "testdata", "noise-s16.mpc"), nil},
+		{"musepack SV7, uncounted", testutil.SV7Uncounted(repoFile(t, "testdata", "noise-s16.mpc")), nil},
 		{"ogg vorbis", repoFile(t, "container", "ogg", "testdata", "golden-vorbis.ogg"), nil},
 		{"ogg opus", repoFile(t, "container", "ogg", "testdata", "golden-opus.opus"), nil},
 		{"ogg flac", repoFile(t, "testdata", "sine-s16.oga"), nil},

@@ -2,6 +2,7 @@ package waxflow_test
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/colespringer/waxflow"
@@ -163,7 +164,9 @@ func TestCompressedInMP4Probe(t *testing.T) {
 // FRAME, tens of thousands a second, and nothing writes one. An ADPCM sample
 // is a block of 64 frames, so its trun is an ordinary size and ffmpeg writes
 // exactly this file for `-movflags empty_moov`. The movie has no sample table
-// to state a length, so the comparison is against ffmpeg's whole decode.
+// to state a length; its last trun duration ends the timeline inside the last
+// block, as the progressive table's short final stts run does, so the decode
+// stops there and ffmpeg's, which plays the block whole, runs on by under one.
 //
 // The seek is the other half: this codec carries its predictor across blocks,
 // so the landing has to be the stream's head here as it is in a progressive
@@ -181,12 +184,17 @@ func TestFragmentedIMA4MatchesFFmpeg(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer audio.Put(got)
-	ref := testutil.FFmpegDecodeS32(t, repoPath("container", "mp4", "testdata", name))
+	path := repoPath("container", "mp4", "testdata", name)
+	ref := testutil.FFmpegDecodeS32(t, path)
 	ours := testutil.Interleave(got)
-	if len(ours) != len(ref) {
-		t.Fatalf("we decode %d samples, ffmpeg %d", len(ours), len(ref))
+	if want := int(math.Round(testutil.FFprobeFormatDuration(t, path) * float64(got.Fmt.Rate))); got.N != want {
+		t.Errorf("we decode %d frames, the container's own length is %d", got.N, want)
 	}
-	if i := testutil.DiffI32(ours, ref); i != -1 {
+	if excess, block := len(ref)-len(ours), 64*got.Fmt.Channels; excess <= 0 || excess >= block {
+		t.Fatalf("we decode %d samples and ffmpeg %d; ffmpeg's whole last block must run past ours by under one block of %d",
+			len(ours), len(ref), block)
+	}
+	if i := testutil.DiffI32(ours, ref[:len(ours)]); i != -1 {
 		t.Errorf("sample %d differs from ffmpeg", i)
 	}
 

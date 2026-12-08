@@ -21,7 +21,7 @@ import (
 // RemuxVersion is the remux rung's term in the ADR-0004 cache key, beside its
 // container's MuxerVersion. Bump it for a change to what the rung synthesizes
 // from the input track, such as the gapless trailer, rather than to framing.
-const RemuxVersion = "remux-6"
+const RemuxVersion = "remux-7"
 
 // RemuxPlan describes what a remux would produce, computed from the source
 // track's headers alone. It embeds TranscodePlan so a consumer reads one shape
@@ -74,10 +74,11 @@ func remuxRow(track container.Track, format string) (*output, error) {
 // PlanRemux reports whether opts can be served by rewriting track's container
 // around its existing packets, and how: the ladder's middle rung (ADR-0013).
 // The output row's codec must match the track's, no option may transform
-// samples, the destination muxer must accept the track (its TrackFits), and
-// the track's trims must be ones that muxer can write, except that a front
-// or end trim to a container with no gapless signalling (ADTS) is dropped,
-// as a transcode drops its own.
+// samples, the destination muxer must accept the track (its TrackFits), the
+// track may chain no streams on behind its first (container.Track.Chained),
+// and the track's trims must be ones that muxer can write, except that a
+// front or end trim to a container with no gapless signalling (ADTS) is
+// dropped, as a transcode drops its own.
 //
 // A request the rung cannot serve returns (nil, nil), and the caller falls
 // through to a transcode. An error means the request is wrong for every rung
@@ -108,7 +109,9 @@ func (e *Engine) planRemux(track container.Track, opts TranscodeOptions, segment
 		return nil, nil, err
 	}
 	containerName, out := row.containerName(fm), copyDest(row, fm, segmented)
-	if !copies || !gaplessSurvives(track) {
+	if !copies || !gaplessSurvives(track) || track.Chained > 0 {
+		// A stream chained on opens with its own codec configuration, which
+		// no muxer carries (container.Track.Chained).
 		return nil, nil, nil
 	}
 	if track.Codec == codec.Vorbis && track.Delay > 0 && !isMatroska(out) {
@@ -654,9 +657,10 @@ func (e *Engine) Remux(ctx context.Context, src container.Source, hint string, d
 // On a dst the muxer cannot patch, a declared length nothing checked is
 // confirmed by walking the source first, as the transcode rung does. A source
 // whose trims ride on its packets (container.Track.TrimsUnread) and that
-// declares no delay is walked first too for the fragmented MP4 muxer, which
-// states an end trim only in the length its Begin writes, unless the caller
-// hands in a measurement that read them (WithMeasured).
+// declares no delay, or no length beside its delay (an estimate counts as
+// none on such a dst), is walked first too for the fragmented MP4 muxer,
+// which states an end trim only in the length its Begin writes, unless the
+// caller hands in a measurement that read them (WithMeasured).
 func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, track container.Track,
 	dst io.Writer, opts TranscodeOptions, run ...RunOption) (*TranscodeResult, error) {
 	x := newRunConfig(run)
@@ -692,8 +696,10 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 	// The end trim has to be in hand before Begin for this muxer to state
 	// it, and a source that keeps its trims on its packets has not read one.
 	// The caller's measurement has it, or a walk reads it. With none, or one
-	// beside a trim inside the run, the copy runs as it was planned.
-	if fm.trimByLength && unreadEndTrim(track) {
+	// beside a trim inside the run, the copy runs as it was planned. On a dst
+	// that cannot be patched an estimated length is no length either (the
+	// projection drops it), so such a source is walked whatever its delay.
+	if fm.trimByLength && (unreadEndTrim(track) || !patchable && track.TrimsUnread && track.SamplesAdvisory) {
 		measured, ok := track, false
 		if x.measured != nil {
 			measured = adoptMeasured(track, *x.measured)
@@ -863,10 +869,12 @@ func measuredSource(ctx context.Context, demux container.Demuxer, track containe
 }
 
 // unreadEndTrim reports whether t may end in a trim nothing has read: its
-// trims ride on its packets, it declares no delay, and its codec has a trim
-// to state (gaplessSurvives).
+// trims ride on its packets, it declares no delay or no length beside its
+// delay, and its codec has a trim to state (gaplessSurvives). A delay with
+// no length is ffmpeg's +delay_moov fragmented MP4, whose end trim a copy can
+// state only in a length a walk has counted.
 func unreadEndTrim(t container.Track) bool {
-	return t.TrimsUnread && t.Delay == 0 && gaplessSurvives(container.Track{Codec: t.Codec, Padding: 1})
+	return t.TrimsUnread && (t.Delay == 0 || t.Samples < 0) && gaplessSurvives(container.Track{Codec: t.Codec, Padding: 1})
 }
 
 // walkedTrack walks demux and returns its track id as the walk left it; ok
@@ -988,6 +996,11 @@ func copyPackets(ctx context.Context, demux container.Demuxer, track int, perPac
 		}
 		if mp3Frames && mp3.FreeFormatHead(pkt.Data) {
 			return copiedRun{}, freeFormatRefusal(pkt.PTS)
+		}
+		if pkt.Config != nil {
+			// The plans decline a track with streams chained on.
+			return copiedRun{}, waxerr.New(waxerr.CodeInternal, fmt.Sprintf(
+				"waxflow: a copy met a stream chained on at sample %d", pkt.PTS))
 		}
 		if pkt.Lost > 0 {
 			// Damage took these samples, and a decode delivers them as

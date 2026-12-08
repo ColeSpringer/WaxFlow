@@ -20,6 +20,7 @@ package mpc
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"hash/crc32"
 
@@ -44,8 +45,8 @@ const (
 	// buffer is smaller than that, which says how far real frames sit below it.
 	maxFrameBits = 40960
 	// maxBlockFrames is the most frames an SV8 block can hold: the header's
-	// exponent runs to 14, and `mpcenc --num_frames 7` writes exactly that,
-	// which is a 7.1-minute block at 44.1 kHz.
+	// exponent runs to 14, as mpcenc's --num_frames runs to 7 (4^7 frames,
+	// its --longhelp), which is a 7.1-minute block at 44.1 kHz.
 	maxBlockFrames = 1 << musepack.MaxBlockPwr
 	// maxBlockBytes bounds one SV8 audio block: the frame maximum times the
 	// block maximum. A block is buffered whole, so the bound is the legitimate
@@ -80,9 +81,11 @@ const (
 // FindStart returns the offset of the first stream start window holds, each
 // confirmed the way the demuxer reads it: "MPCK" with the stream header
 // packet behind it, whose checksum holds, or an SV7 magic whose header states
-// frames, a band count and a last-frame length the format allows and whose
-// first two frame lengths are ones a frame can have. It is how a stream
-// behind stray bytes is told from the same letters in them.
+// a band count and a last-frame length the format allows and whose first two
+// frame lengths, or one where it counts one, are ones a frame can have. A
+// header that counts no frames is confirmed by its first two, as the demuxer
+// walks it. It is how a stream behind stray bytes is told from the same
+// letters in them.
 func FindStart(window []byte) (int, bool) {
 	for i := 0; ; i++ {
 		j := bytes.Index(window[i:], []byte("MP"))
@@ -124,11 +127,11 @@ func startsSV7(b []byte) bool {
 	frames := binary.LittleEndian.Uint32(b[4:])
 	maxBand := binary.LittleEndian.Uint32(b[8:]) >> 24 & 0x3F
 	last := binary.LittleEndian.Uint32(b[20:]) >> 20 & 0x7FF
-	if frames == 0 || maxBand < 1 || maxBand > musepack.MaxBands-1 || last > musepack.FrameLength {
+	if maxBand < 1 || maxBand > musepack.MaxBands-1 || last > musepack.FrameLength {
 		return false
 	}
 	pos := int64(sv7FirstFrame)
-	for range min(frames, 2) {
+	for range cmp.Or(min(frames, 2), 2) {
 		n, ok := sv7BitsIn(b, pos, 20)
 		if !ok || n < minFrameBits || n > maxFrameBits {
 			return false

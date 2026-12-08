@@ -359,8 +359,9 @@ func validateCutSpans(track container.Track, spans []Span) error {
 }
 
 // cutHeaders asks the cut's own questions that need no packet grid: the
-// spans, the codec allowlist, the head-only rule and the Delay bound. An
-// invalid span errors; the rest decline with CodeUnsupportedFormat.
+// spans, the codec allowlist, the head-only rule, the streams chained on and
+// the Delay bound. An invalid span errors; the rest decline with
+// CodeUnsupportedFormat.
 func cutHeaders(track container.Track, spans []Span) error {
 	if err := validateCutSpans(track, spans); err != nil {
 		return err
@@ -373,6 +374,10 @@ func cutHeaders(track container.Track, spans []Span) error {
 	}
 	if cc.headRefusal != "" && spans[0].From > 0 {
 		return waxerr.New(waxerr.CodeUnsupportedFormat, cc.headRefusal)
+	}
+	if track.Chained > 0 {
+		return waxerr.New(waxerr.CodeUnsupportedFormat,
+			"waxflow: this source chains streams that each open with their own codec configuration, which a copy cannot carry, so it cannot be cut without re-encoding")
 	}
 	// The Delay is an addend the container declared, so a bad one declines
 	// (the transcode decodes what it can) where a bad span errors. See
@@ -671,7 +676,8 @@ func computeCut(track container.Track, opts TranscodeOptions, spans []Span, grid
 
 // adoptMeasured overlays measured's length and per-packet trims (see
 // container.Track.MidPadding) onto a fresh header open, and the free-format
-// frames its walk may have met (container.Track.FreeFormat). A measured track
+// frames and the links its walk may have met (container.Track.FreeFormat,
+// container.Track.Chained). A measured track
 // whose Samples is negative or advisory, or whose trims are unread, measured
 // nothing, and track comes back as it was. Plan and run both read through
 // this, so their windows, trailer and init segment agree.
@@ -683,6 +689,7 @@ func adoptMeasured(track, measured container.Track) container.Track {
 	track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
 	track.TrimsUnread = false
 	track.FreeFormat = track.FreeFormat || measured.FreeFormat
+	track.Chained = max(track.Chained, measured.Chained)
 	return track
 }
 

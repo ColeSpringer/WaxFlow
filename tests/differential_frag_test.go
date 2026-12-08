@@ -206,9 +206,13 @@ func TestHybridFragmentedMP4DecodesWhole(t *testing.T) {
 		}
 	})
 
+	// The length is the presentation's, ffprobe's duration: ffmpeg states the
+	// end trim as the last sample's short duration and decodes that frame
+	// whole, so its decode runs past ours by the trim, less than one frame.
 	t.Run("aac lossy", func(t *testing.T) {
+		const rate = 44100
 		path := filepath.Join(t.TempDir(), "hybrid.mp4")
-		testutil.FFmpegGenerateDuration(t, path, 6, 44100, 1, "aac",
+		testutil.FFmpegGenerateDuration(t, path, 6, rate, 1, "aac",
 			"-b:a", "128k", "-frag_duration", "1000000", "-movflags", "+frag_keyframe")
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -216,8 +220,12 @@ func TestHybridFragmentedMP4DecodesWhole(t *testing.T) {
 		}
 		ours := decodeFacadeS32(t, e, raw)
 		ref := testutil.FFmpegDecodeS32(t, path)
-		if len(ours) != len(ref) {
-			t.Errorf("decoded %d samples, ffmpeg %d", len(ours), len(ref))
+		presentation := int(math.Round(testutil.FFprobeFormatDuration(t, path) * rate))
+		if len(ours) != presentation {
+			t.Errorf("decoded %d samples, the presentation is %d", len(ours), presentation)
+		}
+		if over := len(ref) - len(ours); over < 0 || over >= 1024 {
+			t.Errorf("decoded %d samples, ffmpeg %d: ffmpeg's whole last frame runs past ours by its trim, under one frame", len(ours), len(ref))
 		}
 	})
 }
@@ -237,24 +245,19 @@ func fragmentedAAC(t *testing.T, rate int) (string, []byte) {
 	return path, raw
 }
 
-// TestFragmentedLengthWalkedAndNot is a decision stated as a test, not a
-// surprise found in one. A fragmented AAC file whose head declares a length
-// gives two numbers, and both are right by the length contract:
-//
-//   - Walked, it delivers the presentation the container describes, which is
-//     the truns' sum and what ffprobe prints. That is what a cold /stream, a
-//     transcode to a pipe and HLS all get, because each walks first.
-//   - Un-walked, it delivers whole access units, which over-produce past the
-//     last trun's short duration. A declared count does not cap a decode
-//     (format.rawEndFor's rule for a sample table), so a plain open-and-read
-//     or a transcode to a seekable file gets that instead.
+// TestFragmentedLengthWalkedOrNot: a fragmented AAC file whose head declares
+// a length delivers one number, whether the read walked first or not: the
+// presentation the container describes, which is the truns' sum and what
+// ffprobe prints. That is what a cold /stream, a transcode to a pipe and HLS
+// get, because each walks first, and what a plain open-and-read or a
+// transcode to a seekable file gets without one.
 //
 // ffmpeg writes the final AAC sample's trun duration as the remaining
-// presentation time rather than a whole AU, which is where the difference
-// comes from; the progressive sample table has the same oddity by the same
-// rule. Closing it means the reader stating a per-packet trim, which puts mp4
-// in front of the copy rungs' mid-trim rules; that is a separate design.
-func TestFragmentedLengthWalkedAndNot(t *testing.T) {
+// presentation time rather than a whole AU, and the decoder emits the whole
+// AU. The reader delivers that sample as the AU it decodes to with the rest
+// as its end trim (container.Packet.Padding), so a read that never walked
+// stops where a walked one does. It used to deliver whole AUs, past the walk.
+func TestFragmentedLengthWalkedOrNot(t *testing.T) {
 	testutil.FFmpeg(t)
 	e := waxflow.New()
 	const rate = 44100
@@ -287,17 +290,14 @@ func TestFragmentedLengthWalkedAndNot(t *testing.T) {
 		}
 	}
 
-	walked, plain := read(true), read(false)
 	presentation := int64(math.Round(testutil.FFprobeFormatDuration(t, path) * rate))
-	if walked != presentation {
-		t.Errorf("a walked read delivered %d samples, ffprobe's duration is %d", walked, presentation)
+	if presentation%1024 == 0 {
+		t.Fatalf("the presentation is %d samples, a whole number of AUs; this cell needs a short last AU", presentation)
 	}
-	if plain <= walked {
-		t.Errorf("an un-walked read delivered %d, not more than the walked %d; this file's last access "+
-			"unit over-produces past its trun duration and the two numbers are the point", plain, walked)
-	}
-	if plain%1024 != 0 {
-		t.Errorf("an un-walked read delivered %d samples, not a whole number of 1024-sample AUs", plain)
+	for _, walk := range []bool{true, false} {
+		if got := read(walk); got != presentation {
+			t.Errorf("a read (walked %v) delivered %d samples, ffprobe's duration is %d", walk, got, presentation)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/trailer"
 )
 
 // The tag reader. A movie keeps tags in up to three stores: the item list of
@@ -384,11 +385,12 @@ func decodeGnre(payload []byte) ([]tagValue, bool) {
 		if len(a.value) != 2 {
 			return nil, false
 		}
+		// The legacy gnre atom indexes the ID3v1 table from 1.
 		n := int(be16(a.value)) - 1
-		if n < 0 || n >= len(id3v1Genres) {
+		if n < 0 || n >= len(trailer.Genres) {
 			return nil, false
 		}
-		out = append(out, tagValue{"GENRE", id3v1Genres[n]})
+		out = append(out, tagValue{"GENRE", trailer.Genres[n]})
 	}
 	return out, true
 }

@@ -19,12 +19,12 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil/wmacount"
 )
 
-// v1v2Fixtures are the committed WMA v1/v2 files: the six here, the one the
+// v1v2Fixtures are the committed WMA v1/v2 files: the ten here, the one the
 // engine tests share, and the one Windows wrote.
-var v1v2Fixtures = []string{
+var v1v2Fixtures = append([]string{
 	"sine-wmav1.wma", "sine-wmav2.wma", "frag.wma", "tagged.wma", "mono-8k.wma", "chapters.wma",
 	"../../../testdata/sine-s16.wma", windowsFixture,
-}
+}, pipeFixtures...)
 
 // landingFor is the object a seek to target must land on: one before the
 // object that holds the target, so the decode has that object as run-up. The

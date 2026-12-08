@@ -1,6 +1,7 @@
 package ogg
 
 import (
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
 )
@@ -29,6 +30,10 @@ type mapping interface {
 
 	// parseHeader consumes one non-identification header packet.
 	parseHeader(pkt []byte) error
+
+	// format is the track format the identification packet states, once
+	// parseID has read it: what a later link of a chain has to match.
+	format() audio.Format
 
 	// isAudio reports whether pkt is an audio packet. In detect mode it finds
 	// the first audio packet; otherwise it validates the header/audio boundary.

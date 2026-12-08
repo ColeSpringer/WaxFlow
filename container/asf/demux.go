@@ -167,11 +167,15 @@ type Demuxer struct {
 	markerObject bool
 	markersOff   int64
 
-	sel             stream
-	streams         []stream
-	prerollMS       int64
+	sel       stream
+	streams   []stream
+	prerollMS int64
+	// playHNS and declaredPackets are the File Properties Object's play
+	// duration and packet count, zero where its Broadcast flag says the
+	// writer could not fill them in; broadcast records that it did.
 	playHNS         uint64
 	declaredPackets uint64
+	broadcast       bool
 	encrypted       bool
 
 	// Data Object geometry. Packets are fixed size, so packet i begins at
@@ -854,6 +858,7 @@ const (
 	fpDataPackets = 32
 	fpPlayDur     = 40
 	fpPreroll     = 56
+	fpFlags       = 64
 	fpMinPacket   = 68
 	fpMaxPacket   = 72
 	fpLen         = 80
@@ -870,6 +875,18 @@ func (d *Demuxer) parseFileProperties(b []byte, off int64) error {
 		return err
 	}
 	d.declaredPackets = le.Uint64(b[fpDataPackets:])
+	if le.Uint32(b[fpFlags:])&flagBroadcast != 0 {
+		// A writer that cannot seek back sets the flag, and the specification
+		// makes the play duration, the packet counts and the Data Object's
+		// size invalid under it, true values included: ffmpeg writing to a
+		// pipe leaves the duration at the pre-roll and the counts at zero.
+		// Only a WMA v1/v2 walk counts a length back; every other codec's
+		// stays unknown while the read delivers every packet.
+		d.broadcast = true
+		d.playHNS, d.declaredPackets = 0, 0
+		d.note(off+fpFlags, "the Broadcast flag is set, so the header states no length or packet count: "+
+			"the packets are read to the end of the data, and the length is unknown unless a WMA v1/v2 walk counts it")
+	}
 	minPkt, maxPkt := le.Uint32(b[fpMinPacket:]), le.Uint32(b[fpMaxPacket:])
 	if minPkt != maxPkt {
 		// The spec requires the two to agree in a file; they differ only in a
@@ -963,7 +980,7 @@ func (d *Demuxer) checkErrorCorrection(b []byte, off int64, number int, tsLen in
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every track. Bump it for a change that makes the demuxer deliver other
 // samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "asf-demux-4"
+const DemuxerVersion = "asf-demux-5"
 
 // selectStream picks the audio stream to decode and wires the track. A file
 // with no decodable stream is refused by name: the codec table exists so a
@@ -1136,6 +1153,10 @@ func (d *Demuxer) parseData(off int64) error {
 	end := d.size
 	size := le.Uint64(b[16:])
 	switch {
+	case d.broadcast && (size <= dataObjectLen || size > uint64(d.size-off)):
+		// The field is invalid under the flag, so it is a size only where it
+		// holds packets inside the file: ffmpeg writing to a pipe leaves the
+		// object's own 50 bytes there.
 	case size >= dataObjectLen && size <= uint64(d.size-off):
 		end = off + int64(size)
 	case size != 0:
@@ -1149,6 +1170,9 @@ func (d *Demuxer) parseData(off int64) error {
 		d.packets = avail / d.packetLen
 	}
 	want := le.Uint64(b[40:])
+	if d.broadcast {
+		want = 0 // invalid under the flag
+	}
 	if want == 0 {
 		// A live capture leaves the Data Object's count at zero; the File
 		// Properties Object states the same claim independently.

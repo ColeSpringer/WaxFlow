@@ -17,6 +17,7 @@ import (
 	"github.com/colespringer/waxflow/container/internal/codecname"
 	"github.com/colespringer/waxflow/container/internal/diag"
 	"github.com/colespringer/waxflow/container/internal/mpegframes"
+	"github.com/colespringer/waxflow/container/internal/trailer"
 	"github.com/colespringer/waxflow/container/internal/waveformat"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -25,7 +26,13 @@ var (
 	_ container.Demuxer = (*Demuxer)(nil)
 	_ container.Seeker  = (*Demuxer)(nil)
 	_ container.Warner  = (*Demuxer)(nil)
+	_ container.Tagger  = (*Demuxer)(nil)
 )
+
+// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// by every track. Bump it for a change that makes the demuxer deliver other
+// samples or tags for a file that has not changed.
+const DemuxerVersion = "riff-demux-2"
 
 // Hostile-input caps (ADR-0005 invariants). A legitimate WAV holds a
 // handful of chunks; parsing stops long before any pathological count.
@@ -47,6 +54,8 @@ type Demuxer struct {
 	// truncated is how far the headers' claims run past the data the file
 	// holds (container.Truncated).
 	truncated int64
+	// tags are the fields of an ID3v1 tag behind the RIFF chunk.
+	tags map[string][]string
 }
 
 // NewDemuxer parses the headers of a WAV source. The returned Demuxer
@@ -117,6 +126,13 @@ func (d *Demuxer) parse() error {
 		return malformed("not a RIFF/WAVE file")
 	}
 	rf64 := string(head[:4]) == idRF64 || string(head[:4]) == idBW64
+	// stated is where the RIFF chunk ends by its own size, where it states
+	// one: RF64's is in ds64. No chunk lies past it, and an ID3v1 tag there is
+	// one a tagger appended.
+	stated := int64(math.MaxInt64)
+	if n := le.Uint32(head[4:]); !rf64 && n != 0 && n != size32Unknown {
+		stated = 8 + int64(n)
+	}
 
 	var (
 		ds64DataSize    uint64
@@ -136,6 +152,15 @@ func (d *Demuxer) parse() error {
 	for chunks := 0; off+8 <= size; chunks++ {
 		if chunks >= maxChunks {
 			return malformed("more than %d chunks", maxChunks)
+		}
+		if off >= stated && size-off == trailer.ID3v1Len {
+			tagged, err := d.readID3v1(off)
+			if err != nil {
+				return err
+			}
+			if tagged {
+				break
+			}
 		}
 		var hdr [8]byte
 		if err := container.ReadFull(d.src, hdr[:], off); err != nil {
@@ -158,6 +183,9 @@ func (d *Demuxer) parse() error {
 			var p [ds64Payload]byte
 			if err := container.ReadFull(d.src, p[:], off+8); err != nil {
 				return container.ShortRead("wav: reading ds64", err)
+			}
+			if n := le.Uint64(p[:]); n != 0 && n <= math.MaxInt64-8 {
+				stated = 8 + int64(n)
 			}
 			ds64DataSize = le.Uint64(p[8:])
 			ds64SampleCount = le.Uint64(p[16:])
@@ -381,8 +409,23 @@ func (d *Demuxer) parse() error {
 		SamplesExact:   exact,
 		SourceBitDepth: wf.sourceBits,
 		Default:        true,
+		DemuxerVersion: DemuxerVersion,
 	}
 	return nil
+}
+
+// readID3v1 reads the 128 bytes at off, the last in the file, as an ID3v1
+// tag, the file's tags where they are one, and reports whether they are.
+func (d *Demuxer) readID3v1(off int64) (bool, error) {
+	var b [trailer.ID3v1Len]byte
+	if err := container.ReadFull(d.src, b[:], off); err != nil {
+		return false, container.ShortRead("wav: reading trailing tag", err)
+	}
+	tags, ok := trailer.ReadID3v1(b[:])
+	if ok && len(tags) > 0 {
+		d.tags = tags
+	}
+	return ok, nil
 }
 
 // refuseWavPack refuses a data chunk holding a WavPack stream. WavPack before
@@ -692,6 +735,7 @@ func (d *Demuxer) startMPEG(wf waveFormat, dataOff, dataBytes, factSamples int64
 		// number and is not compared against it.
 		SamplesAdvisory: advisory,
 		Default:         true,
+		DemuxerVersion:  DemuxerVersion,
 	}
 	return nil
 }
@@ -751,6 +795,14 @@ func (d *Demuxer) Tracks() []container.Track { return []container.Track{d.track}
 
 // Warnings returns damage tolerated during parsing.
 func (d *Demuxer) Warnings() []container.Warning { return d.log.List() }
+
+// Tags returns the fields of an ID3v1 tag behind the RIFF chunk, under
+// canonical uppercase keys: nil with none. It is the floor WaxFlow puts under
+// every legacy block: the tag library does not read this one, and the fold
+// adds a key only where the mapper's tags hold none, as cli/label's
+// legacyFloor carries what an MP3's lone ID3v1 tag holds. As with any legacy
+// block, a value a tagger cleared from the main tags comes back from it.
+func (d *Demuxer) Tags() map[string][]string { return d.tags }
 
 // DamageCount implements container.Damaged.
 func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }

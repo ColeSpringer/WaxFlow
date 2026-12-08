@@ -269,7 +269,7 @@ func oldFormatStream(t *testing.T) []byte {
 }
 
 // fixtureLocal reads a file of the package's own testdata.
-func fixtureLocal(t *testing.T, name string) []byte {
+func fixtureLocal(t testing.TB, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {

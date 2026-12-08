@@ -3,6 +3,7 @@ package waxflow_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -541,28 +542,44 @@ func TestSliceOpenSpanOfAnUnverifiedSourceEndsQuietly(t *testing.T) {
 }
 
 // TestSliceOpenSpanAllowsAnOverDeliveringSource: an open span is held against
-// a shortfall only, so an un-walked fragmented movie that delivers past its
-// walked measure (see TestFragmentedLengthWalkedAndNot) ends cleanly.
+// a shortfall only, so a source that delivers past its measure ends cleanly.
+// The source is a fragmented recording measured while it was being written,
+// two fragments in, and read once it had grown to four: the measure is exact
+// for what it counted, and the file has more.
 func TestSliceOpenSpanAllowsAnOverDeliveringSource(t *testing.T) {
-	testutil.FFmpeg(t)
 	const from = 1000
-	_, raw := fragmentedAAC(t, 44100)
+	raw, err := os.ReadFile(repoPath("container", "mp4", "testdata", "frag300-aac.m4a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moofs []int
+	for off, size := 0, 0; off+8 <= len(raw); off += size {
+		if size = int(binary.BigEndian.Uint32(raw[off:])); size < 8 {
+			t.Fatalf("a box of %d bytes at %d", size, off)
+		}
+		if string(raw[off+4:off+8]) == "moof" {
+			moofs = append(moofs, off)
+		}
+	}
+	if len(moofs) < 3 {
+		t.Fatalf("%d moofs, want at least three", len(moofs))
+	}
 	e := waxflow.New()
-	open := func() format.Media {
+	open := func(b []byte) format.Media {
 		t.Helper()
-		med, err := e.OpenStream(container.BytesSource(raw), "")
+		med, err := e.OpenStream(container.BytesSource(b), "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return med
 	}
-	first := open()
-	walked, err := waxflow.MeasureLength(t.Context(), first)
+	first := open(raw[:moofs[2]]) // the recording so far: whole fragments
+	measured, err := waxflow.MeasureLength(t.Context(), first)
 	first.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := measuredAs(t, open(), walked)
+	src := measuredAs(t, open(raw), measured)
 	sl, err := waxflow.Slice(src, from, waxflow.ToEnd)
 	if err != nil {
 		src.Close()

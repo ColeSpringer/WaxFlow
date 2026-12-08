@@ -43,6 +43,8 @@ func FuzzDemux(f *testing.F) {
 	f.Add(fixture(f, windowsFixture)[:30000])
 	// A lone object that delivers nothing.
 	f.Add(loneReservoir(f, 1))
+	// The Broadcast flag, whose packets run to the end of the file.
+	f.Add(fixture(f, "pipe-wmav2-stereo.wma"))
 	f.Add(guidHeader)
 	// Header children found by their own object headers, the descriptors
 	// that read as a flag and a number pair among them.

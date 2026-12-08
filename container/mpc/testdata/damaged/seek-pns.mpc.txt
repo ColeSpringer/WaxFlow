@@ -80,18 +80,19 @@ zero-middle seek 15552 refused malformed-input: musepack: frame carries a codewo
 zero-middle seek 23328 refused malformed-input: musepack: frame carries a codeword outside its Huffman book
 zero-middle seek warnings 0
 cut-tail file 1889 bytes: the last 100 bytes cut
-cut-tail open samples=27167 exact=true
-cut-tail packets 6
+cut-tail open samples=29471 exact=true
+cut-tail packets 7
 cut-tail p0 0 4608 d44ea335
 cut-tail p1 4608 4608 b7080d6e
 cut-tail p2 9216 4608 df29557b
 cut-tail p3 13824 4608 17ac3da3
 cut-tail p4 18432 4608 81d83b1e
 cut-tail p5 23040 4608 1b46c523
+cut-tail p6 27648 2304 16033a98
 cut-tail warnings 3
-cut-tail w0 damage at 1782: 107 trailing bytes are not a whole packet, dropped
+cut-tail w0 damage at 1782: audio block 6 is cut short: 103 of its 189 bytes are present
 cut-tail w1 damage at 1889: the stream has no end marker
-cut-tail w2 damage at 1889: the header declares 30000 samples in 7 blocks but only 6 blocks are present, delivering 27167
+cut-tail w2 damage at 1889: the header declares 30000 samples in 27 frames but only 26 whole frames are present, delivering 29471
 cut-tail seek 7776 landed 4608, then 4608 4608 01e08ffb
 cut-tail seek 15552 landed 13824, then 13824 4608 31743215
 cut-tail seek 23328 landed 18432, then 18432 4608 93986a51

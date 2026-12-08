@@ -27,8 +27,9 @@ import (
 )
 
 // The committed .mpc fixtures are regenerated with the reference encoders; see
-// fixturegen_test.go.
+// fixturegen_test.go, and fixturegen_sv8_test.go for the SV8 producer shapes.
 //go:generate go test -tags mpcfixtures -run ^TestGenerateFixtures$ -count=1
+//go:generate go test -tags mpcfixtures -run ^TestGenerateSV8Producers$ -count=1
 
 // Version is the decoder's cache-key version constant (ADR-0004): bump on any
 // change that alters decoded samples.

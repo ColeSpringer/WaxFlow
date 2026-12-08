@@ -9,8 +9,8 @@ import (
 )
 
 // TestUnreadEndTrimAsksOnlyWhatMayHideOne: the copy looks for an end trim
-// only on a track whose trims ride on its packets, unread, with no delay and
-// a codec that has a trim to state.
+// only on a track whose trims ride on its packets, unread, with no delay or
+// no length beside its delay, and a codec that has a trim to state.
 func TestUnreadEndTrimAsksOnlyWhatMayHideOne(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -28,6 +28,21 @@ func TestUnreadEndTrimAsksOnlyWhatMayHideOne(t *testing.T) {
 		{"Matroska FLAC", codec.FLAC, 0, true, false},
 	} {
 		tr := container.Track{Codec: tc.codec, Delay: tc.delay, TrimsUnread: tc.unread}
+		if got := unreadEndTrim(tr); got != tc.want {
+			t.Errorf("%s: unreadEndTrim = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A delay beside no length: ffmpeg's +delay_moov fragmented MP4, whose
+	// end trim a copy states only in a length a walk has counted.
+	for _, tc := range []struct {
+		name    string
+		samples int64
+		want    bool
+	}{
+		{"fragmented MP4 AAC with a delay and no length", -1, true},
+		{"fragmented MP4 AAC with a delay and a length", 44100, false},
+	} {
+		tr := container.Track{Codec: codec.AACLC, Delay: 1024, Samples: tc.samples, TrimsUnread: true}
 		if got := unreadEndTrim(tr); got != tc.want {
 			t.Errorf("%s: unreadEndTrim = %v, want %v", tc.name, got, tc.want)
 		}

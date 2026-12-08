@@ -135,7 +135,7 @@ func TestRollbackDropsWhatFollowsTheMark(t *testing.T) {
 func TestDemuxersExportNoDiagnosticsMutators(t *testing.T) {
 	allowed := map[string][]string{
 		"adts":  {"DamageCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "Walk", "Walked", "Warnings"},
-		"aiff":  {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
+		"aiff":  {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"apen":  {"DamageCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Warnings"},
 		"asf":   {"Chapters", "DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "Walk", "Walked", "Warnings"},
 		"flacn": {"DamageCount", "ReadPacket", "SeekSample", "Tracks", "TruncatedSamples", "Warnings"},
@@ -143,8 +143,8 @@ func TestDemuxersExportNoDiagnosticsMutators(t *testing.T) {
 		"mp4":   {"Brands", "Chapters", "DamageCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"mpa":   {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"mpc":   {"Chapters", "DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Warnings"},
-		"ogg":   {"DamageCount", "MeasureSamples", "ReadPacket", "SeekSample", "Tracks", "TruncatedSamples", "Warnings"},
-		"riff":  {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
+		"ogg":   {"DamageCount", "IndexSnapshot", "KeepsIndex", "MeasureSamples", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
+		"riff":  {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"wv":    {"DamageCount", "MeasureSamples", "ReadPacket", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Warnings"},
 	}
 	embeds := map[string][]string{"mka": {"readerState"}}

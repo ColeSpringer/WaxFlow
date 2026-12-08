@@ -4,13 +4,14 @@ package oracletest
 // demuxer counts. On a mapper-wired route both readers speak for one file,
 // and a consumer that takes its duration from the tag library and its
 // samples from the engine sees the difference as a gap or a cut. waxlabel
-// v1.10.0 trims the delay and padding a LAME or Info header states, with a
-// frame count or without, counts the frames of a mixed-bitrate MP3 with no
-// such header and only the whole frames of one cut short, and measures files
-// joined end to end as the sum of each stream alone, which is what the engine
-// delivers; the rows are the raw shapes where the two have to count alike,
-// tagged, cut short and joined ones among them. Where they do not, the row
-// names the distance and its cause and fails when either side moves it.
+// v1.11.0 trims the delay and padding a LAME or Info header states, with a
+// frame count or without, counts the frames of an MP3 with no such header,
+// of one bitrate or several, and only the whole frames of one cut short, and
+// measures files joined end to end as the sum of each stream alone, which is
+// what the engine delivers; the rows are the raw shapes where the two have to
+// count alike, tagged, cut short and joined ones among them. Where they do
+// not, the row names the distance and its cause and fails when either side
+// moves it.
 
 import (
 	"bytes"
@@ -160,6 +161,7 @@ func TestWaxlabelAgreesRawStreamLength(t *testing.T) {
 	free := repoFile(t, "testdata", "freeformat.mp3")
 	mono := repoFile(t, "testdata", "sine-mono-cbr64.mp3")
 	untagged := repoFile(t, "testdata", "sine-untagged.mp3")
+	long := bytes.Repeat(untagged, 36) // about 300 KiB of frames with no header
 	cut := untagged[:len(untagged)-100]
 	vbrA := transcodeToBytes(t, stereo, 30000, waxflow.TranscodeOptions{Format: "mp3", VBR: true})
 	// Frames of several bitrates with no header, which both readers walk.
@@ -204,16 +206,17 @@ func TestWaxlabelAgreesRawStreamLength(t *testing.T) {
 		// their own: a stream with no trims behind one trimmed by its own.
 		{"mp3, frames joined onto a counted stream", "mp3", slices.Concat(cbr, cbr[mp3Frames(t, cbr)[1]:]), false, 0, ""},
 		// A file joined behind frames with no header: no byte count names
-		// the join, and the walk finds its metadata frame. Behind frames of
-		// another bitrate waxlabel walks them too.
+		// the join, and both walk the frames and find the joined file's
+		// metadata frame, behind frames of its bitrate or of another, tags
+		// between them or none: a cat of two rips, one with no header.
 		{"mp3, VBR file joined onto frames with no header", "mp3", slices.Concat(untagged, vbr), false, 0, ""},
-		// The deficit. The demuxer's count is the samples a decode of the
-		// file delivers; the distance is waxlabel's to close. Behind CBR
-		// frames with no header, one bitrate throughout, waxlabel divides the
-		// bytes by it and walks nothing: the joined file's metadata frame
-		// counted as audio and its trims not taken.
-		{"mp3, CBR file joined onto frames with no header", "mp3", slices.Concat(untagged, cbr), false, 74693878 * time.Nanosecond,
-			"waxlabel measures a headerless CBR run as bytes over bitrate, a file joined behind it untrimmed"},
+		{"mp3, CBR file joined onto frames with no header", "mp3", slices.Concat(untagged, cbr), false, 0, ""},
+		{"mp3, CBR file joined onto tagged frames with no header", "mp3", slices.Concat(untagged, v1, titleTag(nil, 0), cbr), false, 0, ""},
+		{"mp3, frames with no header joined behind a CBR file", "mp3", slices.Concat(cbr, untagged), false, 0, ""},
+		{"mp3, two tagged runs of frames with no header", "mp3", slices.Concat(untagged, v1, untagged, v1), false, 0, ""},
+		// Runs longer than the 64 KiB at each end that waxlabel once read of a
+		// stream with no header, a file joined in the middle.
+		{"mp3, CBR file joined between long runs of frames with no header", "mp3", slices.Concat(long, cbr, long), false, 0, ""},
 		// Free-format files: frames whose headers state no bit rate, as long
 		// as their headers stand apart (the witness counts are below).
 		{"mp3, free format", "mp3", free, false, 0, ""},

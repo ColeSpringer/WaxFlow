@@ -1,6 +1,7 @@
 package ogg
 
 import (
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/container"
@@ -61,6 +62,8 @@ func (m *flacMapping) parseHeader([]byte) error { return nil }
 
 func (m *flacMapping) isAudio(pkt []byte) bool { return flac.SyncOK(pkt) }
 
+func (m *flacMapping) format() audio.Format { return m.si.PCMFormat() }
+
 // finalizeTrack builds the track and settles its length against its frames
 // (flac.Settle): the span from the first frame's own position to the end of
 // the last whole frame in the file's tail, read off its header. Page granules
@@ -72,7 +75,7 @@ func (m *flacMapping) isAudio(pkt []byte) bool { return flac.SyncOK(pkt) }
 // stream starting at another granule moves the timeline its pages state, not
 // the audio.
 func (m *flacMapping) finalizeTrack(first firstPage, lastEnd func() int64, r reporter) (container.Track, error) {
-	f := m.si.PCMFormat()
+	f := m.format()
 	if err := f.Valid(); err != nil {
 		return container.Track{}, container.UnusableFormat("ogg", f, err)
 	}

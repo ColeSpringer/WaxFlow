@@ -261,9 +261,20 @@ func TestATagOfAWrongSizeLeavesTheStreamWhole(t *testing.T) {
 // bytes, which part from the stream's in its last unit.
 func TestAStaleHeadCopyInATagIsNoStream(t *testing.T) {
 	title := v2Text(3, "TIT2", "Tag Title")
-	for _, name := range [][]string{{"container", "adts", "testdata", "stereo.aac"}, {"testdata", "sine-cbr128.mp3"},
-		{"testdata", "sine-untagged.mp3"}, {"testdata", "sine-s16.wv"}} {
-		raw := readFixture(t, name...)
+	for _, c := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"stereo.aac", readFixture(t, "container", "adts", "testdata", "stereo.aac")},
+		{"sine-cbr128.mp3", readFixture(t, "testdata", "sine-cbr128.mp3")},
+		{"sine-untagged.mp3", readFixture(t, "testdata", "sine-untagged.mp3")},
+		{"sine-s16.wv", readFixture(t, "testdata", "sine-s16.wv")},
+		// Uncounted, the copy's frames chain to the end of its bytes, and the
+		// zeros behind them read as no trailer.
+		{"noise-s16.mpc, uncounted", testutil.SV7Uncounted(readFixture(t, "testdata", "noise-s16.mpc"))},
+		{"gapless-sv7.mpc, uncounted", testutil.SV7Uncounted(readFixture(t, "container", "mpc", "testdata", "gapless-sv7.mpc"))},
+	} {
+		raw := c.raw
 		_, want := samplesOf(t, raw, "", 0)
 		// The cuts of a grid, and the ones that once read wrong.
 		cuts := []int{507, 840, 1210, 1247, 2912, 7241}
@@ -278,7 +289,7 @@ func TestAStaleHeadCopyInATagIsNoStream(t *testing.T) {
 				for _, over := range []int{0, 500} {
 					file := slices.Concat(declaring(v2Tag(3, title, raw[:cut], make([]byte, zeros)), over), raw)
 					if got, err := samplesOrError(file); err != nil || !slices.Equal(got, want) {
-						t.Errorf("%s, a copy of %d bytes, %d zeros, %d over: %d samples (%v), other than the stream's own %d", name[len(name)-1], cut, zeros, over, len(got), err, len(want))
+						t.Errorf("%s, a copy of %d bytes, %d zeros, %d over: %d samples (%v), other than the stream's own %d", c.name, cut, zeros, over, len(got), err, len(want))
 					}
 				}
 			}

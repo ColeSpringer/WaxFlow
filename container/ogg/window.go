@@ -42,7 +42,7 @@ type window struct {
 }
 
 // newWindow is a window over src that holds nothing yet.
-func newWindow(src container.Source) window { return window{src: src, size: src.Size()} }
+func newWindow(src container.Source) *window { return &window{src: src, size: src.Size()} }
 
 func (w *window) end() int64 { return w.off + int64(len(w.buf)) }
 

@@ -168,6 +168,11 @@ func randomFrame(seed, n int) sv7Frame {
 // first, the first frame's length field at bit 200. tail < 0 omits the tail
 // field.
 func buildSV7(h sv7Header, frames []sv7Frame, tail int, decay *sv7Frame) []byte {
+	return buildSV7Of(h, len(frames), func(i int) sv7Frame { return frames[i] }, tail, decay)
+}
+
+// buildSV7Of is buildSV7 with n frames, frame i being frame(i).
+func buildSV7Of(h sv7Header, n int, frame func(i int) sv7Frame, tail int, decay *sv7Frame) []byte {
 	var w bitWriter
 	w.write(0, 32) // the magic's word, filled below
 	w.write(uint64(h.frames), 32)
@@ -204,8 +209,8 @@ func buildSV7(h sv7Header, frames []sv7Frame, tail int, decay *sv7Frame) []byte 
 			w.write(bitAt(f.bits, i), 1)
 		}
 	}
-	for _, f := range frames {
-		put(f)
+	for i := range n {
+		put(frame(i))
 	}
 	if tail >= 0 {
 		w.write(uint64(tail), 11)

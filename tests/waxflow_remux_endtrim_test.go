@@ -240,7 +240,11 @@ func TestRemuxNearAnUnprimedEndTrimKeepsCopying(t *testing.T) {
 		}
 	})
 	// A source that states no trim per packet reads the same bytes for either
-	// MP4 form: nothing walks it.
+	// MP4 form: nothing walks it. A fragmented MP4 states its end trim on its
+	// last packet (a short last duration), so it opens with its trims unread,
+	// and the copy to the fragmented form walks it where it declares no delay
+	// or no length beside one: an encode's own fragmented output, with its
+	// priming and its length in the edit list, is not walked.
 	copyOf := func(src []byte, opts waxflow.TranscodeOptions) []byte {
 		out, _, err := remuxTo(t, container.BytesSource(src), opts, true)
 		if err != nil {
@@ -248,29 +252,32 @@ func TestRemuxNearAnUnprimedEndTrimKeepsCopying(t *testing.T) {
 		}
 		return out
 	}
-	for name, src := range map[string][]byte{
-		"ADTS":                              adts,
-		"progressive MP4":                   remuxFixture(t, prog, 96000),
-		"fragmented MP4":                    remuxFixture(t, frag, 96000),
-		"progressive MP4 with no delay":     copyOf(adts, prog),
-		"fragmented MP4 with no delay":      copyOf(adts, frag),
-		"fragmented MP4 with the end trim":  copyOf(trimmed, frag),
-		"progressive MP4 with the end trim": copyOf(trimmed, prog),
+	for name, tc := range map[string]struct {
+		src            []byte
+		unread, walked bool
+	}{
+		"ADTS":                              {src: adts},
+		"progressive MP4":                   {src: remuxFixture(t, prog, 96000)},
+		"fragmented MP4":                    {src: remuxFixture(t, frag, 96000), unread: true},
+		"progressive MP4 with no delay":     {src: copyOf(adts, prog)},
+		"fragmented MP4 with no delay":      {src: copyOf(adts, frag), unread: true, walked: true},
+		"fragmented MP4 with the end trim":  {src: copyOf(trimmed, frag), unread: true, walked: true},
+		"progressive MP4 with the end trim": {src: copyOf(trimmed, prog)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if openedTrack(t, src).TrimsUnread {
-				t.Fatal("the track opens with its trims unread; only a container that states them per packet does")
+			if got := openedTrack(t, tc.src).TrimsUnread; got != tc.unread {
+				t.Fatalf("the track opens with TrimsUnread %v, want %v", got, tc.unread)
 			}
 			var read [2]int64
 			for i, opts := range []waxflow.TranscodeOptions{frag, prog} {
-				counted := &testutil.CountingSource{Src: container.BytesSource(src)}
+				counted := &testutil.CountingSource{Src: container.BytesSource(tc.src)}
 				if _, _, err := remuxTo(t, counted, opts, true); err != nil {
 					t.Fatal(err)
 				}
 				read[i] = counted.Bytes
 			}
-			if read[0] != read[1] {
-				t.Errorf("the copy to the fragmented form read %d bytes and the progressive %d: the source was walked", read[0], read[1])
+			if walked := read[0] > read[1]; walked != tc.walked || read[0] < read[1] {
+				t.Errorf("the copy to the fragmented form read %d bytes and the progressive %d; want it walked %v", read[0], read[1], tc.walked)
 			}
 		})
 	}
@@ -282,6 +289,62 @@ func TestRemuxNearAnUnprimedEndTrimKeepsCopying(t *testing.T) {
 				t.Error("the copy walked the source, which only the fragmented form needs")
 			}
 		})
+	}
+}
+
+// TestRemuxOfADelayMoovFragmentToAPipe: ffmpeg's +delay_moov fragmented MP4
+// states its priming in an edit list with no length, and its end trim as the
+// last sample's short duration. The fragmented muxer states an end trim only
+// in the length Begin writes, which a writer it cannot patch cannot have
+// fixed at End, so the copy walks the source first, delay or not, and plays
+// what the source plays. It used to play the last frame whole.
+func TestRemuxOfADelayMoovFragmentToAPipe(t *testing.T) {
+	raw, err := os.ReadFile(repoPath("container", "mp4", "testdata", "frag-aac-delaymoov.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := openedTrack(t, raw); tr.Delay != 1024 || tr.Samples != -1 || !tr.TrimsUnread {
+		t.Fatalf("the source opens with Delay %d, Samples %d, TrimsUnread %v; this cell needs a delay, no length and trims unread",
+			tr.Delay, tr.Samples, tr.TrimsUnread)
+	}
+	const plays = 44100
+	for _, seekable := range []bool{false, true} {
+		out, res, err := remuxTo(t, container.BytesSource(raw), waxflow.TranscodeOptions{Format: "aac"}, seekable)
+		if err != nil {
+			t.Fatalf("seekable %v: %v", seekable, err)
+		}
+		if got := playedFrames(t, out); got != plays || res.Samples != plays {
+			t.Errorf("seekable %v: the copy plays %d frames and reports %d, want the source's %d", seekable, got, res.Samples, plays)
+		}
+	}
+}
+
+// TestRemuxOfAPrimedMatroskaEndTrimToAPipe: a Matroska AAC with a CodecDelay,
+// an Info Duration and its end trim as the last block's DiscardPadding, copied
+// to the fragmented form on a writer the muxer cannot patch. Its length is an
+// estimate, which the copy may not project, so it walks the source for the
+// trim first, as it does for a source with no delay; the edit list then
+// states the length the source plays. It used to play the last frame whole.
+func TestRemuxOfAPrimedMatroskaEndTrimToAPipe(t *testing.T) {
+	primed := remuxFixture(t, waxflow.TranscodeOptions{Format: "aac", Container: waxflow.ContainerProgressive}, 96000)
+	for _, end := range []int64{50000, 60000, 90000} {
+		src, plan := runCut(t, primed, "", waxflow.TranscodeOptions{Format: "aac", Container: "mka"}, []waxflow.Span{{From: 0, To: end}})
+		if plan == nil {
+			t.Fatal("the cut to mka declined")
+		}
+		if tr := openedTrack(t, src); tr.Delay == 0 || !tr.SamplesAdvisory || !tr.TrimsUnread {
+			t.Fatalf("the source opens with Delay %d, advisory %v, TrimsUnread %v; this cell needs a delay, an estimate and trims unread",
+				tr.Delay, tr.SamplesAdvisory, tr.TrimsUnread)
+		}
+		for _, seekable := range []bool{false, true} {
+			out, res, err := remuxTo(t, container.BytesSource(src), waxflow.TranscodeOptions{Format: "aac"}, seekable)
+			if err != nil {
+				t.Fatalf("span to %d, seekable %v: %v", end, seekable, err)
+			}
+			if got := playedFrames(t, out); got != end || res.Samples != end {
+				t.Errorf("span to %d, seekable %v: the copy plays %d frames and reports %d, want %d", end, seekable, got, res.Samples, end)
+			}
+		}
 	}
 }
 

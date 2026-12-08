@@ -131,36 +131,70 @@ func TestALinearSV7ReadReadsEachByteOnce(t *testing.T) {
 
 // TestTheSV7WalkReadsEachByteOnce: the open's walk of a stream of many
 // windows reads no byte twice. It trims at each checkpoint to the word the
-// checkpoint's length field starts in, where its read starts.
+// checkpoint's length field starts in, where its read starts. Where the
+// header counts no frames, the trailer checks at each frame read no byte the
+// walk does not, and none behind a frame's length ahead of it: so too over
+// frames a few bits long, whose bits read as a whole last frame's count and
+// a decay frame's length, and over frames whose bits read as a decay frame
+// longer than any.
 func TestTheSV7WalkReadsEachByteOnce(t *testing.T) {
-	raw := longSV7(t, 40)
-	src := &testutil.CountingSource{Src: container.BytesSource(raw), Log: true}
-	d, err := mpc.NewDemuxer(src, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tr := d.Tracks()[0]; len(d.Warnings()) != 0 || tr.Samples != 40*80*1152 {
-		t.Fatalf("the long stream opened at %d samples with warnings %v, want 40 times seek-sv7.mpc's 80 frames and none", tr.Samples, d.Warnings())
-	}
-	// The walk hops each window's frames and starts the next window where the
-	// next length field is, so it reads each window once; a field across a
-	// window's end extends it, and the checkpoint trims behind that are what
-	// this holds. The stream must reach a trim: a read that extends the last,
-	// with a window read after it.
-	var windows [][2]int64
-	for _, s := range src.Spans {
-		if s[1]-s[0] > 128 {
-			windows = append(windows, s)
+	const mb = 1 << 20
+	hostile := func(n int, bits []byte) []byte {
+		frames := make([]sv7Frame, mb*8/(20+n))
+		for i := range frames {
+			frames[i] = sv7Frame{bits: bits, n: n}
+			if bits == nil {
+				frames[i] = randomFrame(i, n)
+			}
 		}
+		return buildSV7(sv7Header{maxBand: 20, gapless: true}, frames, -1, nil)
 	}
-	reached := false
-	for i := 1; i+1 < len(windows); i++ {
-		reached = reached || windows[i][0] == windows[i-1][1]
-	}
-	if !reached {
-		t.Fatalf("the open read %v: no window read extends the last with one behind it, so the layout no longer reaches a checkpoint trim", src.Spans)
-	}
-	if twice := readTwice(src.Spans); twice > 0 {
-		t.Errorf("the open of %d bytes read %d bytes twice: %v", len(raw), twice, src.Spans)
+	for _, tc := range []struct {
+		name    string
+		raw     []byte
+		samples int64
+		layout  bool // the stream reaches a checkpoint trim behind a window extended
+	}{
+		{"seek-sv7.mpc's frames forty times", longSV7(t, 40), 40 * 80 * 1152, true},
+		{"seek-sv7.mpc's frames forty times, uncounted", testutil.SV7Uncounted(longSV7(t, 40)), 40 * 80 * 1152, true},
+		{"a megabyte of 511-bit frames, uncounted", hostile(511, nil), 0, false},
+		{"a megabyte of 20-bit frames reading as a decay frame's length, uncounted", hostile(20, make([]byte, 3)), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &testutil.CountingSource{Src: container.BytesSource(tc.raw), Log: true}
+			d, err := mpc.NewDemuxer(src, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.samples != 0 {
+				if tr := d.Tracks()[0]; tr.Samples != tc.samples {
+					t.Fatalf("the long stream opened at %d samples with warnings %v, want %d", tr.Samples, d.Warnings(), tc.samples)
+				}
+			}
+			// The walk hops each window's frames and starts the next window
+			// where the next length field is, so it reads each window once; a
+			// field across a window's end extends it, and the checkpoint
+			// trims behind that are what this holds. The stream must reach a
+			// trim: a read that extends the last, with a window read after it.
+			var windows [][2]int64
+			for _, s := range src.Spans {
+				if s[1]-s[0] > 128 {
+					windows = append(windows, s)
+				}
+			}
+			reached := false
+			for i := 1; i+1 < len(windows); i++ {
+				reached = reached || windows[i][0] == windows[i-1][1]
+			}
+			if tc.layout && !reached {
+				t.Fatalf("the open read %v: no window read extends the last with one behind it, so the layout no longer reaches a checkpoint trim", src.Spans)
+			}
+			// The probes at the head and the tail, and a window each.
+			most := len(tc.raw)/srcwin.Chunk + 4
+			if twice := readTwice(src.Spans); twice > 0 || src.Reads > most || src.Bytes > int64(len(tc.raw))+128 {
+				t.Errorf("the open of %d bytes read %d bytes in %d reads, %d of them twice; want each once in at most %d reads: %v",
+					len(tc.raw), src.Bytes, src.Reads, twice, most, src.Spans)
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/mpa"
+	"github.com/colespringer/waxflow/internal/testutil"
 )
 
 // FuzzProbe drives the sniff table, every driver, and the Media pipeline
@@ -51,6 +52,15 @@ func FuzzProbe(f *testing.F) {
 		broken := slices.Clone(raw[:64])
 		broken[63] ^= 0x55
 		f.Add(slices.Concat(broken, raw), "")
+	}
+	// An SV7 stream whose header counts no frames, behind a tag declaring the
+	// start of a stream joined behind it, and a stale copy of its head.
+	if raw, err := os.ReadFile(filepath.Join("..", "testdata", "noise-s16.mpc")); err != nil {
+		f.Fatal(err)
+	} else {
+		zero := testutil.SV7Uncounted(raw)
+		f.Add(slices.Concat(declaring(t3, len(zero)), zero, raw), "")
+		f.Add(slices.Concat(declaring(v2Tag(3, v2Text(3, "TIT2", "t"), zero[:1000], make([]byte, 37)), 500), zero), "")
 	}
 	// Streams of formats no leading tag belongs ahead of, behind a tag of a
 	// wrong size.

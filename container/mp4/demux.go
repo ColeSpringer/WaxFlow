@@ -2,6 +2,7 @@ package mp4
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/aac"
 	"github.com/colespringer/waxflow/codec/mp3"
+	"github.com/colespringer/waxflow/codec/opus"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/codecname"
 	"github.com/colespringer/waxflow/container/internal/diag"
@@ -30,7 +32,7 @@ var (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every MP4 track. Bump it for a change that makes the demuxer deliver
 // other samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "mp4-demux-4"
+const DemuxerVersion = "mp4-demux-5"
 
 // Chapter is one parsed chapter marker, timed in the movie timeline. It
 // aliases the container-level type so demuxer chapters feed muxer options
@@ -401,13 +403,19 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		d.mp3Overhead = mp3FrameOverhead(sel.fmt)
 	}
 
+	// After the format is settled, which an MP3 frame's length follows. A
+	// fragmented movie's last sample is in its last fragment, so its trim
+	// waits for Walk (TrimsUnread below).
+	var err error
+	if sel.st.lastTrim, err = d.tableTrim(sel); err != nil {
+		return err
+	}
 	var delay, padding, samples int64
 	var exact, advisory bool
 	if d.fragmented {
 		// The fragmented sample tables are empty; gapless comes from the init
 		// edit list, and the length from that edit, a segment index, or
 		// nothing. See fragmentedLength for the tiers.
-		var err error
 		if delay, samples, exact, advisory, err = d.fragmentedLength(sel); err != nil {
 			return err
 		}
@@ -441,7 +449,7 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		Padding:         padding,
 		SamplesExact:    exact,
 		SamplesAdvisory: advisory,
-		TrimsUnread:     d.fragSlack > 0,
+		TrimsUnread:     d.fragSlack > 0 || d.fragmented && framed(sel),
 		SourceBitDepth:  sel.sourceBits,
 		Default:         true,
 		FreeFormat:      sel.freeFormat,
@@ -528,8 +536,15 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 			fmt.Sprintf("mp4: sample %d truncated (want %d bytes at %d)", d.cur, size, d.log.At(off)))
 	}
 	pts, dur := st.timeOf(d.cur)
+	var pad int64
+	// A hybrid movie's table ends where its fragments begin, so its last
+	// sample is the track's only when no fragment holds another.
+	if d.cur == st.total-1 && st.lastTrim > 0 && (!d.fragmented || d.lastSample()) {
+		dur, pad = dur+st.lastTrim, st.lastTrim
+	}
 	*pkt = container.Packet{
-		Track: 0,
+		Track:   0,
+		Padding: pad,
 		Packet: codec.Packet{
 			Data: data,
 			PTS:  pts,
@@ -539,6 +554,105 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 	}
 	d.cur++
 	return nil
+}
+
+// decodedLen is how many samples one sample of t decodes to where the codec
+// fixes it, or the packet states it in head, its first bytes; 0 for a codec
+// whose frames state their own length to the decoder (FLAC, ALAC) or are one
+// frame each (PCM).
+func decodedLen(t *track, head []byte) int64 {
+	switch t.codec {
+	case codec.AACLC, codec.HEAAC:
+		return t.perAU
+	case codec.MP3:
+		// Layer III is 1152 samples a frame in MPEG-1, which alone runs at
+		// 32 kHz and above, and 576 in MPEG-2 and 2.5.
+		if t.fmt.Rate >= 32000 {
+			return 1152
+		}
+		return 576
+	case codec.Opus:
+		n, err := opus.PacketSamples(head)
+		if err != nil {
+			return 0
+		}
+		return int64(n)
+	}
+	if t.unitDur > 1 {
+		return t.unitDur // an ADPCM block
+	}
+	return 0
+}
+
+// framed reports whether a sample of t can decode past the duration the
+// container gives it (decodedLen).
+func framed(t *track) bool { return t.codec == codec.Opus || decodedLen(t, nil) > 0 }
+
+// endTrim is what the track's final sample, of dur samples on the container's
+// timeline, decodes past that: the end trim of a writer that states it as a
+// short last duration. ffmpeg does whenever no edit list covers the tail (every
+// fragmented movie it writes, and a progressive one with -use_editlist 0), and
+// beside the edit list it does write. The decoder emits the whole frame, so
+// the read delivers the sample as one and trims it (container.Packet.Padding).
+// A sample stated at or past its frame trims nothing.
+//
+// A media clock coarser than the sample rate states a duration only to within
+// a tick, so the trim leaves a tick of the frame standing rather than cut
+// audio, as an edit list's coarse length is read as the longest it can mean.
+func endTrim(t *track, dur int64, head []byte) int64 {
+	if rate := int64(t.fmt.Rate); t.timescale > 0 && t.timescale < rate {
+		dur = satmath.Add(dur, (rate+t.timescale-1)/t.timescale)
+	}
+	if n := decodedLen(t, head); dur < n {
+		return n - dur
+	}
+	return 0
+}
+
+// sampleHead is what decodedLen needs of a sample at off: its first bytes for
+// Opus, whose packets state their own length, and nothing for any other codec.
+func (d *Demuxer) sampleHead(t *track, off int64, size uint32) ([]byte, error) {
+	if t.codec != codec.Opus || size == 0 {
+		return nil, nil
+	}
+	head := make([]byte, min(size, 2)) // a TOC byte and a frame count
+	if err := container.ReadFull(d.src, head, off); err != nil {
+		return nil, err
+	}
+	return head, nil
+}
+
+// tableTrim is the end trim of t's table's last sample (sampleTable.lastTrim).
+// A table cut short ends on a sample that is not the stream's last, and a
+// uniform one gives every sample its whole unit.
+//
+// A rescaled table floors each duration, and a finer clock's rounding then
+// reads as a trim: a full AAC frame of 2229 ticks at 96 kHz is 1023 samples.
+// So the last sample is timed between its two ends rescaled to the nearest
+// sample, as a fragment's are (placeFragment).
+func (d *Demuxer) tableTrim(t *track) (int64, error) {
+	st := &t.st
+	if st.total == 0 || st.uniform || st.short > 0 {
+		return 0, nil
+	}
+	last := st.total - 1
+	head, err := d.sampleHead(t, st.offsets[last], st.sizes[last])
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		// A source shorter than its size: the table was bounded by that size,
+		// so this is the source and not the file, and the frame plays whole.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	_, dur := st.timeOf(last)
+	if st.rescaled {
+		// At least the one sample the table's timeline gives every sample:
+		// two ends a tick apart can round to the same one.
+		rate, ts := int64(t.fmt.Rate), t.timescale
+		dur = max(satmath.MulDivRound(st.tickDur, rate, ts)-satmath.MulDivRound(st.tickDur-st.lastTicks, rate, ts), 1)
+	}
+	return endTrim(t, dur, head), nil
 }
 
 // readUniformPacket delivers the next run of samples from a chunk-indexed

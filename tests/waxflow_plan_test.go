@@ -93,22 +93,25 @@ func TestPlanTranscode(t *testing.T) {
 		t.Fatalf("resampling plan must carry DSP node versions, got %v", plan.Versions)
 	}
 
-	// The same options with no conversion carry exactly the source decoder,
-	// the encoder version (both pcm here), and the muxer's, and this build's
-	// float term where it has one.
+	// The same options with no conversion carry exactly the source demuxer's
+	// term, the source decoder, the encoder version (both pcm here), and the
+	// muxer's, and this build's float term where it has one.
 	base, err := e.PlanTranscode(track, waxflow.TranscodeOptions{Format: "wav"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	terms := 3
+	if track.DemuxerVersion != riff.DemuxerVersion {
+		t.Fatalf("the WAV track names the demuxer revision %q, want %q", track.DemuxerVersion, riff.DemuxerVersion)
+	}
+	terms := 4
 	if waxflow.FloatBuildVersion != "" {
 		terms++
 	}
 	if len(base.Versions) != terms || base.Samples != frames {
 		t.Fatalf("baseline plan = %+v", base)
 	}
-	if base.Versions[0] != pcm.Version {
-		t.Fatalf("baseline versions %v must lead with the source decoder", base.Versions)
+	if base.Versions[0] != riff.DemuxerVersion || base.Versions[1] != pcm.Version {
+		t.Fatalf("baseline versions %v must lead with the source demuxer, then its decoder", base.Versions)
 	}
 	// And it ends with the container's, which is the term that covers a
 	// change to how the same encoded packets are framed (ADR-0004's
@@ -126,8 +129,8 @@ func TestPlanTranscode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fromOpus.Versions[0] != opus.Version {
-		t.Fatalf("opus-source versions %v must lead with %s", fromOpus.Versions, opus.Version)
+	if fromOpus.Versions[1] != opus.Version {
+		t.Fatalf("opus-source versions %v must lead with the demuxer's term, then %s", fromOpus.Versions, opus.Version)
 	}
 	if slices.Equal(fromOpus.Versions, base.Versions) {
 		t.Fatal("opus-source and pcm-source plans must not share cache versions")

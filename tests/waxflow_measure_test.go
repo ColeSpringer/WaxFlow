@@ -290,10 +290,8 @@ func TestMeasureLengthWalksAFragmentedMP4(t *testing.T) {
 			cs.Bytes, len(raw))
 	}
 
-	// The oracle: a walked read of the same file delivers the same count. It
-	// has to be walked, because an un-walked read of a fragmented movie
-	// delivers whole decoded blocks past the trun sum; see
-	// TestFragmentedLengthWalkedAndNot, which pins both numbers.
+	// The oracle: a walked read of the same file delivers the same count, as
+	// an un-walked one does too (TestFragmentedLengthWalkedOrNot).
 	lin, err := format.Open(container.BytesSource(raw), "mov", nil)
 	if err != nil {
 		t.Fatal(err)

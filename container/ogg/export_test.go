@@ -1,11 +1,14 @@
 package ogg
 
-import "github.com/colespringer/waxflow/container"
+import (
+	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/diag"
+)
 
 // scanDemuxer is a demuxer over src with nothing parsed, for driving its page
 // reads alone.
 func scanDemuxer(src container.Source) *Demuxer {
-	return &Demuxer{src: src, totalSize: src.Size(), win: newWindow(src)}
+	return &Demuxer{src: src, totalSize: src.Size(), win: newWindow(src), log: &diag.Log{}}
 }
 
 // HeldForTest is how many bytes the read window holds.

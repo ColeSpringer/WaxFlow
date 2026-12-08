@@ -2,8 +2,11 @@ package ogg
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -44,6 +47,22 @@ func FuzzDemux(f *testing.F) {
 	behind := first + len(bad) - len(full) // where the bad page ends
 	f.Add(slices.Concat(bad[:behind], buildPage(flagBOS, 0, 0xB0B, 0, muxOpusHead(312)), bad[behind:]))
 	f.Add(slices.Concat(buildPage(flagBOS, 0, 0x5E1, 0, []byte("fishead\x00")), bad[first:behind], full))
+	// Chained links: of one codec and format, of two, with bytes between
+	// them that are no pages, and many and tiny.
+	for _, name := range []string{"chained-vorbis.ogg", "chained-opus.opus", "chained-flac.oga"} {
+		f.Add(fixtureLocal(f, name))
+	}
+	vorbis, opusLinks := links(f, fixtureLocal(f, "chained-vorbis.ogg")), links(f, fixtureLocal(f, "chained-opus.opus"))
+	f.Add(slices.Concat(vorbis[0], opusLinks[1]))
+	f.Add(slices.Concat(opusLinks[0], []byte("junk between the links"), opusLinks[1]))
+	f.Add(slices.Concat(tinyOpusLink(1), tinyOpusLink(2), tinyOpusLink(3), tinyOpusLink(4)))
+	// A link of no audio packets between two, a link whose first page is
+	// missing, and a chain behind a first link of no audio packets.
+	f.Add(slices.Concat(tinyOpusLink(1), buildPage(flagBOS, 0, 2, 0, muxOpusHead(312)),
+		buildPage(flagEOS, 0, 2, 1, append([]byte("OpusTags"), make([]byte, 8)...)), tinyOpusLink(3)))
+	f.Add(slices.Concat(tinyOpusLink(1), tinyOpusLink(2)[47:], tinyOpusLink(3)))
+	f.Add(slices.Concat(buildPage(flagBOS, 0, 7, 0, muxOpusHead(312)),
+		buildPage(flagEOS, 0, 7, 1, append([]byte("OpusTags"), make([]byte, 8)...)), tinyOpusLink(8), tinyOpusLink(9)))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// The packets read, the length the open stated, and the packet that
@@ -58,6 +77,9 @@ func FuzzDemux(f *testing.F) {
 			MaxPackets: func(raw []byte) int64 { return int64(len(raw)) + 8 },
 			Targets:    []int64{0, 1000, 1 << 40},
 			SeekPTS:    true,
+			// A Vorbis stream's first packet primes the decoder and plays
+			// nothing (Vorbis I section 4.3.8).
+			ZeroDur: true,
 			// Landing past the target is only legitimate when the stream
 			// itself starts after it.
 			LateLanding: true,
@@ -69,6 +91,10 @@ func FuzzDemux(f *testing.F) {
 			OpenLength:  true,
 			LengthOn:    func(tr container.Track) bool { return tr.Codec == codec.FLAC },
 			LongerWhen:  func(container.Demuxer) bool { return inEnd <= opened },
+			// A chain's length waits for its walk, and a walked chain's link
+			// table restores.
+			Walk:    true,
+			Restore: true,
 			Opened: func(_ testing.TB, d container.Demuxer, _ bool) {
 				packets, inPTS, inEnd, opened = 0, -1, 0, d.Tracks()[0].Samples
 			},
@@ -92,6 +118,111 @@ func FuzzDemux(f *testing.F) {
 			},
 		}.Run(t, data)
 	})
+}
+
+// TestALinkTableRestoresOnlyWhole hands a chained file damaged link
+// tables, as a sidecar damaged on disk is: every truncation of its own,
+// every bit of it flipped, seeded random overwrites, inserts and deletes,
+// and a few short shapes. Each fails its checksum or its checks, so every
+// landing and the walked length are the ones a walk of the links gives.
+// Signed again, the same bytes are a table built to pass the checksum,
+// which a restore, a seek and a read take with no panic and no read
+// without bound.
+func TestALinkTableRestoresOnlyWhole(t *testing.T) {
+	raw := slices.Concat(longOpusLink(1, 312, 3, 4, 50, 0, 0), longOpusLink(2, 120, 3, 3, 50, 20, 300), tinyOpusLink(3))
+	d, err := NewDemuxer(container.BytesSource(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walk(t, d)
+	blob := d.IndexSnapshot()
+	if blob == nil {
+		t.Fatal("a walked chain snapshots nothing")
+	}
+	total := d.Tracks()[0].Samples
+	targets := []int64{0, 312 + total/3, 312 + total/2, 312 + total - 1, 1 << 40}
+	want := make([]int64, len(targets))
+	for i, target := range targets {
+		if want[i], err = d.SeekSample(t.Context(), 0, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, b []byte) {
+		t.Helper()
+		d, err := NewDemuxer(container.BytesSource(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored := d.RestoreIndex(b)
+		for i, target := range targets {
+			landed, err := d.SeekSample(t.Context(), 0, target)
+			if err != nil || landed != want[i] {
+				t.Fatalf("%s: seek to %d landed at %d (%v, restored %v), a walk of the links lands at %d", name, target, landed, err, restored, want[i])
+			}
+			var pkt container.Packet
+			if err := d.ReadPacket(&pkt); err != nil {
+				t.Fatalf("%s: read after a seek to %d: %v", name, target, err)
+			}
+		}
+		if err := d.Walk(t.Context()); err != nil {
+			t.Fatalf("%s: walk: %v", name, err)
+		}
+		if got := d.Tracks()[0]; got.Samples != total || !got.SamplesExact {
+			t.Fatalf("%s: the walk settled %d (exact %v, restored %v), a walk of the links %d", name, got.Samples, got.SamplesExact, restored, total)
+		}
+		if len(b) < len(linkIdxMagic)+4 {
+			return
+		}
+		body := slices.Clone(b[:len(b)-4])
+		forged := binary.LittleEndian.AppendUint32(body, crc32(0, body))
+		src := &testutil.CountingSource{Src: container.BytesSource(raw)}
+		if d, err = NewDemuxer(src, nil); err != nil {
+			t.Fatal(err)
+		}
+		d.RestoreIndex(forged)
+		for _, target := range targets {
+			// A forged table may move a landing, or fail a seek or a read.
+			_, _ = d.SeekSample(t.Context(), 0, target)
+			var pkt container.Packet
+			n := 0
+			for ; n <= len(raw)+8 && d.ReadPacket(&pkt) == nil; n++ {
+			}
+			if n > len(raw)+8 {
+				t.Fatalf("%s, signed again: a read after a seek to %d does not end", name, target)
+			}
+		}
+		_ = d.Walk(t.Context())
+		if most := int64(16 * len(raw)); src.Bytes > most {
+			t.Fatalf("%s, signed again: a restore, its seeks and reads read %d bytes of %d", name, src.Bytes, len(raw))
+		}
+	}
+	check("the table", blob)
+	check("the magic alone", []byte(linkIdxMagic))
+	check("nothing", nil)
+	for n := range len(blob) {
+		check(fmt.Sprintf("cut to %d bytes", n), blob[:n])
+	}
+	for bit := range 8 * len(blob) {
+		b := slices.Clone(blob)
+		b[bit/8] ^= 1 << (bit % 8)
+		check(fmt.Sprintf("bit %d flipped", bit), b)
+	}
+	rng := rand.New(rand.NewPCG(0x0991, 0x11d5))
+	for i := range 3000 {
+		b := slices.Clone(blob)
+		for range 1 + rng.IntN(3) {
+			at := rng.IntN(len(b) + 1)
+			switch op := rng.IntN(3); {
+			case op == 0 && at < len(b):
+				b[at] = byte(rng.Uint32())
+			case op == 1:
+				b = slices.Insert(b, at, byte(rng.Uint32()))
+			case at < len(b):
+				b = slices.Delete(b, at, at+1)
+			}
+		}
+		check(fmt.Sprintf("mutation %d", i), b)
+	}
 }
 
 // FuzzMuxerPages: any run of packet sizes, from one byte to several pages,

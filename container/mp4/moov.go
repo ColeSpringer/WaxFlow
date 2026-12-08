@@ -27,6 +27,9 @@ type track struct {
 	// elsewhere; it is what distinguishes a doubled timeline from the
 	// codec ID alone, which spans both shapes.
 	perAU int64
+	// preSkip is an Opus track's dOps PreSkip: the decoder output to discard
+	// at the start, which an edit list's media_time restates. 0 elsewhere.
+	preSkip int64
 
 	// unitBytes and unitDur describe a byte-linear codec's sample: how many
 	// bytes it occupies and how many output samples it decodes to, both
@@ -390,12 +393,14 @@ func parseElst(t *track, payload []byte) {
 	mediaTime := int64(-1)
 	for i := int64(0); i < count; i++ {
 		e := rest[i*entrySize:]
+		// An all-ones segment_duration is the spec's "unknown", which a
+		// fragmented writer can mean literally: no length, like a zero one.
 		var segDur, mt int64
 		if version == 1 {
-			segDur = int64(be64(e[0:]))
+			segDur = unknownAsZero64(be64(e[0:]))
 			mt = int64(be64(e[8:]))
 		} else {
-			segDur = int64(be32(e[0:]))
+			segDur = unknownAsZero32(be32(e[0:]))
 			mt = int64(int32(be32(e[4:])))
 		}
 		if mt < 0 {

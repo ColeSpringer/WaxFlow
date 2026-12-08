@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/diag"
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
@@ -144,7 +145,7 @@ func TestOggFLACCleanJumpIsAHole(t *testing.T) {
 // hold is a hole whether or not the length is exact, so a read places what
 // follows where a seek does, as container/flacn reads it.
 func TestOggFLACCleanJumpUnderAnInexactLengthIsAHole(t *testing.T) {
-	d := &Demuxer{track: container.Track{Samples: 4096}, running: 2 * 4096, totalSize: 1 << 20, firstData: 100}
+	d := &Demuxer{track: container.Track{Samples: 4096}, running: 2 * 4096, totalSize: 1 << 20, firstData: 100, log: &diag.Log{}}
 	if lost, err := d.gap(5 * 4096); err != nil || lost != 3*4096 {
 		t.Fatalf("lost %d (%v), want the 12288 the numbers skip", lost, err)
 	}
@@ -213,7 +214,7 @@ func TestOggFLACDamagedFirstPageIsAHoleFromZero(t *testing.T) {
 // TestOggDamageCountIgnoresTheListCap: whether a look ahead met damage is a
 // count, which the warning list's cap and de-duplication cannot hide.
 func TestOggDamageCountIgnoresTheListCap(t *testing.T) {
-	d := &Demuxer{}
+	d := &Demuxer{log: &diag.Log{}}
 	for i := range container.MaxWarnings + 5 {
 		if err := d.warn(int64(i), "damaged page, resyncing"); err != nil {
 			t.Fatal(err)

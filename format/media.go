@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
@@ -180,6 +181,9 @@ func (m *media) adoptLength() {
 		m.track.Padding = t.Padding
 		m.track.MidPadding, m.track.MidTrims = t.MidPadding, t.MidTrims
 		m.track.TrimsUnread = t.TrimsUnread
+		// A walk counts the streams chained on behind the first, which an
+		// open that saw no more than one could not.
+		m.track.Chained = t.Chained
 		m.track.SamplesExact = t.SamplesExact
 		m.track.SamplesAdvisory = t.SamplesAdvisory
 		// Frames of the free format the walk met behind the head, which no
@@ -565,14 +569,29 @@ func (m *media) fill(dst *audio.Buffer) error {
 		// demuxer reuses its data.
 		held := pkt
 		held.Data = append([]byte(nil), pkt.Data...)
+		held.Config = slices.Clone(pkt.Config)
 		m.held = &held
 		return m.silence(dst)
 	}
 	return m.decode(dst, pkt)
 }
 
-// decode decodes pkt, dropping the frames it says are not audio.
+// decode decodes pkt, dropping the frames it says are not audio. A packet
+// that moves the read to another of a chain's streams (container.Packet.Config)
+// is decoded by a decoder built afresh from that stream's configuration.
 func (m *media) decode(dst *audio.Buffer, pkt container.Packet) error {
+	if pkt.Config != nil {
+		t := m.track
+		t.CodecConfig = pkt.Config
+		dec, err := newDecoder(t)
+		if err != nil {
+			return err
+		}
+		if r, ok := m.decoder.(codec.Releaser); ok {
+			r.Release()
+		}
+		m.decoder = dec
+	}
 	if pkt.Padding <= 0 && pkt.Skip <= 0 {
 		return m.decoder.Decode(pkt.Data, m.stashFn)
 	}

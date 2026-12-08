@@ -1,6 +1,9 @@
 package ogg
 
 import (
+	"encoding/binary"
+
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/vorbis"
 	"github.com/colespringer/waxflow/container"
@@ -46,6 +49,23 @@ func (m *vorbisMapping) parseHeader(pkt []byte) error {
 		return malformed("unexpected fourth vorbis header packet")
 	}
 	return nil
+}
+
+// format is what the identification header states (Vorbis I section
+// 4.2.2), as vorbis.Config.Format builds it once the setup header is read;
+// the zero Format for a header too short to state it.
+func (m *vorbisMapping) format() audio.Format {
+	if len(m.id) < 16 {
+		return audio.Format{}
+	}
+	ch := int(m.id[11])
+	return audio.Format{
+		Rate:     int(binary.LittleEndian.Uint32(m.id[12:16])),
+		Channels: ch,
+		Layout:   audio.DefaultLayout(ch),
+		Type:     audio.Float,
+		BitDepth: 32,
+	}
 }
 
 // isAudio reports an audio packet: the packet type bit (LSB of the first byte)

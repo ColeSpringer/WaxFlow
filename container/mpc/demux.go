@@ -29,7 +29,7 @@ var (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
-const DemuxerVersion = "mpc-demux-3"
+const DemuxerVersion = "mpc-demux-4"
 
 // Demuxer reads one Musepack track from a native .mpc source.
 type Demuxer struct {

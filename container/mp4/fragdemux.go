@@ -3,6 +3,7 @@ package mp4
 import (
 	"context"
 	"io"
+	"math"
 	"math/bits"
 	"slices"
 
@@ -140,11 +141,22 @@ func trexFor(trexes []trexDefaults, trackID int) trexDefaults {
 // to 264600, exactly the 1024 the edit delays. So a delay stated beside a sidx
 // stays in Delay and is never subtracted from the count, and the raw timeline
 // the pair implies is Delay + Samples, which is what a walk of the truns finds.
+// ffmpeg's +dash+delay_moov writes the same boxes with the raw run in the
+// sidx, so the first subsegment is held to the first fragment to tell the two
+// apart (indexHoldsDelay).
 //
 // Without either, the length is left unknown and the track decodes to end of
 // stream.
 func (d *Demuxer) fragmentedLength(t *track) (delay, samples int64, exact, advisory bool, err error) {
+	// With no edit list, an Opus track's pre-skip is its front trim, as it
+	// is in Ogg: ffmpeg writes none on a fragmented Opus movie, and its
+	// decode still discards what dOps names. With no edit to apply, the index
+	// and the headers count the pre-skip too (ffmpeg's +dash sidx does), so
+	// it comes off their counts.
+	delay = t.preSkip
+	front := delay
 	if t.hasEdit {
+		front = 0
 		delay0, seg, slack, haveSeg := editListTrims(t, d.movieTimescale)
 		delay = delay0
 		if haveSeg {
@@ -158,9 +170,12 @@ func (d *Demuxer) fragmentedLength(t *track) (delay, samples int64, exact, advis
 	if err != nil {
 		return 0, -1, false, false, err
 	}
+	if ok && front == 0 && delay > 0 && d.indexHoldsDelay(t, s) {
+		front = delay
+	}
 	if !ok {
 		n, box := d.headerDuration(t)
-		if n <= 0 {
+		if n -= front; n <= 0 {
 			return delay, -1, false, false, nil
 		}
 		d.note(0, "fragmented movie length taken from %s (advisory; the fragments have not been counted)", box)
@@ -170,17 +185,46 @@ func (d *Demuxer) fragmentedLength(t *track) (delay, samples int64, exact, advis
 	// own table sit ahead of them and are the reader's first packets, so the
 	// length is both. A table that had to be rescaled is a rounded total, which
 	// makes the sum one too.
-	head, headRounded := t.st.totalDur, t.st.rescaled
+	head, headRounded := t.st.totalDur-front, t.st.rescaled
 	rate := int64(t.fmt.Rate)
 	if int64(s.timescale) == rate || s.timescale == 0 || rate <= 0 {
-		return delay, head + s.sumDuration, false, headRounded, nil
+		return delay, max(head+s.sumDuration, 0), false, headRounded, nil
 	}
 	// A time base that is not the sample rate rescales, and a rescale that is
 	// not exact demotes the count to advisory, the same rule the sample table's
 	// own rescale follows: a rounded total is fit to display and unfit to sum.
 	n := satmath.MulDiv(s.sumDuration, rate, int64(s.timescale))
 	exactRescale := s.sumDuration <= sidxSumCap && satmath.MulDiv(n, int64(s.timescale), rate) == s.sumDuration
-	return delay, head + n, false, !exactRescale || headRounded, nil
+	return delay, max(head+n, 0), false, !exactRescale || headRounded, nil
+}
+
+// indexHoldsDelay reports whether a sidx beside an edit list's delay counts
+// the delay too. ffmpeg's +global_sidx takes the delay off its first
+// subsegment and its +dash does not, in boxes otherwise alike, so the first
+// subsegment is held to the first fragment's own sample durations, which
+// costs the open that one moof. Anything that does not settle it keeps the
+// presentation reading: the longer one, which caps no decode inside its audio.
+func (d *Demuxer) indexHoldsDelay(t *track, s sidxInfo) bool {
+	if s.refs == 0 || int64(s.timescale) != t.timescale {
+		return false
+	}
+	b, err := d.readBox(s.end+s.firstOffset, d.size)
+	if err != nil || b.typ != "moof" || b.payloadLen() > maxMoofBytes {
+		return false
+	}
+	buf := make([]byte, b.payloadLen())
+	if container.ReadFull(d.src, buf, b.payloadOff()) != nil {
+		return false
+	}
+	var fi fragInfo
+	if parseFragment(&fi, buf, d.trexes, t.id, b.off) != nil || len(fi.samples) == 0 {
+		return false
+	}
+	var ticks int64
+	for _, x := range fi.samples {
+		ticks = satmath.Add(ticks, int64(x.dur))
+	}
+	return ticks == s.firstDur
 }
 
 // headerDuration is the last length tier: a duration out of the movie or media
@@ -294,17 +338,40 @@ func (d *Demuxer) readFragmentedPacket(pkt *container.Packet) error {
 		return malformed("fragment sample at %d truncated (want %d bytes)", d.log.At(s.off), s.size)
 	}
 	pts := d.fragDecode
-	d.fragDecode += int64(s.dur)
+	d.fragDecode = satmath.Add(d.fragDecode, int64(s.dur))
+	dur, pad := int64(s.dur), int64(0)
+	// Only the last of a fragment can be the track's last, and only a short
+	// one has a trim to find, so the read looks ahead for no other.
+	if d.fragIdx == len(d.fragQueue) {
+		if trim := endTrim(d.sel, dur, data); trim > 0 && d.lastSample() {
+			dur, pad = dur+trim, trim
+		}
+	}
 	*pkt = container.Packet{
-		Track: 0,
+		Track:   0,
+		Padding: pad,
 		Packet: codec.Packet{
 			Data: data,
 			PTS:  pts,
-			Dur:  int64(s.dur),
+			Dur:  dur,
 			Sync: s.sync,
 		},
 	}
 	return nil
+}
+
+// lastSample reports whether no sample follows the one just taken. It loads
+// the next fragment holding one, which the read takes next anyway, and the
+// answer is yes where the chain ends first, cleanly or at damage. A source
+// that fails to deliver is no answer, and the sample keeps its whole frame;
+// the read after it reports the failure.
+func (d *Demuxer) lastSample() bool {
+	for d.fragIdx >= len(d.fragQueue) {
+		if err := d.nextFragment(); err != nil {
+			return err == io.EOF || waxerr.CodeOf(err) == waxerr.CodeMalformedInput
+		}
+	}
+	return false
 }
 
 // resetFragments rewinds the fragment iterator to the first fragment and drops
@@ -329,7 +396,10 @@ func (d *Demuxer) nextFragment() error {
 	for d.fragOff < d.size {
 		b, err := d.readBox(d.fragOff, d.size)
 		if err != nil {
-			return err
+			if waxerr.CodeOf(err) != waxerr.CodeMalformedInput {
+				return err // the source failed, which is not an end
+			}
+			return d.chainStops(d.fragOff, "fragment chain ends at %d: %s", d.log.At(d.fragOff), err)
 		}
 		if b.typ == "moof" {
 			return d.loadFragment(b)
@@ -339,6 +409,19 @@ func (d *Demuxer) nextFragment() error {
 		}
 		d.fragOff = b.off + b.size
 	}
+	return d.fragmentsEnded()
+}
+
+// chainStops is the read meeting a fragment chain that stops making sense at
+// at: the end of the payload, since an mp4 has no resync, and Damage, named in
+// the words the walk uses so the two report it once. Tolerated, the chain is
+// over and the read ends as it ends anywhere (fragmentsEnded); refused, the
+// position stays on the box and the next read refuses it again.
+func (d *Demuxer) chainStops(at int64, format string, args ...any) error {
+	if err := d.warn(at, format, args...); err != nil {
+		return err
+	}
+	d.fragOff = d.size
 	return d.fragmentsEnded()
 }
 
@@ -365,9 +448,15 @@ func (d *Demuxer) fragmentsEnded() error {
 // loadFragment reads one moof into memory, parses the selected track's traf
 // into a sample queue, each sample placed where its runs say, and advances
 // the cursor past the moof and the mdat behind it.
+//
+// A moof that cannot be read as one, and one whose samples run past the end
+// of the source, end the chain as the walk ends it (chainStops). The second
+// is a file cut short, a killed recording or an interrupted download, and the
+// samples whose bytes lie whole ahead of the cut still play, as a cut
+// progressive table's do.
 func (d *Demuxer) loadFragment(moof box) error {
 	if moof.payloadLen() > maxMoofBytes {
-		return malformed("moof of %d bytes exceeds the %d cap", moof.payloadLen(), int64(maxMoofBytes))
+		return d.chainStops(moof.off, "moof of %d bytes exceeds the %d cap", moof.payloadLen(), int64(maxMoofBytes))
 	}
 	buf := make([]byte, moof.payloadLen())
 	if err := container.ReadFull(d.src, buf, moof.payloadOff()); err != nil {
@@ -375,60 +464,108 @@ func (d *Demuxer) loadFragment(moof box) error {
 	}
 	var fi fragInfo
 	if err := parseFragment(&fi, buf, d.trexes, d.sel.id, moof.off); err != nil {
-		return err
+		return d.chainStops(moof.off, "fragment at %d: %s", d.log.At(moof.off), err)
 	}
-
-	// The trun durations and the tfdt base are in media-timescale ticks, but
-	// the packet timeline is output samples. Rescale when the media timescale
-	// is not the sample rate, matching the progressive stbl reader; our own
-	// output and most audio CMAF set them equal, so the common path is a no-op.
-	rate := int64(d.sel.fmt.Rate)
-	rescale := d.sel.timescale > 0 && rate > 0 && d.sel.timescale != rate
+	held := len(fi.samples)
+	if kept := d.fitting(&fi); kept < held {
+		if err := d.warn(moof.off, cutFragment, d.log.At(moof.off), kept, held); err != nil {
+			return err
+		}
+		fi.samples = fi.samples[:kept]
+	}
 
 	d.fragQueue = d.fragQueue[:0]
 	for _, s := range fi.samples {
-		if s.off < 0 || s.off > d.size-int64(s.size) {
-			return malformed("fragment sample runs past end of source")
-		}
-		dur := int64(s.dur)
-		if rescale {
-			dur = rescaleTicks(dur, rate, d.sel.timescale)
-		}
-		if dur < 1 {
-			// Every sample must advance the timeline: a zero trun duration (or a
-			// rescale that floored to nothing) would stall PTS and hand a
-			// non-positive Dur out, the same clamp the stbl reader applies.
-			dur = 1
-		}
-		d.fragQueue = append(d.fragQueue, fragSample{off: s.off, size: s.size, dur: uint32(dur), sync: s.sync})
+		d.fragQueue = append(d.fragQueue, fragSample{off: s.off, size: s.size, sync: s.sync})
 	}
 	d.fragIdx = 0
 	// Where this fragment begins, in ticks: its own tfdt, or the running sum of
-	// every prior sample's raw duration. Converted here rather than
-	// accumulated in output samples, so a fragment with no tfdt lands exactly
-	// where one carrying it would (see Demuxer.fragTicks).
+	// every prior sample's raw duration. The output timeline is that sum
+	// rescaled, here and at every sample (see placeFragment), so a fragment
+	// with no tfdt lands exactly where one carrying it would.
 	if fi.haveBaseTime {
 		d.fragTicks = fi.baseDecodeTime
 	}
-	d.fragDecode = d.fragTicks
-	if rescale {
-		d.fragDecode = satmath.MulDiv(d.fragTicks, rate, d.sel.timescale)
-	}
-	for _, s := range fi.samples {
-		d.fragTicks += int64(s.dur)
-	}
-	end := d.fragDecode
-	for _, s := range d.fragQueue {
-		end += int64(s.dur)
-	}
+	base, end, ticks := d.placeFragment(d.fragTicks, fi.samples, func(i int, n int64) {
+		d.fragQueue[i].dur = uint32(n)
+	})
+	d.fragDecode, d.fragTicks = base, ticks
 	d.fragRun = max(d.fragRun, end)
 
+	if len(fi.samples) < held {
+		d.fragOff = d.size // cut: nothing past it is in the file
+		return nil
+	}
 	// Advance past the moof and the mdat that follows it.
 	d.fragOff = moof.off + moof.size
 	if mdat, err := d.readBox(d.fragOff, d.size); err == nil && mdat.typ == "mdat" {
 		d.fragOff = mdat.off + mdat.size
 	}
 	return nil
+}
+
+// cutFragment is the Damage a fragment cut short is named by, on the read and
+// the walk alike, so the two report it once.
+const cutFragment = "fragment at %d runs past the end of the source, %d of %d samples kept"
+
+// fitting is how many of a fragment's samples, in order, lie whole inside the
+// source: a fragment cut short keeps the ones ahead of the cut. Every sample a
+// read hands out and a walk counts passes it.
+func (d *Demuxer) fitting(fi *fragInfo) int {
+	for i, s := range fi.samples {
+		// s.off > d.size-size, not s.off+size > d.size: a crafted offset near
+		// 2^63 would overflow the sum and slip past the guard.
+		if s.off < 0 || s.off > d.size-int64(s.size) {
+			return i
+		}
+	}
+	return len(fi.samples)
+}
+
+// ticksToSamples is a place on the media clock in output samples: the tick
+// count rescaled once, to the nearest sample, which takes a sample position a
+// writer rounded into a finer clock back to the sample it was. The identity
+// where the clock is the sample rate, as in ffmpeg's mp4 and most audio CMAF.
+func (d *Demuxer) ticksToSamples(ticks int64) int64 {
+	rate := int64(d.sel.fmt.Rate)
+	if d.sel.timescale <= 0 || rate <= 0 || d.sel.timescale == rate {
+		return ticks
+	}
+	return satmath.MulDivRound(ticks, rate, d.sel.timescale)
+}
+
+// placeFragment times a fragment's samples from ticks, where it begins on the
+// media clock: each sample ends where the tick sum at its end rescales to
+// (ticksToSamples), so a duration is the difference of two rescaled sums.
+// Rescaling each duration on its own floors once per sample, and an ismv's
+// 232199-tick AUs at 10 MHz then count 1023 samples each. A sample still
+// advances the timeline by at least one, and by at most the 32 bits a
+// duration is held in. dur, when not nil, receives each sample's duration;
+// placeFragment returns where the fragment begins and ends in output samples
+// and where it ends in ticks.
+//
+// The read (loadFragment), the walk (indexFragments) and a seek's scan
+// (scanForward) all place fragments here, so the three cannot disagree.
+func (d *Demuxer) placeFragment(ticks int64, samples []fragSampleInfo, dur func(i int, n int64)) (base, end, endTicks int64) {
+	base = d.ticksToSamples(ticks)
+	end = base
+	for i, s := range samples {
+		ticks = satmath.Add(ticks, int64(s.dur))
+		next, step := d.ticksToSamples(ticks), int64(1)
+		if next > end {
+			// end+MaxUint32 cannot overflow below zero, and above it next-end
+			// cannot either.
+			step = math.MaxUint32
+			if end >= 0 || next < end+math.MaxUint32 {
+				step = min(next-end, math.MaxUint32)
+			}
+		}
+		if dur != nil {
+			dur(i, step)
+		}
+		end = satmath.Add(end, step)
+	}
+	return base, end, ticks
 }
 
 // fragInfo is one parsed fragment: its base decode time and the selected
@@ -797,7 +934,7 @@ func (d *Demuxer) seekFragmented(ctx context.Context, sample int64) (int64, bool
 	if err := d.ensureFragmentIndex(ctx); err != nil {
 		return 0, false, err
 	}
-	at := fragEntry{offset: d.fragStart, base: d.sel.st.totalDur, ticks: d.sel.st.tickDur}
+	at := fragEntry{offset: d.fragStart, base: d.ticksToSamples(d.sel.st.tickDur), ticks: d.sel.st.tickDur}
 	if e, ok := d.fragmentAt(sample); ok {
 		at = e
 	}
@@ -846,8 +983,6 @@ func (d *Demuxer) seekFragmented(ctx context.Context, sample int64) (int64, bool
 // Re-reading recomputes the anchor's own entry unchanged and then adds its
 // durations, which is exactly the walk's arithmetic.
 func (d *Demuxer) scanForward(ctx context.Context, from fragEntry, sample int64) (fragEntry, error) {
-	rate := int64(d.sel.fmt.Rate)
-	rescale := d.sel.timescale > 0 && rate > 0 && d.sel.timescale != rate
 	landed := from
 	ticks := from.ticks
 	var fi fragInfo
@@ -878,21 +1013,23 @@ func (d *Demuxer) scanForward(ctx context.Context, from fragEntry, sample int64)
 			if err := parseFragment(&fi, buf, d.trexes, d.sel.id, b.off); err != nil {
 				return landed, nil
 			}
+			// The walk counts a cut fragment's whole samples and no later
+			// fragment, and a landing stays inside what it counted.
+			held := len(fi.samples)
+			fi.samples = fi.samples[:d.fitting(&fi)]
 			if len(fi.samples) > 0 {
 				if fi.haveBaseTime {
 					ticks = fi.baseDecodeTime
 				}
-				base := ticks
-				if rescale {
-					base = satmath.MulDiv(ticks, rate, d.sel.timescale)
-				}
+				base := d.ticksToSamples(ticks)
 				if base > sample {
 					return landed, nil
 				}
 				landed = fragEntry{offset: b.off, base: base, ticks: ticks}
-				for _, s := range fi.samples {
-					ticks += int64(s.dur)
-				}
+				_, _, ticks = d.placeFragment(ticks, fi.samples, nil)
+			}
+			if len(fi.samples) < held {
+				return landed, nil
 			}
 		}
 		if b.toEnd {

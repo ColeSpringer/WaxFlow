@@ -68,6 +68,9 @@ func FuzzDemux(f *testing.F) {
 	f.Add(wavHeader(tagMP3, 1, 22050, 576, 0, mp3Extra(1393), nil, 23616))
 	// A frame run long enough for the walker to give an index snapshot.
 	f.Add(wavHeader(tagMP3, 1, 24000, 1, 0, mp3Extra(0), testutil.ShortMP3Frames(mpegframes.IdxMinFrames+16), -1))
+	// An ID3v1 tag behind the RIFF chunk, in plain RIFF and in RF64.
+	f.Add(fixtureBytes(f, "id3v1.wav"))
+	f.Add(fixtureBytes(f, "id3v1-rf64.wav"))
 	f.Add([]byte("RIFF\xff\xff\xff\xffWAVE"))
 	f.Add([]byte("RF64\xff\xff\xff\xffWAVEds64"))
 

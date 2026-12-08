@@ -28,6 +28,19 @@ type mpcFixture struct {
 	// mpcchap .ini chapter file written into it (or into a fresh encode).
 	chaptersOf string
 	chapters   string
+	// stdoutDeclares, where set, makes the fixture mppenc's encode to stdout,
+	// a pipe, of a WAV whose data chunk declares that many frames: the header
+	// holds the counts the declared length gives, and the count behind the
+	// last frame is the one the source held
+	// (docs/notes/musepack-encoder-output.md, facts 2 and 4).
+	stdoutDeclares int
+	// unsized makes the WAV declare no length (0xFFFFFFFF bytes, what ffmpeg
+	// writes to a pipe), encoded to stdout: a pipe, whose header holds
+	// mppenc's placeholder counts, or with stdoutFile a file opened
+	// write-only (a shell's redirection), whose frame count is patched and
+	// last-frame count is not (fact 2).
+	unsized    bool
+	stdoutFile bool
 	// seed built the cell's source noise and is frozen: the committed stream
 	// encodes exactly that noise. The values began as the length of the
 	// fixture's absolute path, so they look arbitrary; deriving one from the
@@ -64,8 +77,11 @@ func containerFixture(name string) string {
 // mid/side off, both block shapes, a stream with no seek table and one with no
 // encoder info, source lengths in all three SV7 tail regimes (N mod 1152 at
 // most 671, above 671, exactly 0), a cut with a nonzero beginning silence, the
-// lossless repacks that pin the two readers against each other, and a chapter
-// run the reference chapter editor wrote.
+// lossless repacks that pin the two readers against each other, a chapter
+// run the reference chapter editor wrote, SV7 encodes to stdout of a WAV of
+// a wrong and of no declared length, a whole last SV7 frame whose decay frame
+// runs past 16384 bits, so a count of 0 in front of it reads as a legal frame
+// length, and SV7 streams whose last-frame count or decay frame ends a word.
 var mpcFixtures = []mpcFixture{
 	{path: codecFixture("sv7-standard.mpc"), sv7: true, rate: 44100, channels: 2, frames: 12000},
 	{path: codecFixture("sv7-thumb.mpc"), sv7: true, args: []string{"--thumb"}, rate: 44100, channels: 2, frames: 23740, signal: "noise", seed: 70, minCorr: 0.4},         // measured 0.47
@@ -97,6 +113,15 @@ var mpcFixtures = []mpcFixture{
 	{path: containerFixture("seek-pns.mpc"), args: []string{"--quality", "0", "--num_frames", "1"}, rate: 44100, channels: 2, frames: 30000, signal: "noise", seed: 68, minCorr: 0.15}, // measured 0.21
 	{path: containerFixture("seek-sv7.mpc"), sv7: true, args: []string{"--thumb", "--pns", "0.25"}, rate: 44100, channels: 2, frames: 92160, signal: "noise", seed: 68, minCorr: 0.45}, // measured 0.56
 	{path: containerFixture("gapless-sv7.mpc"), sv7: true, rate: 44100, channels: 2, frames: 23740},
+	{path: containerFixture("piped-sv7.mpc"), sv7: true, rate: 44100, channels: 2, frames: 76*1152 + 900, stdoutDeclares: 77 * 1152},
+	{path: containerFixture("decay-sv7.mpc"), sv7: true, args: []string{"--quality", "10"}, rate: 44100, channels: 2, frames: 3 * 1152, signal: "noise", seed: 76, minCorr: 0.95}, // measured 1.00
+	{path: containerFixture("stdout-file-300-sv7.mpc"), sv7: true, args: []string{"--quality", "5"}, rate: 44100, channels: 2, frames: 30*1152 + 300, unsized: true, stdoutFile: true},
+	{path: containerFixture("stdout-file-1000-sv7.mpc"), sv7: true, args: []string{"--quality", "5"}, rate: 44100, channels: 2, frames: 30*1152 + 1000, unsized: true, stdoutFile: true},
+	{path: containerFixture("stdout-pipe-300-sv7.mpc"), sv7: true, args: []string{"--quality", "5"}, rate: 44100, channels: 2, frames: 30*1152 + 300, unsized: true},
+	{path: containerFixture("stdout-pipe-1000-sv7.mpc"), sv7: true, args: []string{"--quality", "5"}, rate: 44100, channels: 2, frames: 30*1152 + 1000, unsized: true},
+	// The last-frame count, and the decay frame, ending on a word's end.
+	{path: containerFixture("aligned-count-sv7.mpc"), sv7: true, args: []string{"--quality", "5"}, rate: 44100, channels: 2, frames: 20*1152 + 226, unsized: true},
+	{path: containerFixture("aligned-decay-sv7.mpc"), sv7: true, args: []string{"--quality", "5"}, rate: 44100, channels: 2, frames: 20*1152 + 721, unsized: true},
 	{path: containerFixture("chapters.mpc"), rate: 44100, channels: 2, frames: 20000, chaptersOf: codecFixture("sv8-stereo.mpc"), chapters: chapterINI},
 	{path: repoPath("testdata", "sine-s16.mpc"), rate: 44100, channels: 2, frames: 22050},
 	{path: repoPath("testdata", "noise-s16.mpc"), sv7: true, rate: 44100, channels: 2, frames: 22050, signal: "noise", seed: 55, minCorr: 0.8}, // measured 0.90

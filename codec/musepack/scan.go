@@ -114,7 +114,7 @@ func ScanSV7Frame(data []byte, bitLen int, cfg Config, st *State) error {
 // ScanSV8Block advances st over one SV8 block of the given frame count. SV8
 // frames carry no length, so the block is parsed in full (without
 // requantisation or synthesis) and the same padding rule the decoder applies
-// holds here.
+// holds here: behind a full block's frames only.
 func ScanSV8Block(data []byte, frames int, cfg Config, st *State) error {
 	if cfg.StreamVersion != 8 {
 		return malformed("ScanSV8Block on an SV%d stream", cfg.StreamVersion)
@@ -131,11 +131,52 @@ func ScanSV8Block(data []byte, frames int, cfg Config, st *State) error {
 			return err
 		}
 	}
-	if rest := r.remaining(); rest >= 8 {
+	if rest := r.remaining(); frames == cfg.FramesPerBlock() && rest >= 8 {
 		return malformed("block has %d bits past its last frame, more than padding", rest)
 	}
 	f.store(st, 8)
 	return nil
+}
+
+// SV8BlockHolds reports whether a block holds exactly the given number of
+// frames: they parse, and no more than padding follows them.
+func SV8BlockHolds(data []byte, frames int, cfg Config) bool {
+	if cfg.StreamVersion != 8 || frames < 1 || frames > cfg.FramesPerBlock() {
+		return false
+	}
+	var f frameState
+	f.init()
+	var r bitReader
+	r.reset(data, len(data)*8)
+	for i := range frames {
+		if f.readSV8(&r, &cfg, i == 0) != nil {
+			return false
+		}
+	}
+	return r.remaining() < 8
+}
+
+// WholeSV8Frames counts the frames of a block cut short that libmpcdec
+// decodes, data being what is left of it: frames are read until one fails,
+// ends eight bits or more past data, or the block's maximum is reached, and
+// end is the bit position the frames counted end at. libmpcdec reads zeros
+// past the end of a file and takes a frame whose last bits lie in the byte
+// after it (mpc_demux.c), so the bits past data read as zeros here; a frame
+// must still start inside data. The padding sits in a block's last byte,
+// which a cut takes, so no padding rule applies.
+func WholeSV8Frames(data []byte, cfg Config) (frames, end int) {
+	if cfg.StreamVersion != 8 {
+		return 0, 0
+	}
+	var f frameState
+	f.init()
+	var r bitReader
+	r.reset(data, len(data)*8+7)
+	for frames < cfg.FramesPerBlock() && r.pos < len(data)*8 && f.readSV8(&r, &cfg, frames == 0) == nil {
+		frames++
+		end = r.pos
+	}
+	return frames, end
 }
 
 // CountSV8Frames parses a block whose frame count nothing states (a stream

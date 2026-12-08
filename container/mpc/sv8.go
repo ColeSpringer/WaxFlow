@@ -32,6 +32,16 @@ type sv8Stream struct {
 	soAt    int64 // offset the SO packet points at, -1 when none
 	ctAt    int64 // offset of the chapter run, -1 when none
 	stHead  int64 // offset of the ST packet's header, -1 when none
+	// soUnset is an SO packet pointing at itself, as mpcenc's pipe output
+	// leaves it (docs/notes/musepack-encoder-output.md, facts 7 and 7b).
+	soUnset bool
+	// cutAt is the offset of an audio block the data's end cuts short, the
+	// last one, -1 when none; cutFrames the frames libmpcdec decodes of it,
+	// and cutPad whether the last of them ends in the byte past the data,
+	// which libmpcdec reads as zeros and its packet carries.
+	cutAt     int64
+	cutFrames int
+	cutPad    bool
 
 	// The seek scanner: rng[b] is the noise generator's two words at the start
 	// of block b for every block scanned so far. Only the generator is state
@@ -68,17 +78,68 @@ func (d *Demuxer) sv8Header(off int64) (sv8Block, bool) {
 	return sv8Block{key: string(b[:2]), hdrLen: 2 + n, payload: int64(size) - int64(2+n)}, true
 }
 
+// sv8Cut reads the packet header at off as an audio block the end of the
+// data cuts short, as an interrupted download leaves its last: a whole
+// header whose size, within the block bound, runs past the end.
+func (d *Demuxer) sv8Cut(off int64) (sv8Block, bool) {
+	b := d.w.BytesAt(off, 2+musepack.MaxVarintBytes)
+	if len(b) < 3 || string(b[:2]) != "AP" {
+		return sv8Block{}, false
+	}
+	size, n, ok := musepack.ReadVarint(b[2:])
+	if !ok || size < uint64(2+n) || size <= uint64(d.w.DataEnd()-off) || size-uint64(2+n) > maxBlockBytes {
+		return sv8Block{}, false
+	}
+	return sv8Block{key: "AP", hdrLen: 2 + n, payload: int64(size) - int64(2+n)}, true
+}
+
+// sv8At reads the packet header at off, where the block cut short reads as
+// the bytes left of it.
+func (d *Demuxer) sv8At(off int64) (sv8Block, bool) {
+	if off != d.sv8.cutAt {
+		return d.sv8Header(off)
+	}
+	blk, ok := d.sv8Cut(off)
+	blk.payload = d.w.DataEnd() - off - int64(blk.hdrLen)
+	return blk, ok
+}
+
+// strayByte reports whether the byte at off is the zero byte mpcenc's pipe
+// output holds between its last audio block and its seek table, behind an SO
+// packet left at zero, for an input of known length or not
+// (docs/notes/musepack-encoder-output.md, facts 7 and 7b). It belongs to no
+// packet and nothing is lost, so it is passed over unreported.
+func (d *Demuxer) strayByte(off int64) bool {
+	if !d.sv8.soUnset {
+		return false
+	}
+	if b := d.w.BytesAt(off, 1); len(b) != 1 || b[0] != 0 {
+		return false
+	}
+	blk, ok := d.sv8Header(off + 1)
+	return ok && blk.key == "ST"
+}
+
 // parseSV8 reads the header packets up to the first audio block, peels the
 // trailers, and walks every packet to the end marker.
 func (d *Demuxer) parseSV8() error {
 	s := &d.sv8
-	*s = sv8Stream{seAt: -1, soAt: -1, ctAt: -1, stHead: -1}
+	*s = sv8Stream{seAt: -1, soAt: -1, ctAt: -1, stHead: -1, cutAt: -1}
 	haveSH := false
 	pos := d.base + 4
 	var firstAP, firstEnd int64
 	for {
 		blk, ok := d.sv8Header(pos)
 		if !ok {
+			if d.w.Err() != nil {
+				return d.w.Err()
+			}
+			// The first audio block cut short holds the only audio there is.
+			// A footer may point anywhere behind its header.
+			if blk, ok := d.sv8Cut(pos); ok {
+				firstAP, firstEnd = pos, pos+int64(blk.hdrLen)
+				break
+			}
 			if d.w.Err() != nil {
 				return d.w.Err()
 			}
@@ -111,6 +172,7 @@ func (d *Demuxer) parseSV8() error {
 		case "SO":
 			if ptr, _, ok := musepack.ReadVarint(payload); ok {
 				s.soAt = pos + int64(ptr)
+				s.soUnset = ptr == 0
 			}
 		case "ST":
 			s.stHead = pos
@@ -133,24 +195,42 @@ func (d *Demuxer) parseSV8() error {
 	return nil
 }
 
-// parseSH reads the stream header packet: a CRC over the rest of it, the
-// stream version, the sample count and beginning silence, then the shape.
+// streamHeader is what a stream header packet states.
+type streamHeader struct {
+	cfg            musepack.Config
+	count, silence uint64
+}
+
+// parseSH reads the stream header packet into the stream's shape and count.
 func (d *Demuxer) parseSH(p []byte) error {
+	h, err := readSH(p)
+	if err != nil {
+		return err
+	}
+	d.cfg = h.cfg
+	d.sv8.count, d.sv8.begSilence = h.count, h.silence
+	d.sv8.fpb = int64(d.cfg.FramesPerBlock())
+	return nil
+}
+
+// readSH reads a stream header packet: a CRC over the rest of it, the
+// stream version, the sample count and beginning silence, then the shape.
+func readSH(p []byte) (streamHeader, error) {
 	if len(p) < 4 {
-		return malformed("stream header of %d bytes", len(p))
+		return streamHeader{}, malformed("stream header of %d bytes", len(p))
 	}
 	r := musepack.NewBitReader(p)
 	crc := r.Bits(32)
 	if crc != crc32.ChecksumIEEE(p[4:]) {
-		return malformed("stream header fails its CRC")
+		return streamHeader{}, malformed("stream header fails its CRC")
 	}
 	if v := r.Bits(8); v != 8 {
-		return malformed("stream header version %d, want 8", v)
+		return streamHeader{}, malformed("stream header version %d, want 8", v)
 	}
 	count, ok1 := r.Varint()
 	silence, ok2 := r.Varint()
 	if !ok1 || !ok2 {
-		return malformed("stream header truncated")
+		return streamHeader{}, malformed("stream header truncated")
 	}
 	freq := int(r.Bits(3))
 	maxBand := int(r.Bits(5)) + 1
@@ -158,33 +238,35 @@ func (d *Demuxer) parseSH(p []byte) error {
 	ms := r.Bits(1) != 0
 	blockPwr := int(r.Bits(3)) * 2
 	if r.Overrun() {
-		return malformed("stream header truncated")
+		return streamHeader{}, malformed("stream header truncated")
 	}
 	if musepack.Rates[freq] == 0 {
-		return malformed("sample rate index %d is reserved", freq)
+		return streamHeader{}, malformed("sample rate index %d is reserved", freq)
 	}
 	// A count above this is not a length any stream could deliver, and it
 	// would overflow the sample arithmetic downstream.
 	const maxCount = 1 << 40
 	if count > maxCount || silence > count {
-		return malformed("stream header declares %d samples with %d of beginning silence", count, silence)
+		return streamHeader{}, malformed("stream header declares %d samples with %d of beginning silence", count, silence)
 	}
-	d.cfg = musepack.Config{
-		StreamVersion: 8,
-		Rate:          musepack.Rates[freq],
-		Channels:      channels,
-		MaxBand:       maxBand,
-		MS:            ms,
-		BlockPwr:      blockPwr,
-		PNS:           musepack.PNSUnknown,
-		TrueGapless:   true,
+	h := streamHeader{
+		cfg: musepack.Config{
+			StreamVersion: 8,
+			Rate:          musepack.Rates[freq],
+			Channels:      channels,
+			MaxBand:       maxBand,
+			MS:            ms,
+			BlockPwr:      blockPwr,
+			PNS:           musepack.PNSUnknown,
+			TrueGapless:   true,
+		},
+		count:   count,
+		silence: silence,
 	}
-	if err := d.cfg.Validate(); err != nil {
-		return err
+	if err := h.cfg.Validate(); err != nil {
+		return streamHeader{}, err
 	}
-	d.sv8.count, d.sv8.begSilence = count, silence
-	d.sv8.fpb = int64(d.cfg.FramesPerBlock())
-	return nil
+	return h, nil
 }
 
 // parseRG reads the replay gain packet. Only version 1 is known; the reference
@@ -222,8 +304,34 @@ func (d *Demuxer) sv8Walk(first int64) error {
 			if d.w.Err() != nil {
 				return d.w.Err()
 			}
-			// A truncated last packet lands here too: its size runs past the
-			// end, so it is not a whole packet.
+			if d.strayByte(pos) {
+				pos++
+				continue
+			}
+			blk, cut := d.sv8Cut(pos)
+			if cut {
+				var err error
+				if cut, err = d.sv8CutFrames(pos, blk); err != nil {
+					return err
+				}
+			}
+			if cut {
+				s.retain(pos)
+				s.present++
+				s.cutAt = pos
+				if err := d.warn(pos, "audio block %d is cut short: %d of its %d bytes are present",
+					s.present-1, end-pos-int64(blk.hdrLen), blk.payload); err != nil {
+					return err
+				}
+				pos = end
+				break
+			}
+			if d.w.Err() != nil {
+				return d.w.Err()
+			}
+			if pos == first {
+				return malformed("no whole packet at offset %d before the first audio packet", d.log.At(pos))
+			}
 			if err := d.warn(pos, "%d trailing bytes are not a whole packet, dropped", end-pos); err != nil {
 				return err
 			}
@@ -264,31 +372,45 @@ func (d *Demuxer) sv8Walk(first int64) error {
 		// with no marker there is no such run.
 		s.ctAt = -1
 	}
+	d.track.Delay = musepack.SynthDelay + int64(s.begSilence)
+	s.lastFrames = int(s.fpb)
+	d.settleCount()
 	if err := d.readChapters(); err != nil {
 		return err
+	}
+	if s.count == 0 {
+		return d.sv8UnknownLength()
 	}
 
 	// The frame total follows from the count the way the reference decodes:
 	// frames while decoded < count + delay, so ceil((count + 481) / 1152).
-	d.track.Delay = musepack.SynthDelay + int64(s.begSilence)
-	s.lastFrames = int(s.fpb)
-	if s.count == 0 {
-		return d.sv8UnknownLength()
-	}
-	frames := (int64(s.count) + musepack.SynthDelay + musepack.FrameLength - 1) / musepack.FrameLength
+	// The reference stops there whatever the block holds behind it, which is
+	// how mpccut's last block, kept whole, reads.
+	frames := sv8FramesFor(s.count)
 	blocks := (frames + s.fpb - 1) / s.fpb
 	samples := int64(s.count - s.begSilence)
-	switch {
-	case s.present < blocks:
-		deliverable := max(s.present*s.fpb*musepack.FrameLength-musepack.SynthDelay-int64(s.begSilence), 0)
-		if err := d.warn(end, "the header declares %d samples in %d blocks but only %d blocks are present, delivering %d",
-			samples, blocks, s.present, deliverable); err != nil {
+	whole, cut := d.sv8Present()
+	if present := whole*s.fpb + int64(cut); present < frames {
+		deliverable := max(present*musepack.FrameLength-d.track.Delay, 0)
+		var err error
+		if s.cutAt < 0 {
+			err = d.warn(end, "the header declares %d samples in %d blocks but only %d blocks are present, delivering %d",
+				samples, blocks, whole, deliverable)
+		} else {
+			err = d.warn(end, "the header declares %d samples in %d frames but only %d whole frames are present, delivering %d",
+				samples, frames, present, deliverable)
+		}
+		if err != nil {
 			return err
 		}
-		d.total = s.present
+		d.total = whole
+		if cut > 0 {
+			d.total++
+			s.lastFrames = cut
+		}
 		d.truncated = samples - deliverable
 		samples = deliverable
-	default:
+	} else {
 		d.total = blocks
 		s.lastFrames = int(frames - (blocks-1)*s.fpb)
 	}
@@ -297,12 +419,48 @@ func (d *Demuxer) sv8Walk(first int64) error {
 	return nil
 }
 
-// sv8UnknownLength settles a stream whose header states no sample count (a
-// shape no encoder writes). Every block but the last is full; the last one
-// states nothing, so its frames are counted by parsing it, and the stream
-// delivers everything its frames hold less the synthesis delay. A last block
-// that does not parse is read as a full one and the length becomes advisory,
-// which the decode then reports at that block.
+// sv8FramesFor is how many frames the reference decodes for a count.
+func sv8FramesFor(count uint64) int64 {
+	return (int64(count) + musepack.SynthDelay + musepack.FrameLength - 1) / musepack.FrameLength
+}
+
+// sv8Present counts the audio present: the whole blocks, and the frames of a
+// block cut short behind them.
+func (d *Demuxer) sv8Present() (whole int64, cut int) {
+	s := &d.sv8
+	if s.cutAt < 0 {
+		return s.present, 0
+	}
+	return s.present - 1, s.cutFrames
+}
+
+// sv8CutFrames reads the bytes left of a block cut short, at off, for the
+// frames libmpcdec decodes of them (musepack.WholeSV8Frames). Where they hold
+// a full block's frames and a byte or more behind them, the block's size is
+// no cut's but damage, and it is read as no block, as a size running past
+// the data was before blocks cut short were read.
+func (d *Demuxer) sv8CutFrames(off int64, blk sv8Block) (bool, error) {
+	from := off + int64(blk.hdrLen)
+	n := d.w.DataEnd() - from
+	p := d.w.BytesAt(from, int(n))
+	if int64(len(p)) != n {
+		return false, d.w.Err()
+	}
+	frames, end := musepack.WholeSV8Frames(p, d.cfg)
+	if int64(frames) == d.sv8.fpb && end+8 <= len(p)*8 {
+		return false, nil
+	}
+	d.sv8.cutFrames, d.sv8.cutPad = frames, end > len(p)*8
+	return true, nil
+}
+
+// sv8UnknownLength settles a stream whose header states no sample count, or
+// only mpcenc's placeholder for one. Every block but the last is full; the
+// last one states nothing, so its frames are counted by parsing it, and the
+// stream delivers everything its frames hold less the synthesis delay. A last
+// block that does not parse is read as a full one and the length becomes
+// advisory, which the decode then reports at that block; one cut short
+// delivers the frames that parse whole.
 func (d *Demuxer) sv8UnknownLength() error {
 	s := &d.sv8
 	d.total = s.present
@@ -313,11 +471,15 @@ func (d *Demuxer) sv8UnknownLength() error {
 	}
 	last := int64(s.lastFrames)
 	exact := true
-	p, err := d.sv8Payload(s.present - 1)
-	if err != nil {
+	if s.cutAt >= 0 {
+		if last = int64(s.cutFrames); last == 0 {
+			d.total--
+			last = s.fpb
+		}
+		s.lastFrames = int(last)
+	} else if p, err := d.sv8Payload(s.present - 1); err != nil {
 		return err
-	}
-	if frames, err := musepack.CountSV8Frames(p, d.cfg); err == nil {
+	} else if frames, err := musepack.CountSV8Frames(p, d.cfg); err == nil {
 		last = int64(frames)
 		s.lastFrames = frames
 	} else {
@@ -326,9 +488,87 @@ func (d *Demuxer) sv8UnknownLength() error {
 			return err
 		}
 	}
-	d.track.Samples = max((s.present-1)*s.fpb*musepack.FrameLength+last*musepack.FrameLength-d.track.Delay, 0)
+	if d.total == 0 {
+		d.track.Samples = 0
+	} else {
+		d.track.Samples = max((d.total-1)*s.fpb*musepack.FrameLength+last*musepack.FrameLength-d.track.Delay, 0)
+	}
 	d.track.SamplesExact = exact
 	return nil
+}
+
+// settleCount reads the count an mpcenc stream written to a pipe states.
+// mpcenc's pipe output from an input of unknown length (a WAV whose sizes say
+// 0 or 0xFFFFFFFF, or raw PCM) holds a placeholder count in its stream header
+// and, behind the end marker, a second stream header byte-identical to the
+// one its file output has, which states the true count
+// (docs/notes/musepack-encoder-output.md, fact 7).
+//
+// The header behind the end marker is the encoder's own statement of the
+// length, so where the blocks bear it out it is the length. A placeholder
+// the blocks do not bear out states none, and the frames present are counted
+// as for a stream of unknown length. libmpcdec reads neither: it takes the
+// placeholder and decodes until a frame fails, playing every frame less the
+// delay and ending in an error (fact 8). Where no header follows the marker
+// the counted length is exactly that; where one does, the read departs from
+// libmpcdec and stops at the encoder's count, short of its flush. Neither is
+// damage.
+func (d *Demuxer) settleCount() {
+	s := &d.sv8
+	if h, ok := d.trailingSH(); ok && h.count != s.count && h.silence == s.begSilence && d.sv8Holds(h.count) {
+		d.note(s.end, "the stream header states %d samples, and the one mpcenc wrote behind the end marker %d, which is read",
+			s.count-s.begSilence, h.count-h.silence)
+		s.count = h.count
+		return
+	}
+	if s.count != 0 && placeholderCount(d.cfg.Rate, s.count) && !d.sv8Holds(s.count) {
+		d.note(d.base+4, "the stream header states mpcenc's placeholder of %d samples for an input of unknown length; the length is the frames present", s.count)
+		s.count = 0
+	}
+}
+
+// placeholderCount reports whether count is a length mpcenc's pipe output
+// states for an input of unknown length: (rate * 36000000) mod 2^32 for a WAV
+// at any of the four rates, 3810240000 for raw PCM at 44.1 kHz (fact 7).
+func placeholderCount(rate int, count uint64) bool {
+	return count == uint64(uint32(36_000_000*uint64(rate))) || rate == 44100 && count == 86400*44100
+}
+
+// trailingSH reads a stream header right behind the end marker, of the
+// stream's own shape.
+func (d *Demuxer) trailingSH() (streamHeader, bool) {
+	s := &d.sv8
+	if s.seAt < 0 {
+		return streamHeader{}, false
+	}
+	blk, ok := d.sv8Header(s.end)
+	if !ok || blk.key != "SH" || blk.payload > maxHeaderPacket {
+		return streamHeader{}, false
+	}
+	p := d.w.BytesAt(s.end+int64(blk.hdrLen), int(blk.payload))
+	if int64(len(p)) != blk.payload {
+		return streamHeader{}, false
+	}
+	h, err := readSH(p)
+	if err != nil {
+		return streamHeader{}, false
+	}
+	h.cfg.PNS = d.cfg.PNS
+	return h, h.cfg == d.cfg
+}
+
+// sv8Holds reports whether the blocks present hold exactly the frames a count
+// needs: as many blocks, all whole, the last of them those frames and its
+// padding.
+func (d *Demuxer) sv8Holds(count uint64) bool {
+	s := &d.sv8
+	frames := sv8FramesFor(count)
+	blocks := (frames + s.fpb - 1) / s.fpb
+	if s.cutAt >= 0 || blocks != s.present || blocks == 0 {
+		return false
+	}
+	p, err := d.sv8Payload(blocks - 1)
+	return err == nil && musepack.SV8BlockHolds(p, int(frames-(blocks-1)*s.fpb), d.cfg)
 }
 
 // retain records an audio block's position at the current stride, halving
@@ -363,7 +603,7 @@ func (d *Demuxer) sv8BlockAt(b int64) (int64, error) {
 		}
 		off += int64(blk.hdrLen) + blk.payload
 		for {
-			next, ok := d.sv8Header(off)
+			next, ok := d.sv8At(off)
 			if !ok {
 				if d.w.Err() != nil {
 					return 0, d.w.Err()
@@ -394,7 +634,7 @@ func (d *Demuxer) sv8Payload(b int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	blk, ok := d.sv8Header(off)
+	blk, ok := d.sv8At(off)
 	if !ok || blk.key != "AP" {
 		if d.w.Err() != nil {
 			return nil, d.w.Err()
@@ -421,6 +661,9 @@ func (d *Demuxer) sv8Packet(b int64, pkt *container.Packet) error {
 	frames := d.sv8Frames(b)
 	head := d.packetHeader(frames, 0)
 	d.pkt = append(d.pkt[:head], p...)
+	if d.sv8Padded(b) {
+		d.pkt = append(d.pkt, 0)
+	}
 	*pkt = container.Packet{
 		Track: 0,
 		Packet: codec.Packet{
@@ -437,11 +680,20 @@ func (d *Demuxer) sv8Packet(b int64, pkt *container.Packet) error {
 	return nil
 }
 
+// sv8Padded reports whether block b is the block cut short whose last frame
+// ends in the byte past the data, which its packet carries as zeros.
+func (d *Demuxer) sv8Padded(b int64) bool {
+	return d.sv8.cutPad && b == d.sv8.present-1
+}
+
 // sv8Advance scans block b on top of st.
 func (d *Demuxer) sv8Advance(st *musepack.State, b int64) error {
 	p, err := d.sv8Payload(b)
 	if err != nil {
 		return err
+	}
+	if d.sv8Padded(b) {
+		p = append(p[:len(p):len(p)], 0)
 	}
 	return musepack.ScanSV8Block(p, d.sv8Frames(b), d.cfg, st)
 }

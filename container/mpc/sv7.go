@@ -3,6 +3,7 @@ package mpc
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
 
 	"github.com/colespringer/waxflow/codec"
@@ -33,9 +34,13 @@ const (
 
 // sv7Stream is the hop walk's result and the seek scanner's cache.
 type sv7Stream struct {
-	frames  int64 // the header's frame count
+	frames  int64 // the header's frame count, 0 where it states none
 	endBits int64 // the stream's whole-word length in bits, from base
 	used    int64 // the bit position the walk's frames and tail fields end at
+	// placeholder is the header's frame count where it is one mppenc writes
+	// for an input of unknown length (sv7Placeholder): the walk counts the
+	// frames, and the header's count stands only where they reach it.
+	placeholder int64
 
 	// checkpoints[k] is the bit position of frame k*checkpointFrames's length
 	// field; frames in between are reached by hopping their lengths.
@@ -96,6 +101,9 @@ func (d *Demuxer) parseSV7() error {
 	}
 	d.rg = sv7ReplayGain(uint16(w3>>16), uint16(w3), uint16(w4>>16), uint16(w4))
 	d.sv7 = sv7Stream{frames: frames, cursor: -1}
+	if sv7Placeholder(uint32(frames), d.cfg.Rate, last) {
+		d.sv7.frames, d.sv7.placeholder = 0, frames
+	}
 
 	// A trailing tag starts no lower than the word the first frame ends in.
 	floor := d.base + sv7HeaderLen
@@ -123,37 +131,52 @@ func (d *Demuxer) parseSV7() error {
 // only way to confirm an SV7 length (a frame states no position), it is where
 // the header's last-frame count is checked against the stream's, and it
 // records the checkpoint positions the seek path hops from. A header that
-// counts no frames states no length: the frames are walked to the stream's
-// end by the same stop rules, and the stream is then read as one whose
-// header counts them.
+// counts no frames, or holds a placeholder, states no length: the frames are
+// walked to the trailer behind the last (sv7End), else as far as they chain,
+// and the stream is read as one whose header counts them. A placeholder
+// stands where the frames reach it.
 func (d *Demuxer) sv7Walk() error {
 	s := &d.sv7
 	pos := int64(sv7FirstFrame)
 	present := int64(0)
 	uncounted := s.frames == 0
+	// atCount is where the placeholder's count of frames ends.
+	atCount := int64(-1)
+	// cand is the last place that reads as the trailer. The chain may run up
+	// to two frames past it: a whole last frame counted 0 reads, with the
+	// decay frame's length, as a frame, and the decay frame as maybe one
+	// more. Real frames chaining further, as a quiet tail's do, make it no
+	// end.
+	type place struct{ pos, present int64 }
+	cand := place{pos: -1}
 	for uncounted || present < s.frames {
 		if present%checkpointFrames == 0 {
 			s.checkpoints = append(s.checkpoints, pos)
 			// To the word the length field's read starts in, or that read
-			// lands in front of the window and reads it all again.
-			d.w.Trim(d.base + (pos>>3)&^3)
+			// lands in front of the window and reads it all again; to the
+			// trailer's where the walk may come back to it.
+			from := pos
+			if cand.pos >= 0 && present-cand.present <= 2 {
+				from = cand.pos
+			}
+			d.w.Trim(d.base + (from>>3)&^3)
+		}
+		if uncounted {
+			if present == s.placeholder {
+				atCount = pos
+			}
+			if d.sv7End(pos) {
+				cand = place{pos, present}
+			}
 		}
 		n, ok := d.sv7Bits(pos, 20)
 		switch {
-		case !ok && d.w.Err() != nil:
+		case d.w.Err() != nil:
 			return d.w.Err()
 		case uncounted && (!ok || int(n) < minFrameBits || int(n) > maxFrameBits || pos+20+int64(n) > s.endBits):
-			// Where no frame follows, the stream ends.
-		case !ok:
-			if err := d.warn(d.base+pos>>3, "the header counts %d frames but the stream ends after %d", s.frames, present); err != nil {
-				return err
-			}
-		case int(n) < minFrameBits || int(n) > maxFrameBits:
-			if err := d.warn(d.base+pos>>3, "frame %d declares %d bits, which no frame can hold; the stream ends there", present, n); err != nil {
-				return err
-			}
-		case pos+20+int64(n) > s.endBits:
-			if err := d.warn(d.base+pos>>3, "frame %d runs past the end of the stream", present); err != nil {
+			// Where no frame follows, the chain ends.
+		case !ok || int(n) < minFrameBits || int(n) > maxFrameBits || pos+20+int64(n) > s.endBits:
+			if err := d.sv7Short(pos, present); err != nil {
 				return err
 			}
 		default:
@@ -161,15 +184,45 @@ func (d *Demuxer) sv7Walk() error {
 			present++
 			continue
 		}
-		if uncounted && present%checkpointFrames == 0 {
-			// The checkpoint the stream's end took is no frame's.
-			s.checkpoints = s.checkpoints[:len(s.checkpoints)-1]
-		}
 		break
 	}
-	if uncounted && present > 0 {
-		if err := d.warn(d.base+4, "the header counts no frames; the %d frames walked to the stream's end stand for its count", present); err != nil {
-			return err
+	trailer := cand.pos >= 0 && present-cand.present <= 2
+	if uncounted && s.placeholder != 0 && present >= s.placeholder {
+		// The frames reach the placeholder's count, so it is the stream's.
+		// Short of it, cut or not, it is no claim.
+		uncounted, s.frames, s.placeholder = false, s.placeholder, 0
+		pos, present = atCount, s.frames
+		s.checkpoints = s.checkpoints[:(present+checkpointFrames-1)/checkpointFrames]
+	}
+	if uncounted {
+		if trailer {
+			pos, present = cand.pos, cand.present
+		}
+		// The checkpoints past the last frame are no frame's.
+		s.checkpoints = s.checkpoints[:(present+checkpointFrames-1)/checkpointFrames]
+		// libmpcdec plays mppenc's pipe output by its placeholder and loses
+		// the decay frame (docs/notes/musepack-encoder-output.md, facts 2, 3
+		// and 6); this plays the frames and the count behind them.
+		switch {
+		case s.placeholder != 0 && trailer && present > 0:
+			d.note(d.base+4, "the header counts %d frames, mppenc's placeholder for an input of unknown length; the %d frames walked to the trailer stand for its count", s.placeholder, present)
+		case s.placeholder != 0:
+			if err := d.warn(d.base+4, "the header counts %d frames, mppenc's placeholder for an input of unknown length, and the %d frames walked end in no trailer", s.placeholder, present); err != nil {
+				return err
+			}
+		case present > 0:
+			to := "the stream's end"
+			if trailer {
+				to = "the trailer"
+			}
+			if err := d.warn(d.base+4, "the header counts no frames; the %d frames walked to %s stand for its count", present, to); err != nil {
+				return err
+			}
+		case s.endBits > sv7HeaderLen*8:
+			// The first frame cut short, or no frame where one is due.
+			if err := d.warn(d.base+pos>>3, "the header counts no frames, and its first frame is not whole"); err != nil {
+				return err
+			}
 		}
 		s.frames = present
 	}
@@ -182,7 +235,9 @@ func (d *Demuxer) sv7Walk() error {
 	if last == 0 {
 		last = musepack.FrameLength
 	}
-	if present == s.frames && s.frames > 0 && d.fieldStands(pos, last, uncounted) {
+	// The placeholder's last-frame count is no claim: it is a whole frame's,
+	// what a cut frame's bits of a quiet stream read as too.
+	if present == s.frames && s.frames > 0 && (!uncounted || trailer || s.placeholder == 0 && d.countIs(pos, last)) {
 		tail, field := d.sv7Bits(pos, 11)
 		inStream := int(tail)
 		if inStream == 0 {
@@ -195,9 +250,17 @@ func (d *Demuxer) sv7Walk() error {
 					return err
 				}
 			} else if inStream != last {
-				// The reference's output follows the stream's field, not the
-				// header's, so the stream's is what the length below uses.
-				if err := d.warn(d.base+pos>>3, "the header says the last frame holds %d samples, the stream says %d", last, inStream); err != nil {
+				// The reference plays the stream's count. A header count of
+				// 1152 against another is mppenc's stdout or pipe output
+				// (facts 2 and 4), no damage; any other difference is.
+				const msg = "the header says the last frame holds %s, the stream says %d"
+				said := fmt.Sprintf("%d samples", d.cfg.LastFrameSamples)
+				if d.cfg.LastFrameSamples == 0 {
+					said = "0 samples, a whole frame"
+				}
+				if d.cfg.LastFrameSamples == musepack.FrameLength {
+					d.note(d.base+pos>>3, msg, said, inStream)
+				} else if err := d.warn(d.base+pos>>3, msg, said, inStream); err != nil {
 					return err
 				}
 				last = inStream
@@ -230,6 +293,9 @@ func (d *Demuxer) sv7Walk() error {
 		return err
 	}
 	s.used = pos
+	if err := d.sv7CutWord(); err != nil {
+		return err
+	}
 
 	declared := int64(0)
 	switch {
@@ -256,21 +322,75 @@ func (d *Demuxer) sv7Walk() error {
 	return nil
 }
 
-// fieldStands reports whether the last-frame count field at pos is read: in
-// a stream whose header counts its frames, always; in one a walk counted,
-// which stopped where no frame follows, as a stream cut short does too, only
-// where the field agrees with the header's count, which else stands with no
-// decay frame behind it.
-func (d *Demuxer) fieldStands(pos int64, last int, uncounted bool) bool {
-	if !uncounted {
-		return true
-	}
+// countIs reports whether the last-frame count field at pos agrees with the
+// header's count, for a stream a walk counted that ended at no trailer, as a
+// stream cut short does too: the field is read only where it agrees, and the
+// header's count else stands with no decay frame behind it.
+func (d *Demuxer) countIs(pos int64, last int) bool {
 	tail, ok := d.sv7Bits(pos, 11)
 	n := int(tail)
 	if n == 0 {
 		n = musepack.FrameLength
 	}
 	return ok && n == last
+}
+
+// sv7End reports whether the bits from pos to the data's end read as the
+// trailer (sv7Trailer). A trailer ends within a frame of pos, so the read
+// runs from pos's word, which the walk holds, and extends the window rather
+// than moves it.
+func (d *Demuxer) sv7End(pos int64) bool {
+	end, w0 := d.sv7.endBits, (pos>>3)&^3
+	if end-pos > 31+maxFrameBits+32 {
+		return false
+	}
+	if n := end>>3 - w0; int64(len(d.w.BytesAt(d.base+w0, int(n)))) < n {
+		return false
+	}
+	return sv7Trailer(pos, end, func(pos, n int64) int64 {
+		v, _ := d.sv7Bits(pos, int(n))
+		return int64(v)
+	})
+}
+
+// sv7CutWord warns of a stream whose data ends inside the word its frames
+// and trailer end in, or the zero word behind it: mppenc writes whole words
+// (docs/notes/musepack-encoder-output.md, fact 4), so the stream was cut
+// there, though every frame may be whole. Junk further behind is no cut.
+func (d *Demuxer) sv7CutWord() error {
+	end := d.w.DataEnd()
+	tail := d.base + (d.sv7.used+31)>>5<<2
+	if (end-d.base)&3 == 0 || end-tail >= 8 {
+		return nil
+	}
+	return d.warn(end, "the stream ends %d bytes into a word: it was cut there", (end-d.base)&3)
+}
+
+// sv7RawPlaceholder is the frame count mppenc's pipe output states for raw
+// PCM, which it reads at 44.1 kHz only: 75 frames a hertz, a day of audio.
+const sv7RawPlaceholder = 75 * 44100
+
+// sv7Placeholder reports whether a header holds the counts mppenc's pipe
+// output states for an input of unknown length, with a whole last frame:
+// 31250 frames a hertz for a WAV at any of the four rates, or
+// sv7RawPlaceholder for raw PCM (docs/notes/musepack-encoder-output.md, facts
+// 2 and 3).
+func sv7Placeholder(frames uint32, rate, last int) bool {
+	f := int64(frames)
+	return last == musepack.FrameLength && (f == 31250*int64(rate) || rate == 44100 && f == sv7RawPlaceholder)
+}
+
+// sv7Short warns of a stream that ends, at pos, short of the frames its
+// header counts.
+func (d *Demuxer) sv7Short(pos, present int64) error {
+	n, ok := d.sv7Bits(pos, 20)
+	switch {
+	case !ok:
+		return d.warn(d.base+pos>>3, "the header counts %d frames but the stream ends after %d", d.sv7.frames, present)
+	case int(n) < minFrameBits || int(n) > maxFrameBits:
+		return d.warn(d.base+pos>>3, "frame %d declares %d bits, which no frame can hold; the stream ends there", present, n)
+	}
+	return d.warn(d.base+pos>>3, "frame %d runs past the end of the stream", present)
 }
 
 // sv7Bits reads n <= 32 bits at bit position pos of the word-swapped stream,

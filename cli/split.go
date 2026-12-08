@@ -162,6 +162,7 @@ data track occupies part of the file the split says what it skipped.`,
 				track.Samples, track.SamplesExact = measured.Samples, measured.SamplesExact
 				track.SamplesAdvisory = measured.SamplesAdvisory
 				track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
+				track.Chained = max(track.Chained, measured.Chained)
 			}
 
 			// ofN is TRACKTOTAL: the disc's own track count, which a sheet

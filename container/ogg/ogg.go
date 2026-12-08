@@ -9,6 +9,12 @@
 // lands exactly using the positions FLAC frame headers carry themselves;
 // the demuxer hands format.Media the frame containing the target and
 // Media pre-rolls to the sample.
+//
+// A chained file, its logical streams one after another (RFC 3533 section
+// 4), plays as one track through every link of its first link's codec and
+// format, each read from its own first packet to its own end. Its length
+// waits for the walk (container.Walker), which reads the links once
+// (chain.go).
 package ogg
 
 // Page framing constants (RFC 3533 section 6).

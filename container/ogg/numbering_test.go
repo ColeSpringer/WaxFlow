@@ -250,12 +250,13 @@ func TestEveryOggTrackNamesTheDemuxerRevision(t *testing.T) {
 		"a read that ends short": short,
 		"golden-vorbis.ogg":      fixtureLocal(t, "golden-vorbis.ogg"),
 		"golden-opus.opus":       fixtureLocal(t, "golden-opus.opus"),
+		"chained-opus.opus":      fixtureLocal(t, "chained-opus.opus"),
 	} {
 		d, err := NewDemuxer(container.BytesSource(raw), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		const want = "ogg-demux-3"
+		const want = "ogg-demux-4"
 		if got := d.Tracks()[0].DemuxerVersion; got != want || want != DemuxerVersion {
 			t.Errorf("%s: the %s track names demuxer revision %q, want %q", name, d.Tracks()[0].Codec, got, want)
 		}

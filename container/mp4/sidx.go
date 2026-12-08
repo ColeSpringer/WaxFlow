@@ -35,6 +35,7 @@ type sidxInfo struct {
 	sumDuration int64
 	sumSize     int64
 	refs        int
+	firstDur    int64 // the first reference's subsegment_duration
 }
 
 // coverageEnd is the byte the last referenced item ends at.
@@ -93,10 +94,13 @@ func parseSidx(payload []byte) (sidxInfo, error) {
 		return sidxInfo{}, malformed("sidx declares %d references for %d bytes", count, len(rest))
 	}
 	s.refs = count
-	for range count {
+	for i := range count {
 		size := int64(be32(rest) & 0x7FFFFFFF) // reference_type(1) || referenced_size(31)
 		dur := int64(be32(rest[4:]))
 		rest = rest[12:]
+		if i == 0 {
+			s.firstDur = dur
+		}
 		s.sumSize = addSat(s.sumSize, size)
 		s.sumDuration = addSat(s.sumDuration, dur)
 	}

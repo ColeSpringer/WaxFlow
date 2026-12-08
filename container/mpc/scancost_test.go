@@ -131,7 +131,8 @@ type namedStream struct {
 	raw  []byte
 }
 
-// longStreams are an SV8 stream and an SV7 stream of several windows each.
+// longStreams are an SV8 stream and an SV7 stream of several windows each,
+// and the SV7 stream with a header that counts no frames.
 func longStreams() []namedStream {
 	packets := [][]byte{sv8Packet("SH", shPayload(sv8Header{count: 1200 * 1152, maxBand: 20, channels: 2}))}
 	frames := make([]sv7Frame, 1200)
@@ -142,6 +143,7 @@ func longStreams() []namedStream {
 	return []namedStream{
 		{"1200 SV8 blocks", buildSV8(append(packets, sv8Packet("SE", nil))...)},
 		{"1200 SV7 frames", buildSV7(sv7Header{frames: 1200, maxBand: 20, gapless: true, last: 700}, frames, 700, nil)},
+		{"1200 SV7 frames, uncounted", buildSV7(sv7Header{maxBand: 20, gapless: true, last: 700}, frames, 700, nil)},
 	}
 }
 
@@ -234,8 +236,10 @@ func TestATrailerBehindALongStreamIsPeeledOffTheHeadWindow(t *testing.T) {
 				s.name, got.Samples, got.SamplesExact, d.Warnings(), want.Samples, want.SamplesExact, bare.Warnings())
 		}
 		// Four reads more than the stream alone: a probe for each tag, and
-		// the APEv2 block's header and its fields.
-		if most := int64(len(raw)) + 128; src.Reads != bareSrc.Reads+4 || src.Bytes > most {
+		// the APEv2 block's header and its fields. Bytes: the stream's own
+		// open, the trailer, the last 128 bytes of the stream the first probe
+		// takes in, and the block's header and fields read apart.
+		if most := bareSrc.Bytes + int64(len(trailer)) + 256; src.Reads != bareSrc.Reads+4 || src.Bytes > most {
 			t.Errorf("%s: the open read %d bytes in %d reads, want at most %d in %d: %v",
 				s.name, src.Bytes, src.Reads, most, bareSrc.Reads+4, src.Spans)
 		}

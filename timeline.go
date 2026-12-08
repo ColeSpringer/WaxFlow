@@ -255,8 +255,9 @@ func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
 		out.Samples = total - from
 	}
 	// The Media delivered trimmed PCM, so a trim passed through would be cut
-	// twice; the mid-run trims describe packets, and a decoded view has none.
-	out.Delay, out.Padding, out.MidPadding, out.MidTrims = 0, 0, 0, nil
+	// twice; the mid-run trims and the chained streams describe packets, and
+	// a decoded view has none.
+	out.Delay, out.Padding, out.MidPadding, out.MidTrims, out.Chained = 0, 0, 0, nil, 0
 	out.TrimsUnread = false
 	// The source's codec is kept: it names the decoder revision in a plan's
 	// Versions.

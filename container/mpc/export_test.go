@@ -125,6 +125,7 @@ type SV8BlockForTest struct {
 // Caps the tests refer to.
 const (
 	MaxHeaderPacketForTest    = maxHeaderPacket
+	MaxBlockBytesForTest      = maxBlockBytes
 	MaxSeekEntriesKeptForTest = maxSeekEntriesKept
 	CheckpointFramesForTest   = checkpointFrames
 	SynthWarmupForTest        = synthWarmup

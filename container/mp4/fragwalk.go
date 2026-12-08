@@ -5,7 +5,6 @@ import (
 	"sort"
 
 	"github.com/colespringer/waxflow/container"
-	"github.com/colespringer/waxflow/internal/satmath"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -34,10 +33,14 @@ type fragEntry struct {
 
 // fragCursor is where the fragment scan stands between runs: the next box to
 // read and the running sums in both units, so a stopped scan resumes rather
-// than reading every moof again.
+// than reading every moof again. last is the last sample a fragment gave the
+// count, its duration in output samples, which is the track's final sample
+// once the scan is over; held says there is one.
 type fragCursor struct {
 	off, ticks, raw int64
 	begun           bool
+	last            fragSampleInfo
+	held            bool
 }
 
 // Walk measures a fragmented movie by reading its moof headers, and is a no-op
@@ -70,6 +73,11 @@ type fragCursor struct {
 // and neither is called damage. A count short of the run is an overrun the
 // reader tolerated and gets a Note; a run short of the count is Damage, which
 // Strict turns into the error the interface asks for.
+//
+// The run is the stated durations' and the length is held to it. What the
+// final sample decodes past its own duration (endTrim) is the track's
+// Padding, as the read trims it, so the settled length is what a read
+// delivers whether or not it walked.
 func (d *Demuxer) Walk(ctx context.Context) error {
 	if !d.fragmented {
 		return nil
@@ -98,15 +106,38 @@ func (d *Demuxer) Walk(ctx context.Context) error {
 	if err := d.compareDeclared(raw); err != nil {
 		return err
 	}
+	trim, err := d.finalTrim()
+	if err != nil {
+		return err
+	}
 	t := d.track
 	if d.fragSlack > 0 {
 		// A coarse edit's bound caps the run as an exact length does.
 		t.SamplesExact = true
 	}
-	d.track = container.SettleLength(t, raw)
-	d.track.TrimsUnread = false
+	// Settled on the stated run, then the trim added to the padding: the
+	// packet timeline counts the final frame whole (container.Packet.Padding),
+	// and SettleLength over that run with this track is the identity.
+	t = container.SettleLength(t, raw)
+	t.Padding += trim
+	t.TrimsUnread = false
+	d.track = t
 	d.fragWalked = true
 	return nil
+}
+
+// finalTrim is the end trim of the track's final sample as the scan found it:
+// the last a fragment held, or with none, the last of the moov's own table.
+func (d *Demuxer) finalTrim() (int64, error) {
+	c := &d.fragScan
+	if !c.held {
+		return d.sel.st.lastTrim, nil
+	}
+	head, err := d.sampleHead(d.sel, c.last.off, c.last.size)
+	if err != nil {
+		return 0, err // unreadable, not measured
+	}
+	return endTrim(d.sel, int64(c.last.dur), head), nil
 }
 
 // Walked reports whether the payload has been measured (container.Walker). A
@@ -155,15 +186,6 @@ func (d *Demuxer) ensureFragmentIndex(ctx context.Context) error {
 // the box it would read next (container.Walker). The cursor carries every
 // stop, so a failed scan resumes too, and a finished one reads nothing more.
 func (d *Demuxer) indexFragments(ctx context.Context) (raw int64, err error) {
-	rate := int64(d.sel.fmt.Rate)
-	rescale := d.sel.timescale > 0 && rate > 0 && d.sel.timescale != rate
-	toSamples := func(ticks int64) int64 {
-		if !rescale {
-			return ticks
-		}
-		return satmath.MulDiv(ticks, rate, d.sel.timescale)
-	}
-
 	// The fragments continue the sample table's timeline, in both units; a
 	// scan that stopped short continues from where it stood.
 	c := &d.fragScan
@@ -172,9 +194,11 @@ func (d *Demuxer) indexFragments(ctx context.Context) (raw int64, err error) {
 		d.fragIndex = d.fragIndex[:0]
 	}
 	off, ticks, index := c.off, c.ticks, d.fragIndex
+	last, held := c.last, c.held
 	raw = c.raw
 	defer func() {
 		c.off, c.ticks, c.raw = off, ticks, raw
+		c.last, c.held = last, held
 		d.fragIndex = index
 	}()
 	// One fragInfo across the scan. parseFragment reuses its sample slice, so
@@ -218,21 +242,33 @@ func (d *Demuxer) indexFragments(ctx context.Context) (raw int64, err error) {
 			if err := parseFragment(&fi, buf, d.trexes, d.sel.id, b.off); err != nil {
 				return stop(b.off, "fragment at %d: %s", d.log.At(b.off), err)
 			}
+			// The same containment rule loadFragment enforces, on the same
+			// arithmetic: a fragment cut short counts the samples whose bytes
+			// lie whole ahead of the cut, and the chain ends with it. Named
+			// before anything is counted, so a refusal leaves the cursor on
+			// this moof with nothing of it in the sums.
+			whole := len(fi.samples)
+			kept := d.fitting(&fi)
+			if kept < whole {
+				if err := d.warn(b.off, cutFragment, d.log.At(b.off), kept, whole); err != nil {
+					return raw, err
+				}
+				fi.samples = fi.samples[:kept]
+			}
 			// A moof with nothing for the selected track (an interleaved
 			// stream's video fragment) is not a landing place, so it is not
 			// indexed and does not move the timeline.
 			if len(fi.samples) > 0 {
-				// The same containment rule loadFragment enforces, on the same
-				// arithmetic. Without it the walk settles an exact length over
-				// samples whose bytes are not in the file, and the read that
-				// follows fails on the fragment the walk counted.
-				if !d.fragmentFits(&fi) {
-					return stop(b.off, "fragment at %d runs past the end of the source", d.log.At(b.off))
-				}
 				if fi.haveBaseTime {
 					ticks = fi.baseDecodeTime
 				}
-				base := toSamples(ticks)
+				// Two sums per fragment, in the two units. ticks carries the
+				// raw durations forward, because that is what the next
+				// fragment's tfdt would have stated and what its absence has
+				// to be reconstructed from. end is where this fragment's
+				// samples finish, by the read's own arithmetic.
+				var lastDur int64
+				base, end, endTicks := d.placeFragment(ticks, fi.samples, func(_ int, n int64) { lastDur = n })
 				// Appended only while the index stays sorted. fragmentAt binary
 				// searches it, which needs base non-decreasing, and a tfdt is a
 				// writer's claim that a crafted file can point backwards. Such a
@@ -242,24 +278,16 @@ func (d *Demuxer) indexFragments(ctx context.Context) (raw int64, err error) {
 				if len(index) < maxFragments && (len(index) == 0 || index[len(index)-1].base <= base) {
 					index = append(index, fragEntry{offset: b.off, base: base, ticks: ticks})
 				}
-				// Two sums per fragment, in the two units. ticks carries the
-				// raw durations forward, because that is what the next
-				// fragment's tfdt would have stated and what its absence has
-				// to be reconstructed from. end is where this fragment's
-				// samples actually finish, by loadFragment's own arithmetic:
-				// each duration rescaled and floored at one output sample.
-				end := base
-				for _, s := range fi.samples {
-					ticks += int64(s.dur)
-					dur := int64(s.dur)
-					if rescale {
-						dur = rescaleTicks(dur, rate, d.sel.timescale)
-					}
-					end += max(dur, 1)
-				}
+				ticks = endTicks
 				// max rather than assignment: a backwards tfdt leaves the run
 				// so far as what the reader produced.
 				raw = max(raw, end)
+				last, held = fi.samples[len(fi.samples)-1], true
+				last.dur = uint32(lastDur)
+			}
+			if kept < whole {
+				off = d.size // cut: nothing past it is in the file
+				return raw, nil
 			}
 		}
 		if b.toEnd {
@@ -269,17 +297,6 @@ func (d *Demuxer) indexFragments(ctx context.Context) (raw int64, err error) {
 		off = b.off + b.size
 	}
 	return raw, nil
-}
-
-// fragmentFits reports whether every sample a fragment declares lies inside
-// the source, the rule loadFragment holds each to.
-func (d *Demuxer) fragmentFits(fi *fragInfo) bool {
-	for _, s := range fi.samples {
-		if s.off < 0 || s.off > d.size-int64(s.size) {
-			return false
-		}
-	}
-	return true
 }
 
 // compareDeclared reports the raw run the fragments hold against what the head

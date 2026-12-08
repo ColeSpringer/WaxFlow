@@ -99,14 +99,19 @@ func (m *opusMapping) isAudio(pkt []byte) bool {
 	return len(pkt) > 0
 }
 
-func (m *opusMapping) finalizeTrack(first firstPage, lastGranule func() int64, r reporter) (container.Track, error) {
-	f := audio.Format{
+// format is the 48 kHz float output every Opus stream decodes to.
+func (m *opusMapping) format() audio.Format {
+	return audio.Format{
 		Rate:     48000,
 		Channels: m.channels,
 		Layout:   audio.DefaultLayout(m.channels),
 		Type:     audio.Float,
 		BitDepth: 32,
 	}
+}
+
+func (m *opusMapping) finalizeTrack(first firstPage, lastGranule func() int64, r reporter) (container.Track, error) {
+	f := m.format()
 	if err := f.Valid(); err != nil {
 		return container.Track{}, container.UnusableFormat("ogg", f, err)
 	}

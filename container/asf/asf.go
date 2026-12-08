@@ -128,6 +128,9 @@ const (
 // hundredNS is the tick ASF states durations in; preroll is in milliseconds.
 const hundredNS = 10_000_000
 
+// flagBroadcast is the File Properties Object's Broadcast flag.
+const flagBroadcast = 1
+
 // MatchNeed is how many leading bytes Match inspects.
 const MatchNeed = 16
 

@@ -2,6 +2,8 @@ package aiff
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/colespringer/waxflow/audio"
@@ -46,6 +48,14 @@ func FuzzDemux(f *testing.F) {
 	f.Add(seed(pcm.Config{Encoding: pcm.SignedInt, Bits: 16, BigEndian: true}, 2, 64))
 	f.Add(seed(pcm.Config{Encoding: pcm.Float, Bits: 32, BigEndian: true}, 1, 40))
 	f.Add(seed(pcm.Config{Encoding: pcm.SignedInt, Bits: 24, BigEndian: true}, 6, 16))
+	// An ID3v1 tag behind the FORM chunk, in AIFF and in AIFF-C.
+	for _, name := range []string{"id3v1.aiff", "id3v1.aifc"} {
+		raw, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(raw)
+	}
 	f.Add([]byte("FORM\xff\xff\xff\xffAIFF"))
 	f.Add([]byte("FORM\x00\x00\x00\x2aAIFCCOMM"))
 

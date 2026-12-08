@@ -18,6 +18,10 @@ import (
 // played timeline, which is the one the length is on: the length the whole
 // table would have played, less the one this run does. A cut that took only
 // end padding lost no audio.
+//
+// The length is held to the durations the table states, and the padding
+// counts what the last sample decodes past its own (lastTrim), since the read
+// delivers that sample whole and trims it (container.Packet.Padding).
 func (d *Demuxer) gapless(t *track) (delay, padding, samples int64, advisory bool) {
 	totalRaw := t.st.totalDur
 	front, stated := d.statedTrims(t)
@@ -25,7 +29,7 @@ func (d *Demuxer) gapless(t *track) (delay, padding, samples int64, advisory boo
 	// iTunSMPB or an edit list segment does not, which is why this follows
 	// where the length came from rather than t.st.rescaled alone.
 	delay, samples, fromRaw := playedIn(totalRaw, front, stated)
-	padding = totalRaw - delay - samples
+	padding = totalRaw + t.st.lastTrim - delay - samples
 	if t.st.shortDur > 0 {
 		_, whole, _ := playedIn(satmath.Add(totalRaw, t.st.shortDur), front, stated)
 		t.st.truncated = max(whole-samples, 0)
@@ -66,7 +70,9 @@ func (d *Demuxer) statedTrims(t *track) (delay, length int64) {
 		}
 		return delay, seg
 	}
-	return 0, -1
+	// An Opus track's pre-skip is a front trim the edit list restates; with
+	// none, it stands alone (dOps), as it does in Ogg.
+	return t.preSkip, -1
 }
 
 // playedIn fits stated trims to a run of raw samples: the front trim held

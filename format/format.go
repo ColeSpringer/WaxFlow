@@ -31,8 +31,9 @@ type Options struct {
 	// headers, and so does every Open: the payload walks a demuxer defers stay
 	// deferred (container.Walker: the MP3 frame index, bare or in a WAV or
 	// AIFF-C; the ADTS frame index; a Matroska cluster walk; a WMA v1/v2
-	// frame count). A strict Probe finishes all of them, so its verdict
-	// covers the whole file at the cost of reading it.
+	// frame count; the links of a chained Ogg file). A strict Probe finishes
+	// all of them, so its verdict covers the whole file at the cost of
+	// reading it.
 	//
 	// No open reads a payload. A Matroska track's tail trim rides on the block
 	// that carries it (container.Packet.Padding), so a read is gapless without

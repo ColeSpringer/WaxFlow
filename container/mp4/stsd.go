@@ -221,6 +221,7 @@ func (d *Demuxer) setOpus(t *track, children []byte) error {
 	t.codec = codec.Opus
 	t.codecConfig = head
 	t.fmt = cfg.Format()
+	t.preSkip = int64(cfg.PreSkip)
 	return nil
 }
 

@@ -97,6 +97,9 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 		}
 		return d.emitFrame(emit)
 	}
+	// The reference checks a block's end only behind the frames a full block
+	// holds (mpc_demux.c); a shorter count is where the stream's sample count
+	// stops it, and mpccut's last block holds frames past that.
 	d.r.reset(payload, len(payload)*8)
 	for i := 0; i < h.Frames; i++ {
 		if err := d.st.readSV8(&d.r, &d.cfg, i == 0); err != nil {
@@ -106,7 +109,7 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 			return err
 		}
 	}
-	if rest := d.r.remaining(); rest >= 8 {
+	if rest := d.r.remaining(); h.Frames == d.cfg.FramesPerBlock() && rest >= 8 {
 		return malformed("block has %d bits past its last frame, more than padding", rest)
 	}
 	return nil

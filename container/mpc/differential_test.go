@@ -3,6 +3,7 @@ package mpc_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/codec/musepack"
@@ -25,7 +26,20 @@ func differentialFixtures(t testing.TB) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return append(names, more...)
+	return slices.DeleteFunc(append(names, more...), func(path string) bool { return differentialSkipped[filepath.Base(path)] })
+}
+
+// differentialSkipped are the fixtures ffmpeg does not read: those whose
+// header holds mppenc's placeholder count, which it refuses as too many
+// frames, and the one whose header an APEv2 tag overwrote, which the engine
+// refuses too.
+var differentialSkipped = map[string]bool{
+	"stdout-pipe-300-sv7.mpc":  true,
+	"stdout-pipe-1000-sv7.mpc": true,
+	"aligned-count-sv7.mpc":    true,
+	"aligned-decay-sv7.mpc":    true,
+	"quiet-tail-sv7.mpc":       true,
+	"tag-over-header-sv7.mpc":  true,
 }
 
 // TestDemuxMatchesFFprobePackets compares packet counts and, for SV8, payload
