@@ -107,9 +107,14 @@ ape-tools-stamp:
 # with $(CC) directly: the trees' cmake files predate CMake 4 and the
 # cmake-built mppenc crashes on every encode. -fcommon covers the tentative
 # definitions GCC 10 stopped merging, -fpermissive the pointer-type
-# mismatches GCC 14 made errors. The mppenc tarball is bzip2, which the
-# fetcher unpacks itself. On Windows (MSYS2) each tool is attempted and a
-# failure leaves the rest to build; tests that need a missing tool skip.
+# mismatches GCC 14 made errors. -ffp-contract=off keeps the unfused float
+# arithmetic the decoder matches bit for bit. Compilers fuse multiply-adds
+# by default wherever the target has FMA (GCC across statements, clang
+# within an expression): arm64 always has it, and GitHub's ubuntu-26.04
+# runners install Ubuntu's amd64v3 variant, whose gcc defaults to
+# -march=x86-64-v3. The mppenc tarball is bzip2, which the fetcher unpacks
+# itself. On Windows (MSYS2) each tool is attempted and a failure leaves
+# the rest to build; tests that need a missing tool skip.
 MPC_TOOLS_VERSION := musepack-r475
 MPPENC_VERSION := mppenc-1.16
 # The r475 tarball unpacks to musepack_src_r475, and mppenc-1.16 to itself.
@@ -118,7 +123,7 @@ MPC_TOOLS_DIR := testdata/tools/$(MPC_TOOLS_VERSION)
 MPC_TOOL_NAMES := mpcdec mpcdecraw mpcenc mpc2sv8 mpccut mpcchap
 MPPENC_DIR := testdata/tools/$(MPPENC_VERSION)
 MPC_BUILD := testdata/tools/mpc-build
-MPC_CFLAGS := -O2 -w -fcommon -fpermissive
+MPC_CFLAGS := -O2 -w -fcommon -fpermissive -ffp-contract=off
 MPC_TOLERATE = $(if $(APE_TOOLS_WINDOWS),|| echo "skipped: did not build on this host",)
 # Besides the tarballs, the build compiles in scripts/mpcdecraw and the whole
 # of scripts/mpcchap.

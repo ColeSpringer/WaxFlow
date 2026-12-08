@@ -1,7 +1,6 @@
 package mpc_test
 
 import (
-	"math"
 	"os"
 	"slices"
 	"testing"
@@ -42,7 +41,7 @@ func TestTheStdoutHeaderYieldsToTheStreamsCount(t *testing.T) {
 		t.Fatalf("libmpcdec decodes %d samples, the engine %d", len(ref)/2, len(got)/2)
 	}
 	for i := range got {
-		if math.Abs(float64(got[i]-ref[i])) > 1e-6 {
+		if got[i] != ref[i] {
 			t.Fatalf("sample %d is %g, libmpcdec's %g", i, got[i], ref[i])
 		}
 	}

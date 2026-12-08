@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,7 +48,8 @@ func noted(ws []container.Warning, sub string) bool {
 }
 
 // sameAsReference checks got, an engine decode trimmed to its track, against
-// libmpcdec's decode of raw.
+// libmpcdec's decode of raw, bit for bit: most samples of a quiet tail are
+// smaller than a tolerance would be.
 func sameAsReference(t *testing.T, name string, raw []byte, got []float32) {
 	t.Helper()
 	if !testutil.HaveMPCTools(t) {
@@ -65,7 +65,7 @@ func sameAsReference(t *testing.T, name string, raw []byte, got []float32) {
 		return
 	}
 	for i := range got {
-		if math.Abs(float64(got[i]-ref[i])) > 1e-6 {
+		if got[i] != ref[i] {
 			t.Errorf("%s: sample %d is %g, libmpcdec's %g", name, i, got[i], ref[i])
 			return
 		}

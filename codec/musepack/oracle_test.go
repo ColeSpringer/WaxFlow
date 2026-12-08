@@ -1,7 +1,6 @@
 package musepack_test
 
 import (
-	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -11,13 +10,10 @@ import (
 
 // The primary gate: our float32 decode against libmpcdec's own float output
 // (through mpcdecraw) on streams the reference encoders produce here, cell by
-// cell, plus the real-world FATE pair. The reference is the float build of the
-// same arithmetic, so the bar is the last bit or two of float32 on the
-// samples where the two differ at all.
-const (
-	oracleMaxFS = 1e-6
-	oracleRMSFS = 1e-7
-)
+// cell, plus the real-world FATE pair. The reference is built unfused
+// (tools.mk) and the port keeps its order of operations, so every sample
+// matches bit for bit. A tolerance of 1e-6 once passed a reference built with
+// fused multiply-adds, which matched as few as 18% of a cell's samples.
 
 // oracleCell is one encoder run: which encoder, its options, and the signal.
 type oracleCell struct {
@@ -113,8 +109,8 @@ func TestFATEPairMatchesReference(t *testing.T) {
 }
 
 // assertMatchesReference decodes path both ways and holds our trimmed output
-// to the reference's within the gate. sourceLen is the length the stream
-// should deliver, -1 to take the reference's word for it.
+// to the reference's bit for bit. sourceLen is the length the stream should
+// deliver, -1 to take the reference's word for it.
 func assertMatchesReference(t *testing.T, path string, sourceLen int64) diffStats {
 	t.Helper()
 	raw := readFile(t, path)
@@ -136,8 +132,8 @@ func assertMatchesReference(t *testing.T, path string, sourceLen int64) diffStat
 	}
 	d := compare(got, ref)
 	t.Logf("%s: n=%d max=%.3g@%d rms=%.3g exact=%.4f", filepath.Base(path), d.n, d.max, d.maxAt, d.rms, d.exact)
-	if d.max > oracleMaxFS || d.rms > oracleRMSFS {
-		t.Errorf("differs from libmpcdec beyond the gate (max %g, rms %g): %s", oracleMaxFS, oracleRMSFS, fmt.Sprint(d))
+	if d.exact != 1 {
+		t.Errorf("%.4f of the samples are libmpcdec's, want all (max difference %.3g at %d, rms %.3g)", d.exact, d.max, d.maxAt, d.rms)
 	}
 	return d
 }
