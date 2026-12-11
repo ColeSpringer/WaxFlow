@@ -31,6 +31,11 @@ type trackEntry struct {
 	seekPreRoll    int64 // nanoseconds
 	def            bool
 	enabled        bool
+	// framePrefix is what header removal stripped from the front of every
+	// frame, put back before anything reads one. encErr refuses a track
+	// whose ContentEncodings this build cannot undo.
+	framePrefix []byte
+	encErr      error
 }
 
 // codecSetup is the result of resolving a TrackEntry to a wired codec: the
@@ -42,6 +47,8 @@ type codecSetup struct {
 
 	pcmBytesPerFrame int
 	aacFrameLength   int
+	aacCfg           aac.Config
+	haveAAC          bool
 	vorbisCfg        vorbis.Config
 	vorbisModeBits   int
 	haveVorbis       bool
@@ -171,13 +178,21 @@ func setupAAC(t *trackEntry) (codecSetup, error) {
 	if err != nil {
 		return codecSetup{}, err
 	}
+	return aacSetup(cfg, t.codecPriv, f), nil
+}
+
+// aacSetup is the codec setup for an AAC track of config cfg, whose
+// AudioSpecificConfig is asc, decoding to f.
+func aacSetup(cfg aac.Config, asc []byte, f audio.Format) codecSetup {
 	return codecSetup{
 		id:             aac.TrackID(cfg),
-		config:         t.codecPriv,
+		config:         asc,
 		fmt:            f,
 		aacFrameLength: cfg.OutputSamplesPerAU(),
+		aacCfg:         cfg,
+		haveAAC:        true,
 		warning:        cfg.SBRWarning(),
-	}, nil
+	}
 }
 
 // preRoll is the sample count a seek should land before its target so an

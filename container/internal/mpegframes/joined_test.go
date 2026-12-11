@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
+	"github.com/colespringer/waxflow/internal/testutil"
 )
 
 // stream is a metadata frame and the n frames it counts: its frame count, the
@@ -310,6 +312,109 @@ func TestAShortCountOnAPaddedStreamDemotesNothing(t *testing.T) {
 	}
 }
 
+// variedStream is a metadata frame stating count frames, the stream's bytes
+// and the LAME trims, and n frames whose bit rates alternate between 128 and
+// 160 kbit/s, as a VBR encoder's vary: their bytes are no count's worth of
+// frames at either rate, so only a walk of them bears a count out.
+func variedStream(n int, count uint32, delay, padding uint16) []byte {
+	data := streamCounting(0, count, delay, padding)
+	for i := range n {
+		f := oneFrame()
+		if i%2 == 1 {
+			f[2] = 0xA0 // 160 kbit/s, 522 bytes
+			f = append(f, bytes.Repeat([]byte{0x11}, 522-frameLen)...)
+		}
+		data = append(data, f...)
+	}
+	binary.BigEndian.PutUint32(data[4+sideInfo+12:], uint32(len(data)))
+	return data
+}
+
+// TestFramesJoinedOntoAVariedStreamPlay: a byte count that ends on a frame
+// with no metadata frame, behind a stream whose frames vary in size, ends its
+// stream there where the frames up to it are as many as its count says, or
+// one fewer for an encoder that counts its metadata frame, as a walk of them
+// finds. The frames behind play untrimmed and the first stream keeps its
+// trims, as behind a constant bit rate stream. A count those frames do not
+// bear out leaves the tag as it was.
+func TestFramesJoinedOntoAVariedStreamPlay(t *testing.T) {
+	for _, count := range []uint32{5, 6} {
+		data := slices.Concat(variedStream(5, count, 576, 1000), frames(4))
+		var o walkOpts
+		w, tag := beginBare(t, data, &o)
+		if !tag.Joined || tag.Frames != 0 || tag.Delay != 576 {
+			t.Errorf("count %d: tag = %+v, want joined with no count and the delay", count, tag)
+		}
+		if st := w.Stated(); st.Samples != -1 || st.Delay != 1105 || st.Padding != 0 || st.MidPadding != 471 {
+			t.Errorf("count %d: stated %d samples, trims %d/%d, %d inside; want no length, 1105/0, 471",
+				count, st.Samples, st.Delay, st.Padding, st.MidPadding)
+		}
+		if got, want := trimsOf(packets(t, w)), map[int][2]int64{4: {0, 471}}; !maps.Equal(got, want) {
+			t.Errorf("count %d: the packets carry trims %v, want %v", count, got, want)
+		}
+		if tr := settled(t, w); tr.Samples != 9*frameSPF-1105-471 {
+			t.Errorf("count %d: a walk settled %d samples, want %d", count, tr.Samples, 9*frameSPF-1105-471)
+		}
+		if len(o.msgs) != 0 {
+			t.Errorf("count %d: warnings %v", count, o.msgs)
+		}
+	}
+	whole := variedStream(5, 5, 576, 1000)
+	short := slices.Concat(whole, frames(4))
+	// The last two frames are 522 and 417 bytes long.
+	binary.BigEndian.PutUint32(short[4+sideInfo+12:], uint32(len(whole)-522-frameLen))
+	for name, tc := range map[string]struct {
+		data  []byte
+		count int64
+	}{
+		"a count two frames over": {slices.Concat(variedStream(5, 7, 576, 1000), frames(4)), 7},
+		"bytes two frames short":  {short, 5},
+	} {
+		var o walkOpts
+		_, tag := beginBare(t, tc.data, &o)
+		if tag.Joined || tag.Frames != tc.count || tag.Padding != 1000 {
+			t.Errorf("%s: tag = %+v, want the stream's own", name, tag)
+		}
+	}
+}
+
+// TestAWalkedCountCostsAReadPerWindow: the walk that bears a varied stream's
+// count out reads the stream once at open, a read per window on top of what
+// an open with no walk reads, and no further into it than its count's
+// frames, whatever its byte count claims.
+func TestAWalkedCountCostsAReadPerWindow(t *testing.T) {
+	const n = 2000 // about 940 KB, over seven windows
+	head := variedStream(n, n, 576, 1000)
+	open := func(data []byte) (VBRInfo, *testutil.CountingSource) {
+		src := &testutil.CountingSource{Src: container.BytesSource(data)}
+		var o walkOpts
+		w := New(src, src.Size(), o.bare())
+		tag, _, err := w.Begin(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tag, src
+	}
+	few := bytes.Clone(head)
+	binary.BigEndian.PutUint32(few[4+sideInfo+8:], 3)
+	tag, short := open(slices.Concat(few, frames(4)))
+	if tag.Joined || tag.Frames != 3 {
+		t.Errorf("a count of 3: tag = %+v, want the stream's own", tag)
+	}
+	if short.Bytes > 2*srcwin.Chunk {
+		t.Errorf("a count of 3 frames read %d bytes at open, want no more than a window past them", short.Bytes)
+	}
+	tag, src := open(slices.Concat(head, frames(4)))
+	if !tag.Joined {
+		t.Errorf("tag = %+v, want the frames behind joined", tag)
+	}
+	windows := (len(head) + srcwin.Chunk - 1) / srcwin.Chunk
+	if src.Reads > short.Reads+windows || src.Bytes > int64(len(head))+2*srcwin.Chunk {
+		t.Errorf("an open of %d windows read %d bytes in %d reads, %d more than a count of 3 frames; want the stream once, a read per window",
+			windows, src.Bytes, src.Reads, src.Reads-short.Reads)
+	}
+}
+
 // TestATagBetweenFramesIsSteppedOver: in a bare stream ID3v2 tags with the
 // run's frames behind them are noted and stepped over, on a walk and on a
 // read, and such a run keeps no snapshot, since a restored index would read
@@ -363,11 +468,13 @@ func TestAJoinedCountPastTheBytesIsIgnored(t *testing.T) {
 		if !tag.Joined || tag.Frames != 0 {
 			t.Errorf("%s: tag = %+v, want joined with no count", name, tag)
 		}
-		// The ignored count takes its stream's trims with it; the first
-		// stream's stand, its end trim at the join.
-		if st := w.Stated(); st.Samples != -1 || st.Delay != 576+DecoderDelay || st.Padding != 0 || st.MidPadding != 471+frameSPF {
+		// The ignored count takes its stream's padding with it and leaves
+		// its delay, as a lone stream's does; the first stream's trims stand,
+		// its end trim at the join.
+		const mid = 471 + frameSPF + 1105
+		if st := w.Stated(); st.Samples != -1 || st.Delay != 576+DecoderDelay || st.Padding != 0 || st.MidPadding != mid {
 			t.Errorf("%s: stated = %d samples, trims %d/%d, %d inside; want no length, the front trim, none, %d",
-				name, st.Samples, st.Delay, st.Padding, st.MidPadding, 471+frameSPF)
+				name, st.Samples, st.Delay, st.Padding, st.MidPadding, mid)
 		}
 		if len(o.msgs) != 1 || o.msgs[0] != tc.msg {
 			t.Errorf("%s: findings = %v, want %q", name, o.msgs, tc.msg)

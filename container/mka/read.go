@@ -136,10 +136,10 @@ func (d *Demuxer) frameDur(f frameLoc) (int64, error) {
 		if d.setup.pcmBytesPerFrame <= 0 {
 			return 0, nil
 		}
-		return int64(f.size / d.setup.pcmBytesPerFrame), nil
+		return int64(d.frameLen(f) / d.setup.pcmBytesPerFrame), nil
 	}
-	n := min(f.size, 128)
-	data := d.w.BytesAt(f.off, n)
+	n := min(d.frameLen(f), 128)
+	data := d.restoredPrefix(d.sel, f, n)
 	if len(data) != n {
 		if e := d.w.Err(); e != nil {
 			return 0, e
@@ -149,8 +149,30 @@ func (d *Demuxer) frameDur(f frameLoc) (int64, error) {
 	return d.frameSamples(data), nil
 }
 
+// frameLen is the length of the selected track's frame f once header
+// removal is undone.
+func (d *Demuxer) frameLen(f frameLoc) int {
+	return len(d.sel.framePrefix) + f.size
+}
+
+// restoredPrefix returns up to n leading bytes of track t's frame f with
+// the bytes header removal stripped put back, read through the window. The
+// result aliases the window or scratch of its own, so a delivered packet
+// stays whole; it is valid until the next read.
+func (d *Demuxer) restoredPrefix(t *trackEntry, f frameLoc, n int) []byte {
+	p := t.framePrefix
+	if len(p) == 0 {
+		return d.w.BytesAt(f.off, min(f.size, n))
+	}
+	b := d.w.BytesAt(f.off, min(f.size, max(n-len(p), 0)))
+	d.headBuf = append(append(d.headBuf[:0], p...), b...)
+	return d.headBuf[:min(len(d.headBuf), n)]
+}
+
 // frameBytes reads one frame's payload through the window, trimming consumed
-// bytes so a long linear read does not accrete the whole file.
+// bytes so a long linear read does not accrete the whole file. A track with
+// header removal gets the stripped bytes back in front, in scratch storage
+// reused per frame.
 func (d *Demuxer) frameBytes(f frameLoc) ([]byte, error) {
 	d.w.Trim(f.off)
 	data := d.w.BytesAt(f.off, f.size)
@@ -159,6 +181,10 @@ func (d *Demuxer) frameBytes(f frameLoc) ([]byte, error) {
 			return nil, e
 		}
 		return nil, malformed("frame at %d truncated (want %d bytes)", d.log.At(f.off), f.size)
+	}
+	if p := d.sel.framePrefix; len(p) > 0 {
+		d.frameBuf = append(append(d.frameBuf[:0], p...), data...)
+		return d.frameBuf, nil
 	}
 	return data, nil
 }
@@ -681,7 +707,7 @@ func (d *Demuxer) walkFrame(f frameLoc) {
 	}
 	d.walkCumulative += f.dur - clamped
 	d.walkRaw += f.dur
-	d.walkBytes += int64(f.size)
+	d.walkBytes += int64(d.frameLen(f))
 	d.walkTailOver = f.pad - clamped
 	if clamped > 0 {
 		d.walkTail += clamped

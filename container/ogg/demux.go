@@ -43,10 +43,14 @@ const (
 	maxSeekPackets = 1 << 16
 )
 
+// bisectWindow is the span below which a seek walks packets rather than
+// bisecting (seekWindow). A variable so a test can lower it.
+var bisectWindow int64 = seekWindow
+
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every Ogg track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "ogg-demux-4"
+const DemuxerVersion = "ogg-demux-5"
 
 // mappingCtor pairs a BOS signature with a mapping constructor. A nil make is a
 // codec recognized (so errors can name it) but not yet decodable.
@@ -612,9 +616,10 @@ func (d *Demuxer) parse() error {
 				return err
 			}
 			if w := d.want; w != nil {
-				// A later link plays on only in the first link's codec and
-				// format, which its identification header states.
-				if f := m.format(); m.codecID() != w.Codec || f.Valid() == nil && f != w.Fmt {
+				// A later link plays on only in the first link's codec, in a
+				// format that converts to the first link's, which its
+				// identification header states.
+				if f := m.format(); m.codecID() != w.Codec || f.Valid() == nil && !conforms(f, w.Fmt) {
 					return otherStream{codec: m.codecID(), fmt: f, want: *w}
 				}
 			}
@@ -844,7 +849,14 @@ func (d *Demuxer) parse() error {
 			// either: the stream is the packets it holds.
 			return first.samples
 		}
-		return d.raw(t.granule)
+		end := d.raw(t.granule)
+		if b := d.raw(t.before); t.bare && b >= 0 && b < end && t.beforeAt != d.disowned {
+			// The last page completes no packet, so its granule can end
+			// the stream early but not add samples: no packet holds any
+			// past the page in front of it.
+			end = b
+		}
+		return end
 	}
 	settled := d.log.Mark()
 	track, err := d.mapping.finalizeTrack(first, lastEnd, d)
@@ -1792,7 +1804,7 @@ func (d *Demuxer) narrow(ctx context.Context, probe func(mid, hi int64) (off int
 	if d.bound > 0 {
 		hi = d.bound
 	}
-	for hi-lo > seekWindow {
+	for hi-lo > bisectWindow {
 		if err := container.WalkCanceled(ctx, "ogg: "); err != nil {
 			return 0, err
 		}
@@ -1893,6 +1905,11 @@ func (d *Demuxer) bisect(ctx context.Context, target int64) (int64, error) {
 type tail struct {
 	// off and granule are the last page of the serial stating a granule.
 	off, granule int64
+	// before and beforeAt are the page in front of it stating a granule,
+	// -1 for none, and bare says no packet completes between the two or on
+	// the last, and no resync passed over bytes there: it adds no samples.
+	before, beforeAt int64
+	bare             bool
 	// frameEnd is where the last whole packet read there ends on the raw
 	// timeline, from its own header, for a mapping whose packets say where
 	// they are (FLAC).
@@ -1930,14 +1947,17 @@ func (d *Demuxer) readTail() (tail, error) {
 	frames := d.mapping.selfTiming()
 	for _, window := range []int64{maxPageSize + 64<<10, 1 << 20, 4 << 20} {
 		from := max(d.firstData, d.totalSize-window)
-		t := tail{off: -1, granule: -1, frameEnd: -1, unstated: -1, foreignAt: -1, oursAt: -1}
+		t := tail{off: -1, granule: -1, before: -1, beforeAt: -1, frameEnd: -1, unstated: -1, foreignAt: -1, oursAt: -1}
 		var (
 			hdr  []byte // the head of the packet in progress
 			open bool   // a packet is in progress and its head was read
+			// since says a packet completed, or a resync passed over bytes,
+			// behind the last page stating a granule.
+			since bool
 		)
 		err := d.walkPages(from, d.totalSize, func(at int64, p *page, resynced bool) bool {
 			if resynced {
-				open = false // whatever was in progress is lost
+				open, since = false, true // whatever was in progress is lost
 			}
 			if !d.linking {
 				t.see(d, p)
@@ -1945,10 +1965,13 @@ func (d *Demuxer) readTail() (tail, error) {
 			if p.serial == d.serial {
 				switch {
 				case p.granule >= 0:
-					t.off, t.granule, t.unstated = at, p.granule, -1
+					t.bare = t.granule >= 0 && !since && !completes(p)
+					t.before, t.beforeAt = t.granule, t.off
+					t.off, t.granule, t.unstated, since = at, p.granule, -1, false
 				case t.granule >= 0 && t.unstated < 0 && completes(p):
 					t.unstated = at
 				}
+				since = since || p.granule < 0 && completes(p)
 				if frames {
 					open = d.framesOn(p, &hdr, open, &t.frameEnd)
 				}
@@ -1969,7 +1992,7 @@ func (d *Demuxer) readTail() (tail, error) {
 			return t, nil
 		}
 	}
-	return tail{off: -1, granule: -1, frameEnd: -1, unstated: -1}, nil
+	return tail{off: -1, granule: -1, before: -1, beforeAt: -1, frameEnd: -1, unstated: -1}, nil
 }
 
 // completes reports whether a packet completes on p.

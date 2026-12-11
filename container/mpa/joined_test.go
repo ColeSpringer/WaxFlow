@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -188,6 +190,55 @@ func TestJoinedOntoFramesWithNoCount(t *testing.T) {
 	}
 	for _, from := range []int64{int64(len(alone)) - 500, int64(len(alone)), int64(len(alone)) + 3000} {
 		if !slices.Equal(decodeFrom(t, joined, from), got[from:]) {
+			t.Errorf("a read behind a seek to %d differs from the read from the start", from)
+		}
+	}
+}
+
+// TestFramesJoinedOntoAVBRFilePlay: a file of lame -t output joined onto one
+// of lame -V 5 output, as chapters joined with cat are. The second file has
+// no metadata frame, as LAME's to stdout, sox's and GStreamer's without
+// xingmux have none, so only a walk of the first file's frames bears its
+// count out. Each plays as it does alone: the first trimmed by its header to
+// 22050 samples, the second's 21 frames untrimmed, 46242 in all, which
+// mpg123 --gapless and waxlabel count too. The fixture is half a second of a
+// two-tone sine encoded each way by LAME 3.101 and joined with cat.
+func TestFramesJoinedOntoAVBRFilePlay(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "producers", "joined-lamev5-then-lame-t.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Where the second file begins, the first's end trim less the decoder's
+	// delay, and the length.
+	const second, padding, want = 6941, 1566 - 529, 22050 + 21*1152
+	d, err := mpaOpen(raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := d.Tracks()[0]; tr.Samples != -1 || tr.Delay != 1105 || tr.Padding != 0 || tr.MidPadding != padding {
+		t.Errorf("the open states %d samples, trims %d/%d, %d inside; want no length, 1105/0, %d",
+			tr.Samples, tr.Delay, tr.Padding, tr.MidPadding, padding)
+	}
+	track, ws, err := walked(t, raw, true)
+	if err != nil || track.Samples != want || !track.SamplesExact || track.MidPadding != padding || len(ws) != 0 {
+		t.Errorf("a strict walk = %v, %d samples (exact %v), %d inside, findings %v; want %d, %d and none",
+			err, track.Samples, track.SamplesExact, track.MidPadding, ws, want, padding)
+	}
+	got := decodeFrom(t, raw, 0)
+	if len(got) != want {
+		t.Fatalf("a read delivered %d samples, want %d", len(got), want)
+	}
+	alone := decodeFrom(t, raw[:second], 0)
+	if len(alone) != 22050 || !slices.Equal(got[:len(alone)], alone) {
+		t.Error("the first file's samples are not what it decodes to alone")
+	}
+	// The second file carries on from the first's decoder state, so it
+	// matches its decode alone from its second frame on.
+	if rest := decodeFrom(t, raw[second:], 0); !slices.Equal(got[len(alone)+1152:], rest[1152:]) {
+		t.Error("the second file's samples are not what it decodes to alone")
+	}
+	for _, from := range []int64{int64(len(alone)) - 500, int64(len(alone)), int64(len(alone)) + 3000} {
+		if !slices.Equal(decodeFrom(t, raw, from), got[from:]) {
 			t.Errorf("a read behind a seek to %d differs from the read from the start", from)
 		}
 	}

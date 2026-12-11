@@ -289,10 +289,11 @@ func TestASeekLandsInTheLinkThatHoldsItsTarget(t *testing.T) {
 	}
 }
 
-// TestALinkOfAnotherFormatEndsTheTrack: a link whose codec or format is not
-// the first link's is a stream of its own, which ends the track in front of
-// it with a note naming it, where a pass first reaches it. The file is not
-// damaged, so Strict reads and walks it.
+// TestALinkOfAnotherFormatEndsTheTrack: a link of another codec than the
+// first link's, or of a format that does not convert to the first link's
+// (an Ogg FLAC link of another rate), is a stream of its own, which ends the
+// track in front of it with a note naming it, where a pass first reaches
+// it. The file is not damaged, so Strict reads and walks it.
 func TestALinkOfAnotherFormatEndsTheTrack(t *testing.T) {
 	vorbis := links(t, fixtureLocal(t, "chained-vorbis.ogg"))
 	opus := links(t, fixtureLocal(t, "chained-opus.opus"))
@@ -302,8 +303,6 @@ func TestALinkOfAnotherFormatEndsTheTrack(t *testing.T) {
 		first, next []byte
 		note        string
 	}{
-		{"opus of another channel count", opus[0], fixtureLocal(t, "golden-opus.opus"),
-			"a chained stream of opus 48000Hz 2ch float32 follows, where the track is opus 48000Hz 1ch float32; the track ends in front of it"},
 		{"another codec", vorbis[0], opus[1],
 			"a chained stream of opus 48000Hz 1ch float32 follows, where the track is vorbis 22050Hz 1ch float32; the track ends in front of it"},
 		{"flac of another rate", flac[0], fixtureLocal(t, "golden-flac.oga"),

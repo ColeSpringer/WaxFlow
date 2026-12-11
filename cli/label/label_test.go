@@ -1112,11 +1112,11 @@ func TestLegacyBlocksRankInFileOrder(t *testing.T) {
 	})
 }
 
-// TestEncoderStampConflictIsANote: ffmpeg's Matroska muxer stamps ENCODER at
-// segment and at track scope with two values, which the library reports as
-// conflicting on every file it makes. A file output drops the stamp, so it is
-// a note; any other conflict stays a warning.
-func TestEncoderStampConflictIsANote(t *testing.T) {
+// TestEncoderStampsAreNotes: ffmpeg's Matroska muxer stamps ENCODER at segment
+// and at track scope, Lavf beside Lavc, on every file it makes. The source
+// reads one ENCODER value and its stamps are notes, not warnings: a file
+// output drops the stamp anyway (meta.WithoutEncoding).
+func TestEncoderStampsAreNotes(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "container", "mka", "testdata", "seed-flac.mka"))
 	if err != nil {
 		t.Fatal(err)
@@ -1125,35 +1125,38 @@ func TestEncoderStampConflictIsANote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conflict := func(s string) bool { return strings.Contains(s, "conflicting-families") }
-	if slices.ContainsFunc(info.Warnings, conflict) || !slices.ContainsFunc(info.Notes, conflict) {
-		t.Errorf("an ENCODER conflict is a warning or nothing: warnings %v, notes %v", info.Warnings, info.Notes)
+	if len(info.Warnings) != 0 || !slices.ContainsFunc(info.Notes, func(s string) bool { return strings.Contains(s, "inherited-encoder") }) {
+		t.Errorf("warnings %v, notes %v; want the stamps as notes alone", info.Warnings, info.Notes)
 	}
-	w := waxlabel.Warning{Code: waxlabel.WarnConflictingFamilies}
-	fam := func(key tag.Key, selected, legacy bool) waxlabel.FamilyValue {
-		return waxlabel.FamilyValue{Key: key, Selected: selected, Legacy: legacy, Values: []string{"v"}}
+	if got := info.Tags["ENCODER"]; len(got) != 1 {
+		t.Errorf("ENCODER = %q, want the one stamp", got)
+	}
+	// A stream copy keeps its source's encoder beside the Lavf stamp, which
+	// the library reads as a conflict over ENCODER: a note too. A conflict
+	// over any other key stays a warning.
+	conflict := func(keys ...tag.Key) waxlabel.Warning {
+		return waxlabel.Warning{Code: waxlabel.WarnConflictingFamilies, Keys: keys}
 	}
 	for _, tc := range []struct {
 		name string
 		w    waxlabel.Warning
-		fams []waxlabel.FamilyValue
 		note bool
 	}{
-		{"ENCODER alone", w, []waxlabel.FamilyValue{fam(tag.Encoder, true, false), fam(tag.Encoder, false, false)}, true},
-		{"ENCODER beside a legacy value", w, []waxlabel.FamilyValue{fam(tag.Encoder, false, false), fam(tag.Title, false, true)}, true},
-		{"TITLE", w, []waxlabel.FamilyValue{fam(tag.Encoder, false, false), fam(tag.Title, false, false)}, false},
-		{"nothing unselected", w, []waxlabel.FamilyValue{fam(tag.Encoder, true, false)}, false},
-		{"another code", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey}, []waxlabel.FamilyValue{fam(tag.Encoder, false, false)}, false},
+		{"ENCODER", conflict(tag.Encoder), true},
+		{"ENCODER and TITLE", conflict(tag.Encoder, tag.Title), false},
+		{"TITLE", conflict(tag.Title), false},
+		{"no key named", conflict(), false},
+		{"another code", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey, Keys: []tag.Key{tag.Encoder}}, false},
 	} {
-		if got := label.StampConflict(tc.w, tc.fams); got != tc.note {
+		if got := label.StampConflict(tc.w); got != tc.note {
 			t.Errorf("%s: a note %v, want %v", tc.name, got, tc.note)
 		}
 	}
 }
 
 // TestLyricsTerminatorIsTrimmed: every USLT frame mutagen writes (Picard,
-// beets, mid3v2) ends its text with the encoding's terminator, and the tag
-// library keeps it in the lyrics; the /lyrics endpoint served it.
+// beets, mid3v2) ends its text with the encoding's terminator, which the
+// lyrics read without; the /lyrics endpoint once served it.
 func TestLyricsTerminatorIsTrimmed(t *testing.T) {
 	mp3 := encode(t, "mp3")
 	for _, tc := range []struct {

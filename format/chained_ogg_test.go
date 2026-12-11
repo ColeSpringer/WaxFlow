@@ -11,6 +11,7 @@ import (
 
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/dsp"
 )
 
 // chainLinks cuts a chained Ogg file at its links' first pages: its first,
@@ -134,6 +135,120 @@ func TestAChainedOggDecodesEachLinkAsItDecodesAlone(t *testing.T) {
 				}
 				if at := int(target) * ch; !slices.Equal(frames(dst), want[at:at+dst.N*ch]) {
 					t.Errorf("a seek to %d reads other samples than the read delivers there", target)
+				}
+			}
+		})
+	}
+}
+
+// readStage reads st to its end, as decodeFrames reads a Media.
+func readStage(t *testing.T, st dsp.Stage) []float64 {
+	t.Helper()
+	dst := audio.Get(st.Format(), audio.StandardChunk)
+	defer audio.Put(dst)
+	var out []float64
+	for {
+		err := st.ReadChunk(dst)
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("ReadChunk: %v", err)
+		}
+		out = append(out, frames(dst)...)
+	}
+}
+
+// TestAChainedOggConvertsEachLinkAsItConvertsAlone: a later link of another
+// rate or channel count plays converted to the first link's format, as the
+// engine converts that link read alone (dsp.NewChain), so its length on the
+// track is what that conversion delivers. The read, the walk and a strict
+// probe agree on the length, and a seek anywhere lands where it asks and
+// delivers what the read delivers from there, sample for sample. The
+// fixtures are real Icecast rips (container/ogg's conform_test.go).
+func TestAChainedOggConvertsEachLinkAsItConvertsAlone(t *testing.T) {
+	for _, name := range []string{"ezstream-vorbis.ogg", "ezstream-opus.opus", "ezstream-mono-vorbis.ogg", "ezstream-mono-opus.opus"} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("..", "container", "ogg", "testdata", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var (
+				want  []float64
+				seams []int64
+				track audio.Format
+			)
+			for i, l := range chainLinks(t, raw) {
+				med, err := Open(container.BytesSource(l), "ogg", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := med.Info().Default().Fmt
+				if i == 0 {
+					track = f
+					want = append(want, decodeFrames(t, med)...)
+				} else {
+					chain, err := dsp.NewChain(dsp.NewSource(med, f), dsp.ChainSpec{Rate: track.Rate, Channels: track.Channels})
+					if err != nil {
+						t.Fatal(err)
+					}
+					want = append(want, readStage(t, chain)...)
+					chain.Release()
+				}
+				med.Close()
+				seams = append(seams, int64(len(want)/track.Channels))
+			}
+			ch := track.Channels
+			total := int64(len(want) / ch)
+
+			med, err := Open(container.BytesSource(raw), "ogg", &Options{Strict: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer med.Close()
+			if tr := med.Info().Default(); tr.Fmt != track {
+				t.Fatalf("the track is %v, the first link %v", tr.Fmt, track)
+			}
+			got := decodeFrames(t, med)
+			if !slices.Equal(got, want) {
+				at := 0
+				for at < min(len(got), len(want)) && got[at] == want[at] {
+					at++
+				}
+				t.Fatalf("decoded %d frames, the links alone converted %d, first apart at frame %d", len(got)/ch, total, at/ch)
+			}
+			if err := WalkMedia(context.Background(), med); err != nil {
+				t.Fatal(err)
+			}
+			if tr := med.Info().Default(); tr.Samples != total || !tr.SamplesExact {
+				t.Errorf("the walk states %d samples (exact %v), the read delivers %d", tr.Samples, tr.SamplesExact, total)
+			}
+			info, err := Probe(context.Background(), container.BytesSource(raw), "ogg", &Options{Strict: true})
+			if err != nil || info.Default().Samples != total {
+				t.Errorf("a strict probe states %v (%v), the read %d", info, err, total)
+			}
+
+			targets := []int64{1, total - 1}
+			for at := int64(0); at < total; at += 1500 {
+				targets = append(targets, at)
+			}
+			for _, s := range seams[:len(seams)-1] {
+				targets = append(targets, s-1, s, s+1, s+100)
+			}
+			dst := audio.Get(track, 2048)
+			defer audio.Put(dst)
+			for _, target := range targets {
+				pos, err := med.SeekSample(context.Background(), target)
+				if err != nil || pos != target {
+					t.Fatalf("a seek to %d landed at %d (%v)", target, pos, err)
+				}
+				for at := target; at < min(target+2048, total); at += int64(dst.N) {
+					if err := med.ReadChunk(dst); err != nil {
+						t.Fatalf("a read %d samples behind a seek to %d: %v", at-target, target, err)
+					}
+					if i := int(at) * ch; !slices.Equal(frames(dst), want[i:i+dst.N*ch]) {
+						t.Fatalf("%d samples behind a seek to %d, the read delivers other samples than a read from the start", at-target, target)
+					}
 				}
 			}
 		})

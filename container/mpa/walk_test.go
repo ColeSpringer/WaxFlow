@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/audio"
@@ -186,6 +187,62 @@ func TestTruncatedTaggedRunShrinks(t *testing.T) {
 	}
 	if err := readToEnd(t, cut, true); !errors.Is(err, waxerr.ErrMalformedInput) {
 		t.Errorf("strict read = %v, want malformed", err)
+	}
+}
+
+// TestADownloadCutEarlyKeepsItsDelay: a LAME file cut inside its third frame,
+// as an interrupted download is, is cut so early that its Info frame's count
+// is more than the bytes can hold. The count is no count, and the cut took
+// the padding, but the delay is still the encoder's: the two whole frames
+// play less it, 1199 samples, which mpg123 --gapless and waxlabel count too,
+// and they are the frames' own decode from the delay on. The fixture is lame
+// -b 128 (3.101) of three seconds of a two-tone sine, its first 1461 bytes.
+func TestADownloadCutEarlyKeepsItsDelay(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "producers", "cut-early-lame-cbr128.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := mpaOpen(raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := d.Tracks()[0]; tr.Samples != -1 || tr.Delay != 1105 || tr.Padding != 0 {
+		t.Errorf("the open states %d samples, trims %d/%d; want no length, 1105/0", tr.Samples, tr.Delay, tr.Padding)
+	}
+	track, ws, err := walked(t, raw, false)
+	if err != nil || track.Samples != 1199 || !track.SamplesExact || track.Padding != 0 {
+		t.Errorf("a walk = %v, %d samples (exact %v), padding %d; want 1199, exact, 0", err, track.Samples, track.SamplesExact, track.Padding)
+	}
+	if got := findings(ws, container.Damage); len(got) != 2 {
+		t.Errorf("damage = %v, want the count and the cut frame", got)
+	}
+	h, err := mp3.ParseHeader(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeFrom(t, raw, 0)
+	if frames := decodeFrom(t, raw[h.Size():], 0); len(frames) != 2*1152 || !slices.Equal(got, frames[1105:]) {
+		t.Errorf("a read delivered %d samples, not the %d the frames decode to past the delay", len(got), len(frames)-1105)
+	}
+	if !slices.Equal(decodeFrom(t, raw, 600), got[600:]) {
+		t.Error("a read behind a seek differs from the read from the start")
+	}
+	if _, err := mpaOpen(raw, true); !errors.Is(err, waxerr.ErrMalformedInput) {
+		t.Errorf("a strict open = %v, want the count refused", err)
+	}
+	// Joined with cat behind another file, as a chapter is, it keeps its
+	// delay as it does alone: the first file's 22050 samples, then its 1199,
+	// which waxlabel counts too.
+	first, err := os.ReadFile(filepath.Join("testdata", "producers", "joined-lamev5-then-lame-t.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := slices.Concat(first[:6941], raw)
+	if track, _, err := walked(t, joined, false); err != nil || track.Samples != 22050+1199 {
+		t.Errorf("a walk of it joined on = %v, %d samples; want %d", err, track.Samples, 22050+1199)
+	}
+	if all := decodeFrom(t, joined, 0); len(all) != 22050+1199 || !slices.Equal(all[22050:], got) {
+		t.Errorf("a read of it joined on delivered %d samples, want the first file's and its own as alone", len(all))
 	}
 }
 

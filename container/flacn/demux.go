@@ -268,8 +268,9 @@ func (d *Demuxer) parse() error {
 			// Zero frames and zero audio bytes: a legal stream (encoding
 			// empty input produces exactly this, STREAMINFO total 0 and
 			// all). Reads return EOF, seeks land at 0. A declared total
-			// with no frames to back it is an inconsistency, though.
-			if d.si.Samples != 0 {
+			// with no frames to back it is an inconsistency, though, where
+			// it claims a length (flac.StreamInfo.Unclaimed).
+			if !d.si.Unclaimed() {
 				if werr := d.warn(off, "STREAMINFO declares %d samples but the stream has no frames", d.si.Samples); werr != nil {
 					return werr
 				}

@@ -461,7 +461,8 @@ func TestTableTrimReadFailsTheOpen(t *testing.T) {
 
 // TestIndexBesideAnEditReadsOneMoof: what telling a sidx's two timelines
 // apart costs the open. Beside an edit list's delay the open reads the first
-// fragment's moof, once, and nothing past it; with no edit it reads none.
+// fragment's moof, once, and nothing past it. An Opus track with no edit
+// reads it once too, for how its first sample is timed (opusLead).
 func TestIndexBesideAnEditReadsOneMoof(t *testing.T) {
 	for _, tc := range []struct {
 		name, codec string
@@ -470,7 +471,7 @@ func TestIndexBesideAnEditReadsOneMoof(t *testing.T) {
 		moofs       int
 	}{
 		{"aac +dash+delay_moov", "aac", 44100, "+dash+delay_moov", 1},
-		{"opus +dash", "libopus", 48000, "+dash", 0},
+		{"opus +dash", "libopus", 48000, "+dash", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "f.mp4")

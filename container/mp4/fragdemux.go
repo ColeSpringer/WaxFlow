@@ -154,7 +154,9 @@ func (d *Demuxer) fragmentedLength(t *track) (delay, samples int64, exact, advis
 	// and the headers count the pre-skip too (ffmpeg's +dash sidx does), so
 	// it comes off their counts.
 	delay = t.preSkip
-	front := delay
+	// A writer that timed the first sample short by the pre-skip left it out
+	// of every count it states (opusLead).
+	front := delay - d.fragLead
 	if t.hasEdit {
 		front = 0
 		delay0, seg, slack, haveSeg := editListTrims(t, d.movieTimescale)
@@ -526,12 +528,19 @@ func (d *Demuxer) fitting(fi *fragInfo) int {
 // count rescaled once, to the nearest sample, which takes a sample position a
 // writer rounded into a finer clock back to the sample it was. The identity
 // where the clock is the sample rate, as in ffmpeg's mp4 and most audio CMAF.
+//
+// An Opus track whose first sample a writer timed short of its frame by the
+// pre-skip (opusLead) has every instant after that sample's start counted
+// fragLead further along, which is where the decoder's output puts it.
 func (d *Demuxer) ticksToSamples(ticks int64) int64 {
-	rate := int64(d.sel.fmt.Rate)
-	if d.sel.timescale <= 0 || rate <= 0 || d.sel.timescale == rate {
-		return ticks
+	n := ticks
+	if rate := int64(d.sel.fmt.Rate); d.sel.timescale > 0 && rate > 0 && d.sel.timescale != rate {
+		n = satmath.MulDivRound(ticks, rate, d.sel.timescale)
 	}
-	return satmath.MulDivRound(ticks, rate, d.sel.timescale)
+	if d.fragLead > 0 && ticks > d.fragLeadAt {
+		n = satmath.Add(n, d.fragLead)
+	}
+	return n
 }
 
 // placeFragment times a fragment's samples from ticks, where it begins on the

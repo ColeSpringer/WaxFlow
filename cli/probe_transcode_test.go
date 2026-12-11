@@ -725,27 +725,11 @@ func TestMetadataReadRoutesThroughTheLogger(t *testing.T) {
 		t.Errorf("--log-level debug produced no note:\n%s", errOut)
 	}
 
-	// A real metadata warning shows by default. A chained Ogg is the case:
-	// the tag library reads the first link best-effort and warns, and the
-	// warning is earned here, since WaxFlow's demuxer likewise decodes only
-	// the first link, so the rest of the chain survives onto the output in
-	// neither audio nor tags. Concatenating one file with itself makes both
-	// links share the muxer's fixed serial, which a spec-clean chain would
-	// not; the tag library's chain check counts beginning-of-stream pages
-	// rather than serials, so it flags this shape too, and it is the shape a
-	// cat of real WaxFlow outputs actually produces.
-	link := filepath.Join(dir, "link.ogg")
-	if code, _, errOut := run(t, "transcode", in, link); code != 0 {
-		t.Fatalf("building the Ogg link fixture: exit %d, stderr: %s", code, errOut)
-	}
-	raw, err := os.ReadFile(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	chained := filepath.Join(dir, "chained.ogg")
-	if err := os.WriteFile(chained, bytes.Repeat(raw, 2), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// A real metadata warning shows by default. A chained Ogg file is the
+	// case: every link plays, but the tag library reads the first link's tags
+	// alone and warns, and the warning is earned, since the later links' tags
+	// reach the output in no reader.
+	chained := filepath.Join("..", "container", "ogg", "testdata", "chained-vorbis.ogg")
 	code, _, errOut := run(t, "transcode", chained, filepath.Join(dir, "fromchained.flac"))
 	if code != 0 {
 		t.Fatalf("transcoding the chained fixture failed (exit %d), so the warning below would be about the failure, not the read: %s", code, errOut)

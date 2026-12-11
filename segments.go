@@ -283,15 +283,21 @@ func (e *Engine) PlanSegmentsTimeline(tracks []container.Track, copts ConcatOpti
 // key alike: plan is PlanTranscode's or PlanSegments' over the synthetic track
 // ConcatTrack built from tracks and copts, env its format. It refuses what a
 // run would refuse under the width rule (ADR-0010), on the count the row
-// delivers, naming the remedy; then it prepends timelineVersions. Both plans
-// own their Versions slice, never the plan cache's, so prepending is safe.
+// delivers: a member chain whose links differ in width that the timeline
+// converts at all (convertedChainMember), naming it, and a conversion across
+// members of other declared widths, naming the remedy. Then it prepends
+// timelineVersions. Both plans own their Versions slice, never the plan
+// cache's, so prepending is safe.
 func finishTimelinePlan(tracks []container.Track, env audio.Format, copts ConcatOptions, plan *TranscodePlan) error {
+	if i, target := convertedChainMember(tracks, env.Channels, plan.Format.Channels); i >= 0 {
+		return chainMemberRefusal(i, tracks[i].Fmt.Channels, target)
+	}
 	if mixedWidthConversion(tracks, env, plan.Format.Channels) {
 		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
-			"waxflow: this timeline's members were conformed to %d channels from other widths, so delivering it "+
-				"as %d channels is not any member's own conversion; build the timeline at the delivered width "+
-				"instead: ConcatOptions.Channels, see Engine.TimelineChannels",
-			env.Channels, plan.Format.Channels))
+			"waxflow: this timeline's members were conformed to %s from other widths, so delivering it as %s "+
+				"is not any member's own conversion; build the timeline at the delivered width instead: "+
+				"ConcatOptions.Channels, see Engine.TimelineChannels",
+			channelsWord(env.Channels), channelsWord(plan.Format.Channels)))
 	}
 	extra, err := timelineVersions(tracks, env, copts)
 	if err != nil {
@@ -303,10 +309,11 @@ func finishTimelinePlan(tracks []container.Track, env audio.Format, copts Concat
 
 // timelineVersions lists the cache-key terms a timeline's synthetic PCM track
 // cannot name (ADR-0009): the crossfade and width terms, every member's
-// demuxer and decoder revision, and the revisions of the chain each member
-// format normalizes to the envelope through. The caller prepends them to the
-// plan's own, and they are deduplicated, so a long timeline keys on a handful
-// of entries.
+// demuxer and decoder revision and behind it the conversion a chained
+// member's read may run (format.ConformVersions), and the revisions of the
+// chain each member format normalizes to the envelope through. The caller
+// prepends them to the plan's own, and they are deduplicated, so a long
+// timeline keys on a handful of entries.
 func timelineVersions(tracks []container.Track, env audio.Format, copts ConcatOptions) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
@@ -330,6 +337,9 @@ func timelineVersions(tracks []container.Track, env audio.Format, copts ConcatOp
 			add(t.DemuxerVersion)
 		}
 		add(decodeVersion(t.Codec))
+		for _, v := range format.ConformVersions(t) {
+			add(v)
+		}
 		if t.Fmt == env || normalized[t.Fmt] {
 			continue
 		}
@@ -574,7 +584,7 @@ func (e *Engine) TranscodeSegmentsMedia(ctx context.Context, med format.Media, o
 	if row.adjust != nil {
 		row.adjust(&spec, srcTrack.Fmt, opts)
 	}
-	if err := refuseMixedWidthConversion(med, srcTrack.Fmt, spec.Channels); err != nil {
+	if err := refuseMixedWidthConversion(ctx, med, srcTrack, spec.Channels); err != nil {
 		return nil, err
 	}
 	// A run meters its output, exactly as TranscodeMedia does.

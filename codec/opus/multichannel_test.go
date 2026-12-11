@@ -3,6 +3,8 @@ package opus
 import (
 	"encoding/binary"
 	"testing"
+
+	"github.com/colespringer/waxflow/waxerr"
 )
 
 // opusHead builds an OpusHead packet with the given channel count and mapping
@@ -39,5 +41,9 @@ func TestMultichannelRejected(t *testing.T) {
 	if err == nil {
 		d.Release()
 		t.Fatal("NewDecoder accepted a 6-channel config; it cannot decode multistream Opus")
+	}
+	// A valid 5.1 file is not damage: the refusal is unsupported.
+	if waxerr.CodeOf(err) != waxerr.CodeUnsupportedFormat {
+		t.Errorf("refusal %v has code %v, want CodeUnsupportedFormat", err, waxerr.CodeOf(err))
 	}
 }

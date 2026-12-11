@@ -920,9 +920,9 @@ func TestAShortfallIsFoundOnTheReadPathToo(t *testing.T) {
 
 // TestImpossibleDeclaredCountIsIgnored bounds the tag the way riff bounds its
 // fact chunk: the smallest compliant frame puts a ceiling on the run at O(1),
-// and a count above it is one the payload cannot be describing. Clearing it
-// takes the trims with it, since a length and its trims are adopted together
-// or not at all.
+// and a count above it is one the payload cannot be describing. A wrapped run
+// states no trims without the count, since there a length and its trims are
+// adopted together or not at all.
 func TestImpossibleDeclaredCountIsIgnored(t *testing.T) {
 	var o walkOpts
 	data := append(xingFrame(1<<20, true, 576, 1000), frames(3)...)
@@ -947,6 +947,33 @@ func TestImpossibleDeclaredCountIsIgnored(t *testing.T) {
 	}
 	if len(o.msgs) != 1 || len(o.notes) != 0 {
 		t.Errorf("after the walk: warnings %v, notes %v", o.msgs, o.notes)
+	}
+}
+
+// TestACountPastTheBytesKeepsTheDelay: a bare stream cut short of what its
+// count declares, as a download cut early in the file is, has no count, but
+// the delay its metadata frame states is still the encoder's, as it is on a
+// file cut later: the head trim stays. The cut took the stream's end, and its
+// padding with it.
+func TestACountPastTheBytesKeepsTheDelay(t *testing.T) {
+	data := append(xingFrame(1<<20, true, 576, 1000), frames(3)...)
+	var o walkOpts
+	w, tag := beginBare(t, data, &o)
+	if tag.Frames != 0 || tag.Delay != 576 || tag.Padding != -1 {
+		t.Errorf("tag = %+v, want no count, the delay and no padding", tag)
+	}
+	if st := w.Stated(); st.Samples != -1 || st.Delay != 576+DecoderDelay || st.Padding != 0 || st.MidPadding != 0 {
+		t.Errorf("stated %d samples, trims %d/%d, %d inside; want no length, %d/0, none",
+			st.Samples, st.Delay, st.Padding, st.MidPadding, 576+DecoderDelay)
+	}
+	if got := trimsOf(packets(t, w)); len(got) != 0 {
+		t.Errorf("the packets carry trims %v, want none", got)
+	}
+	if tr := settled(t, w); tr.Samples != 3*frameSPF-576-DecoderDelay || tr.Padding != 0 {
+		t.Errorf("a walk settled %d samples, padding %d; want %d, 0", tr.Samples, tr.Padding, 3*frameSPF-576-DecoderDelay)
+	}
+	if len(o.msgs) != 1 || !strings.HasSuffix(o.msgs[0], "; ignored") {
+		t.Errorf("findings = %v, want the count reported", o.msgs)
 	}
 }
 

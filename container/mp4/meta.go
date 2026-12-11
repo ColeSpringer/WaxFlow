@@ -98,15 +98,15 @@ func playedIn(raw, front, stated int64) (delay, samples int64, fromRaw bool) {
 // (gapless) and fragmented (fragmentedLength) readers differ: the stbl raw
 // total, against the fragmented tiers (a segment index, then a header
 // duration, then nothing).
+//
+// An Opus track's front trim is the larger of the edit's and its pre-skip,
+// which is what ffmpeg trims: an edit that starts short of the pre-skip still
+// leaves the decoder's warm-up to drop, and ffmpeg's HLS (media_time 0) and
+// GStreamer's mp4mux (0, beside a first sample timed short, see opusLead)
+// write one.
 func editListTrims(t *track, movieTimescale int64) (delay, segSamples, slack int64, haveSeg bool) {
 	rate := int64(t.fmt.Rate)
-	delay = t.editMedia
-	if t.timescale > 0 && rate > 0 && t.timescale != rate {
-		delay = satmath.MulDiv(t.editMedia, rate, t.timescale)
-	}
-	if delay < 0 {
-		delay = 0
-	}
+	delay = max(editDelay(t), t.preSkip)
 	if t.editSegDur > 0 && movieTimescale > 0 && rate > 0 && t.edits <= 1 {
 		longest := longestIn(t.editSegDur, rate, movieTimescale)
 		// The shortest is the first length past the tick before.
@@ -114,6 +114,16 @@ func editListTrims(t *track, movieTimescale int64) (delay, segSamples, slack int
 		return delay, longest, max(longest-shortest, 0), true
 	}
 	return delay, 0, 0, false
+}
+
+// editDelay is the media_time of t's edit list in output samples.
+func editDelay(t *track) int64 {
+	rate := int64(t.fmt.Rate)
+	delay := t.editMedia
+	if t.timescale > 0 && rate > 0 && t.timescale != rate {
+		delay = satmath.MulDiv(t.editMedia, rate, t.timescale)
+	}
+	return max(delay, 0)
 }
 
 // longestIn is the longest run of samples at rate that ticks at timescale

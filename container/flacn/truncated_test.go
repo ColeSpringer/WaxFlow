@@ -50,6 +50,11 @@ func TestTruncatedFLACCountsWhatItsHeaderStillClaims(t *testing.T) {
 		{"cut inside a frame", declaring(t, raw, total)[:frames[k+1].Off+20], total - kept},
 		{"cut with no total", declaring(t, raw, 0)[:frames[k].End], 0},
 		{"a total under the frames", declaring(t, raw, total-5000), 0},
+		// An encoder writing a piped WAV to a pipe states the WAV's all-ones
+		// size, which claims nothing (flac.StreamInfo.Unclaimed); this one
+		// leaves its header unfinished as such an encoder does.
+		{"a piped WAV's total", declaring(t, raw, 1073741823), 0},
+		{"a piped WAV's total, cut after a frame", declaring(t, raw, 1073741823)[:frames[k].End], 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			src := container.BytesSource(c.raw)
@@ -81,6 +86,29 @@ func TestTruncatedFLACCountsWhatItsHeaderStillClaims(t *testing.T) {
 			readSamples(t, med, -1)
 			if got := med.Info().Truncated; got != c.want {
 				t.Errorf("a Media counts %d samples truncated after its read, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// TestAHeaderWithNoFramesClaimsWhatItStates: a stream of no frames is legal,
+// and a total beside it is damage where it claims a length, not where it is
+// a piped WAV's size.
+func TestAHeaderWithNoFramesClaimsWhatItStates(t *testing.T) {
+	raw := unseekableTwin(t, 1)
+	head := raw[:testutil.FLACFrames(t, raw)[0].Off]
+	for _, c := range []struct {
+		name  string
+		total int64
+		want  int64
+	}{{"no total", 0, 0}, {"a total", 5000, 5000}, {"a piped WAV's total", 1073741823, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			info, err := format.Probe(context.Background(), container.BytesSource(declaring(t, head, c.total)), "flac", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Truncated != c.want || (len(info.Warnings) > 0) != (c.want > 0) {
+				t.Errorf("%d samples truncated, warnings %q; want %d", info.Truncated, info.Warnings, c.want)
 			}
 		})
 	}

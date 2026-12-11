@@ -233,6 +233,31 @@ func TestOggFLACDeclaredTotalIsVerified(t *testing.T) {
 					t.Error("a strict open accepted a stream that declares more than it holds")
 				}
 			})
+
+			// `flac --ogg -c` reading a piped WAV states the WAV's all-ones
+			// data size over the stream's frame size (0x3FFFFFFF samples for
+			// ffmpeg's stereo 16-bit) and leaves the header unfinished, as
+			// ffmpeg's fixtures are: that total claims nothing.
+			t.Run("declared by a piped WAV", func(t *testing.T) {
+				si, err := flac.ParseStreamInfo(base.CodecConfig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := patchOggFLACTotal(t, raw, (1<<32-1)/int64(si.Channels*((si.Bits+7)/8)))
+				tr, ws := probeTotal(t, raw)
+				if tr.Samples != granule || !tr.SamplesExact {
+					t.Errorf("%d samples (exact %v), want the granule %d exact", tr.Samples, tr.SamplesExact, granule)
+				}
+				if damage, notes := countKinds(ws); damage != 0 || notes != 1 {
+					t.Errorf("%d damage, %d notes, want one note: %v", damage, notes, ws)
+				}
+				if got := truncatedBy(t, raw); got != 0 {
+					t.Errorf("%d samples truncated from a whole stream", got)
+				}
+				if _, err := NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Strict: true}); err != nil {
+					t.Errorf("a strict open refused a whole stream: %v", err)
+				}
+			})
 		})
 	}
 }

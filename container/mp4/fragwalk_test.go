@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/colespringer/waxflow/codec/opus"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/internal/testutil"
 	"github.com/colespringer/waxflow/waxerr"
@@ -198,7 +199,8 @@ func TestFragmentedSeekLandsThroughTheIndex(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seek to %d: %v", target, err)
 		}
-		want := target / (perFrag * 960) * (perFrag * 960)
+		// The fragment holding the target less Opus's pre-roll.
+		want := max(target-opus.SeekPreroll, 0) / (perFrag * 960) * (perFrag * 960)
 		if landed != want {
 			t.Fatalf("seek to %d landed at %d, want the fragment base %d", target, landed, want)
 		}
@@ -273,11 +275,14 @@ func TestFragmentedSeekWithoutTfdt(t *testing.T) {
 		}
 	}
 
+	// Each lands on the fragment holding the target less Opus's 3840-sample
+	// pre-roll, which is the first for a target inside the pre-roll.
 	for _, tc := range []struct{ target, want int64 }{
 		{0, 0},
-		{3500, 3000},
-		{9000, 9000},
-		{11500, 9000},
+		{3500, 0},
+		{7000, 3000},
+		{10000, 6000},
+		{11999, 6000},
 	} {
 		d, err := NewDemuxer(container.BytesSource(raw), nil)
 		if err != nil {

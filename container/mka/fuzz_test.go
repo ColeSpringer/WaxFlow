@@ -31,9 +31,12 @@ func fixture(t testing.TB, name string) []byte {
 // tolerated hole in the payload shortens both sides, so they still agree).
 // The packets are stamped on the trimmed timeline, so the run they report is
 // what they deliver plus the trims that run unbroken to the end.
-// seed-cues.mka and mp3.mka carry a Cues index.
+// seed-cues.mka and mp3.mka carry a Cues index; headerstrip-mp3.mka header
+// removal, mkvmerge-he-v2.mka the implicit-PS probe, and gst-opus.webm
+// NUL-terminated strings.
 func FuzzDemux(f *testing.F) {
-	for _, name := range []string{"seed-opus.webm", "seed-flac.mka", "seed-pcm.mka", "seed-cues.mka", "mp3.mka"} {
+	for _, name := range []string{"seed-opus.webm", "seed-flac.mka", "seed-pcm.mka", "seed-cues.mka", "mp3.mka",
+		"headerstrip-mp3.mka", "mkvmerge-he-v2.mka", "gst-opus.webm"} {
 		full := fixture(f, name)
 		f.Add(full)
 		f.Add(full[:len(full)/2])

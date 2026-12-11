@@ -12,6 +12,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/internal/satmath"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -21,7 +22,8 @@ var _ container.Walker = (*Demuxer)(nil)
 const maxLinks = 1 << 16
 
 // otherStream is a later link that does not play on as the first link's
-// track: another codec, or another format.
+// track: another codec, or a format that does not convert to the first
+// link's (conforms).
 type otherStream struct {
 	codec codec.ID
 	fmt   audio.Format
@@ -33,12 +35,15 @@ func (e otherStream) Error() string {
 }
 
 // chain is a chained file's links (RFC 3533 section 4), which play as one
-// track: the first link and every one behind it of its codec and format,
-// each read from its own first packet to its own end (linkAt). A later
-// link's front trim comes off its first packets (Packet.Skip), and every
-// link's last page, flagged as the end of its stream, states where its
-// audio ends, which trims the packets that complete on it (Packet.Padding). A link plays where the links before
-// it end, so its length is what a read of it delivers.
+// track: the first link and every one behind it of its codec, each read
+// from its own first packet to its own end (linkAt). A later link of
+// another rate or channel count plays converted to the first link's format
+// (conforms), placed on the track's timeline by its ratio. A later link's
+// front trim comes off its first packets (Packet.Skip), and every link's
+// last page, flagged as the end of its stream, states where its audio ends,
+// which trims the packets that complete on it (Packet.Padding). A link
+// plays where the links before it end, so its length is what a read of it
+// delivers.
 //
 // No open reads past a link's head. A read follows the links as it meets
 // them, and the walk (Walk) reads them through once to count them, which a
@@ -48,8 +53,9 @@ type chain struct {
 	links []link
 	// ended says no link plays behind the last of links, walked that every
 	// link is counted and the track settled, and restored that a saved link
-	// table did that (RestoreIndex).
-	ended, walked, restored bool
+	// table did that (RestoreIndex). mixed says a pass met a link of another
+	// channel count than the first's (MixedWidth).
+	ended, walked, restored, mixed bool
 	// first is the first link's own track, and track the chain's: the
 	// open's until the walk settles it.
 	first, track container.Track
@@ -68,10 +74,11 @@ type link struct {
 	// base is where its first packet's samples go on the track's raw
 	// timeline.
 	base  int64
-	delay int64 // its own front trim
+	delay int64 // its own front trim, in its own samples
 	// samples is what a read of it delivers, -1 until a pass read it whole,
 	// and front and back are the trims that read took off its first and
 	// last packets. truncated is what its header declares past samples.
+	// All four are counts on the track's timeline.
 	samples, front, back, truncated int64
 }
 
@@ -95,6 +102,12 @@ type cursor struct {
 	// until is counted, before it opens the next.
 	pause bool
 	until int64
+	// conv places the link the pass is in, where its rate is not the
+	// track's. lpos is then where the link's next sample lies on its own
+	// timeline, counted from its first behind its front trim, and from
+	// where its conversion restarts: the samples in front of it are skipped.
+	conv       ratio
+	lpos, from int64
 }
 
 // errPaused ends a step at a link's end where its pass pauses.
@@ -188,8 +201,9 @@ func (d *Demuxer) seamFound(s seam) error {
 // openLink opens the link whose first page is at start as a link behind the
 // first, from its first packet, and lists its open's findings where list is
 // set: where no pass met it before. It is nil where the track ends in
-// front of it, at a stream of another codec or format or of one this build
-// does not play, which is noted, or at one that does not open, warned of.
+// front of it, at a stream of another codec, of a format that does not
+// convert to the track's, or of one this build does not play, which is
+// noted, or at one that does not open, warned of.
 func (d *Demuxer) openLink(start int64, list bool) (*Demuxer, error) {
 	c := d.chain
 	r := linkAt(d.src, d.win, d.log, start, d.src.Size())
@@ -200,7 +214,7 @@ func (d *Demuxer) openLink(start int64, list bool) (*Demuxer, error) {
 	} else {
 		d.log.Probe(func() { err = r.parse() })
 	}
-	if err == nil && (r.mapping.codecID() != c.first.Codec || r.track.Fmt != c.first.Fmt) {
+	if err == nil && (r.mapping.codecID() != c.first.Codec || !conforms(r.track.Fmt, c.first.Fmt)) {
 		err = otherStream{codec: r.mapping.codecID(), fmt: r.track.Fmt, want: c.first}
 	}
 	var other otherStream
@@ -306,6 +320,10 @@ func (d *Demuxer) closeLink(k *cursor) error {
 		return nil
 	}
 	l.samples, l.front, l.back = k.pos+k.owed-l.base, k.front, k.back
+	if k.conv.on() {
+		// Its trims took its own samples.
+		l.front, l.back = k.conv.count(k.front), k.conv.count(k.back)
+	}
 	return d.counted(l, k.rd)
 }
 
@@ -375,12 +393,15 @@ func (d *Demuxer) advance(k *cursor) (bool, error) {
 		c.links = append(c.links, link{start: l.end, end: -1, base: k.pos + k.owed, delay: r.track.Delay, samples: -1})
 	}
 	k.rd, k.cur, k.whole, k.front, k.back = r, k.cur+1, true, 0, 0
+	k.conv, k.lpos, k.from = ratioOf(r.track.Fmt.Rate, c.first.Fmt.Rate), 0, 0
+	c.mixed = c.mixed || r.track.Fmt.Channels != c.first.Fmt.Channels
 	return true, nil
 }
 
 // counted takes in what a whole read of link l, read by rd, delivered: a
 // FLAC link whose STREAMINFO declares more than that is cut short, damage
-// counted truncated as a lone stream's shortfall is (flac.Settle).
+// counted truncated as a lone stream's shortfall is (flac.Settle). A FLAC
+// link plays at the track's rate (conforms), so its count is its own.
 func (d *Demuxer) counted(l *link, rd *Demuxer) error {
 	fm, ok := rd.mapping.(*flacMapping)
 	if !ok || l.samples < 0 {
@@ -416,6 +437,8 @@ func (c *chain) place(k *cursor, pkt *container.Packet) {
 		skip, pad = 0, dur // trimmed whole
 	}
 	switch {
+	case k.conv.on():
+		c.placeConverted(k, pkt, skip, pad)
 	case i == 0 && !k.counting:
 		k.pos = p - pkt.Lost
 	case i == 0:
@@ -427,17 +450,46 @@ func (c *chain) place(k *cursor, pkt *container.Packet) {
 			pkt.Discont, k.owed = true, 0
 		}
 	}
-	k.pos += pkt.Lost + dur - skip - pad
-	pkt.Skip, pkt.Padding = skip, pad
+	if !k.conv.on() {
+		k.pos += pkt.Lost + dur - skip - pad
+		pkt.Skip, pkt.Padding = skip, pad
+	}
 	if k.live && i != c.sent {
 		pkt.Config, c.sent = rd.track.CodecConfig, i
 	}
 }
 
+// placeConverted places a packet of a link that converts its rate (ratio):
+// a Vorbis link, whose packets lose none of its own samples (Packet.Lost).
+// Its duration and trims stay its own samples, which the reader takes off
+// before the conversion, and its position is where the conversion puts the
+// first sample it delivers on the track's timeline. Samples in front of
+// where the conversion restarts are skipped with its front trim, and what
+// lies between where the samples in front of the link end and where its own
+// land is silence it owes.
+func (c *chain) placeConverted(k *cursor, pkt *container.Packet, skip, pad int64) {
+	r, base, dur := k.conv, c.links[k.cur].base, pkt.Dur
+	n := dur - skip - pad
+	drop := min(max(k.from-k.lpos, 0), n)
+	first := max(k.lpos+drop, k.from)
+	k.lpos += n
+	at := satmath.Add(base, r.track(first))
+	pkt.PTS, pkt.Lost = at, max(at-k.pos, 0)
+	if pkt.Lost > 0 {
+		pkt.Discont = true
+	}
+	k.pos, k.owed = satmath.Add(base, r.track(max(k.lpos, k.from))), 0
+	if skip += drop; skip > 0 && skip+pad >= dur {
+		skip, pad = 0, dur
+	}
+	pkt.Skip, pkt.Padding = skip, pad
+}
+
 // settle puts the count on the track once a pass that reached the end
 // leaves every link counted: its length exact, the last link's end trim the
-// track's, the trims at the seams in MidPadding, and the links behind the
-// first in Chained. A read to the end settles it as the walk does.
+// track's, the trims at the seams in MidPadding, the links behind the first
+// in Chained, and whether their widths differ in LinkWidthsDiffer. A read to
+// the end settles it as the walk does.
 func (d *Demuxer) settle() {
 	c := d.chain
 	var mid int64
@@ -457,6 +509,7 @@ func (d *Demuxer) settle() {
 	t.Samples = last.base + last.samples - t.Delay
 	t.SamplesExact, t.SamplesAdvisory, t.TrimsUnread = true, false, false
 	t.Padding, t.MidPadding, t.MidTrims, t.Chained = last.back, mid, nil, len(c.links)-1
+	t.LinkWidthsDiffer, t.LinkWidthsKnown = c.mixed, true
 	c.truncated = 0
 	for _, l := range c.links {
 		c.truncated += l.truncated
@@ -550,6 +603,15 @@ func (d *Demuxer) Walked() bool {
 	return d.chain == nil || d.chain.walked
 }
 
+// MixedWidth reports whether a read or the walk has met a link of another
+// channel count than the first's, which plays converted to the first link's
+// width: the track's samples then come from several widths, which a
+// conversion of its own width would fold or place again (format.MixedWidth).
+// A restored link table says what the walk that saved it met.
+func (d *Demuxer) MixedWidth() bool {
+	return d.chain != nil && d.chain.mixed
+}
+
 // seekChain is SeekSample through the links of a chain, walked first as far
 // as the link that holds sample: that link lands on it on its own timeline,
 // from its own headers. A seek canceled on the way leaves the read where it
@@ -575,6 +637,9 @@ func (d *Demuxer) seekChain(ctx context.Context, sample int64) (int64, error) {
 		}
 	}
 	rd.bound = l.end
+	if f := rd.track.Fmt; i > 0 && f != c.first.Fmt {
+		return d.seekConverted(ctx, rd, i, sample, ratioOf(f.Rate, c.first.Fmt.Rate))
+	}
 	own := sample
 	if i > 0 {
 		own = sample - l.base + l.delay
@@ -588,4 +653,40 @@ func (d *Demuxer) seekChain(ctx context.Context, sample int64) (int64, error) {
 	}
 	c.read = cursor{rd: rd, cur: i, pos: landed, live: true}
 	return landed, nil
+}
+
+// seekConverted is seekChain landing in link i, read by rd, whose format
+// converts to the track's. The link lands on its own timeline a run-up
+// ahead of the target (runUp), so the conversion that restarts there
+// delivers from the target on what a read from the link's start delivers.
+// A link of another rate (ratio) restarts on a multiple of r.m, where its
+// samples in front of it are skipped. The landing is reported on the
+// track's timeline.
+func (d *Demuxer) seekConverted(ctx context.Context, rd *Demuxer, i int, sample int64, r ratio) (int64, error) {
+	c := d.chain
+	l := c.links[i]
+	ahead, err := runUp(rd.track.Fmt, c.first.Fmt)
+	if err != nil {
+		return 0, err
+	}
+	local := sample - l.base
+	if r.on() {
+		local = r.own(local)
+	}
+	from := max(local-ahead, 0)
+	if r.on() {
+		from = r.down(from)
+	}
+	landed, err := rd.seekLink(ctx, satmath.Add(from, l.delay))
+	if err != nil {
+		return 0, err
+	}
+	q := max(landed-l.delay, 0)
+	at := satmath.Add(l.base, q)
+	if r.on() {
+		from = r.up(q)
+		at = satmath.Add(l.base, r.track(from))
+	}
+	c.read = cursor{rd: rd, cur: i, pos: at, live: true, conv: r, lpos: q, from: from}
+	return at, nil
 }

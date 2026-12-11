@@ -10,7 +10,7 @@ var _ container.Indexer = (*Demuxer)(nil)
 
 // linkIdxMagic heads a chain's link table snapshot, which the page checksum
 // of the rest ends.
-const linkIdxMagic = "WXOGGLNK1"
+const linkIdxMagic = "WXOGGLNK2"
 
 // Bounds on a restored link's numbers: no link's trims or count come near
 // them, and the sums over maxLinks links stay inside an int64.
@@ -24,9 +24,9 @@ const (
 func (d *Demuxer) KeepsIndex() bool { return d.chain != nil }
 
 // IndexSnapshot implements container.Indexer: the link table of a chain
-// walked to its end, nil before that, after a restore, and for a chain
-// with any finding past the open's, whose restore would skip the walk that
-// lists it.
+// walked to its end and whether its links differ in width (MixedWidth), nil
+// before that, after a restore, and for a chain with any finding past the
+// open's, whose restore would skip the walk that lists it.
 func (d *Demuxer) IndexSnapshot() []byte {
 	c := d.chain
 	if c == nil || !c.walked || c.restored || d.log.Mark() != d.listed {
@@ -34,6 +34,11 @@ func (d *Demuxer) IndexSnapshot() []byte {
 	}
 	buf := binary.AppendUvarint([]byte(linkIdxMagic), uint64(d.src.Size()))
 	buf = binary.AppendUvarint(buf, uint64(len(c.links)))
+	mixed := byte(0)
+	if c.mixed {
+		mixed = 1
+	}
+	buf = append(buf, mixed)
 	at := d.start
 	for _, l := range c.links {
 		if l.start != at || l.end <= l.start {
@@ -91,9 +96,11 @@ func (d *Demuxer) RestoreIndex(blob []byte) bool {
 		return false
 	}
 	n, ok := next()
-	if !ok || n == 0 || n > maxLinks {
+	if !ok || n == 0 || n > maxLinks || len(rest) == 0 || rest[0] > 1 {
 		return false
 	}
+	mixed := rest[0] == 1
+	rest = rest[1:]
 	links := make([]link, 0, min(n, 4096))
 	serials := map[uint32]int64{}
 	at, base := d.start, int64(0)
@@ -133,7 +140,7 @@ func (d *Demuxer) RestoreIndex(blob []byte) bool {
 	if at != d.src.Size() || len(rest) != 0 {
 		return false
 	}
-	c.links, c.ended, c.restored = links, true, true
+	c.links, c.ended, c.restored, c.mixed = links, true, true, mixed
 	d.settle()
 	return true
 }

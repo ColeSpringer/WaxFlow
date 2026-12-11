@@ -48,9 +48,13 @@ func FuzzDemux(f *testing.F) {
 	f.Add(slices.Concat(bad[:behind], buildPage(flagBOS, 0, 0xB0B, 0, muxOpusHead(312)), bad[behind:]))
 	f.Add(slices.Concat(buildPage(flagBOS, 0, 0x5E1, 0, []byte("fishead\x00")), bad[first:behind], full))
 	// Chained links: of one codec and format, of two, with bytes between
-	// them that are no pages, and many and tiny.
+	// them that are no pages, and many and tiny; and Icecast rips whose
+	// links change rate or channel count.
 	for _, name := range []string{"chained-vorbis.ogg", "chained-opus.opus", "chained-flac.oga"} {
 		f.Add(fixtureLocal(f, name))
+	}
+	for _, fx := range ezstreamFixtures {
+		f.Add(fixtureLocal(f, fx.name))
 	}
 	vorbis, opusLinks := links(f, fixtureLocal(f, "chained-vorbis.ogg")), links(f, fixtureLocal(f, "chained-opus.opus"))
 	f.Add(slices.Concat(vorbis[0], opusLinks[1]))

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/colespringer/waxflow/codec"
+	"github.com/colespringer/waxflow/codec/aac"
 	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/codecname"
@@ -36,6 +37,8 @@ type Demuxer struct {
 	openEnd        bool
 	cutShort       bool
 	junkBuf        []byte  // resync's scratch
+	frameBuf       []byte  // a delivered frame with its stripped header put back
+	headBuf        []byte  // a frame's leading bytes, likewise, for timing
 	timestampScale int64   // nanoseconds per tick
 	durationTicks  float64 // Info Duration, in ticks; 0 when absent
 
@@ -233,7 +236,7 @@ func (d *Demuxer) checkDocType(head element) error {
 	var docType string
 	_ = walkElements(body, func(id uint32, data []byte) error {
 		if id == idDocType {
-			docType = string(data)
+			docType = ebmlString(data)
 		}
 		return nil
 	})
@@ -593,6 +596,7 @@ func (d *Demuxer) parseTrackEntry(body []byte) (*trackEntry, error) {
 	// is a default track, and a usable one. Channels and SamplingFrequency
 	// default to 1 and 8000 Hz; mkvmerge leaves Channels out of a mono track.
 	t := &trackEntry{def: true, enabled: true, channels: 1, rate: 8000}
+	var privPrefix []byte
 	err := walkElements(body, func(id uint32, data []byte) error {
 		switch id {
 		case idTrackNumber:
@@ -600,7 +604,7 @@ func (d *Demuxer) parseTrackEntry(body []byte) (*trackEntry, error) {
 		case idTrackType:
 			t.trackType = beUint(data)
 		case idCodecID:
-			t.codecID = string(data)
+			t.codecID = ebmlString(data)
 		case idCodecPrivate:
 			if len(data) > maxCodecPrivate {
 				return malformed("CodecPrivate of %d bytes exceeds the %d cap", len(data), maxCodecPrivate)
@@ -617,11 +621,16 @@ func (d *Demuxer) parseTrackEntry(body []byte) (*trackEntry, error) {
 			t.enabled = len(data) == 0 || beUint(data) != 0
 		case idAudio:
 			parseAudioSettings(t, data)
+		case idContentEncodings:
+			t.framePrefix, privPrefix, t.encErr = parseContentEncodings(data)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(privPrefix) > 0 {
+		t.codecPriv = append(privPrefix, t.codecPriv...)
 	}
 	return t, nil
 }
@@ -656,7 +665,7 @@ func parseAudioSettings(t *trackEntry, body []byte) {
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by its track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "mka-demux-3"
+const DemuxerVersion = "mka-demux-4"
 
 // selectTrack picks the first audio track carrying a codec this build decodes,
 // preferring a track the file marks usable and then one it marks default
@@ -678,7 +687,16 @@ func (d *Demuxer) selectTrack() error {
 	var chosen *trackEntry
 	var head []byte
 	var headAt int64
+	var encErr error
 	for _, t := range cands {
+		if t.encErr != nil {
+			// Frames this build cannot restore are no codec's; another
+			// track may still play.
+			if encErr == nil {
+				encErr = t.encErr
+			}
+			continue
+		}
 		if mkvCodecID(t.codecID) == codec.MP3 {
 			// A CodecID that says Layer III can be wrong about its frames.
 			// The first frame decides: Layer I and II are named and passed
@@ -694,6 +712,9 @@ func (d *Demuxer) selectTrack() error {
 		break
 	}
 	if chosen == nil {
+		if encErr != nil {
+			return encErr
+		}
 		if len(found) > 0 {
 			return unsupported("no decodable audio track (found: %s)", strings.Join(found, ", "))
 		}
@@ -710,6 +731,9 @@ func (d *Demuxer) selectTrack() error {
 		if err := d.mp3AdoptFrameFormat(&setup, head, headAt); err != nil {
 			return err
 		}
+	}
+	if setup.haveAAC {
+		d.probeImplicitSBR(&setup, chosen)
 	}
 	if err := setup.fmt.Valid(); err != nil {
 		return container.UnusableFormat("mka", setup.fmt, err)
@@ -759,7 +783,7 @@ func (d *Demuxer) mp3AdoptFrameFormat(s *codecSetup, head []byte, off int64) err
 }
 
 // maxProbeChildren bounds how many of the first cluster's children
-// firstFrameHead looks through for a track's first block.
+// firstFrames looks through for a track's blocks.
 const maxProbeChildren = 64
 
 // firstFrameHead reads the opening mp3.HeaderLen bytes of track t's first
@@ -768,52 +792,150 @@ const maxProbeChildren = 64
 // reader where it was: the read meets the same bytes again and reports them
 // then.
 func (d *Demuxer) firstFrameHead(t *trackEntry) (head []byte, at int64, ok bool) {
+	d.firstFrames(t, maxProbeChildren, -1, func(f frameLoc) bool {
+		if b := d.restoredPrefix(t, f, mp3.HeaderLen); len(b) == mp3.HeaderLen {
+			head, at, ok = append([]byte(nil), b...), f.off, true
+		}
+		return false
+	})
+	return head, at, ok
+}
+
+// firstFrames calls fn with each frame of track t's blocks among the first
+// cluster's first children children, in order, until fn returns false. With
+// span not negative, it stops at a child that begins more than span bytes
+// into the cluster, which bounds what reading the block headers costs. It
+// reads through the window set aside, which keeps what it read; a block it
+// cannot parse is passed over and records no damage, so the read meets it
+// again and reports it then. fn reads frames through d.w.
+func (d *Demuxer) firstFrames(t *trackEntry, children int, span int64, fn func(f frameLoc) bool) {
 	if !d.haveFirstCluster {
-		return nil, 0, false
+		return
 	}
 	cl, kind, err := d.readChild(d.firstClusterOff, d.segmentEnd)
 	if err != nil || kind != childOK || cl.id != idCluster {
-		return nil, 0, false
+		return
 	}
 	end := d.segmentEnd
 	if !cl.unknownSize {
 		end = cl.dataEnd()
 	}
 	off := cl.dataOff
-	for range maxProbeChildren {
-		if off >= end {
-			break
+	for range children {
+		if off >= end || span >= 0 && off-cl.dataOff > span {
+			return
 		}
 		e, kind, err := d.readChild(off, end)
 		if err != nil || kind != childOK || e.unknownSize || e.clamped {
-			break
+			return
 		}
 		if cl.unknownSize && isSegmentLevel(e.id) {
-			break
+			return
 		}
 		block := e
 		if e.id == idBlockGroup {
 			block = d.groupBlock(e)
 		}
 		if block.id == idSimpleBlock || block.id == idBlock {
-			mine, _ := d.w.Try(true, func() bool {
+			more := true
+			_, _ = d.w.Try(true, func() bool {
 				bh, err := parseBlock(&d.w, block.dataOff, block.size, nil)
-				if err != nil || bh.track != t.number || len(bh.frames) == 0 {
+				if err != nil || bh.track != t.number {
 					return false
 				}
-				f := bh.frames[0]
-				if b := d.w.BytesAt(f.off, min(f.size, mp3.HeaderLen)); len(b) == mp3.HeaderLen {
-					head, at, ok = append([]byte(nil), b...), f.off, true
+				for _, f := range bh.frames {
+					if more = fn(f); !more {
+						break
+					}
 				}
 				return true
 			})
-			if mine {
-				return head, at, ok
+			if !more {
+				return
 			}
 		}
 		off = e.dataEnd()
 	}
-	return nil, 0, false
+}
+
+// The implicit-SBR probe's bounds. Thirty-two frames is three times fdk's
+// SBR header interval, as the adts demuxer takes; an access unit holds at
+// most 6144 bits a channel, so a larger frame is no AAC one; and the first
+// cluster of a file with video interleaves the audio thinly, so the probe
+// looks further into it than the MP3 one, up to a byte span.
+const (
+	sbrProbeFrames   = 32
+	sbrProbeFrame    = 1 << 16
+	sbrProbeChildren = 256
+	sbrProbeSpan     = 4 << 20
+)
+
+// probeImplicitSBR settles what an AudioSpecificConfig leaves to the
+// bitstream. mkvmerge copies an HE-AACv2 ADTS stream's config as a mono core
+// with an SBR sync extension and no PS, and an HE-AAC stream may sit under a
+// plain AAC-LC config at the core rate. Either way the extensions ride in the
+// access units, so the track's first frames, from the first cluster only,
+// are run through aac.DetectSBR, and a hit rewrites the config as the
+// explicit HE-AAC one.
+func (d *Demuxer) probeImplicitSBR(s *codecSetup, t *trackEntry) {
+	cfg := s.aacCfg
+	psOnly := cfg.SBR && !cfg.PS && cfg.ChannelConfig == 1 && cfg.ExtensionRate == 2*cfg.SampleRate
+	sbrToo := !cfg.SBR && cfg.SampleRate <= 24000 && cfg.ChannelConfig >= 1 && cfg.ChannelConfig <= 6
+	if cfg.FrameLength != 1024 || !psOnly && !sbrToo {
+		return
+	}
+	var frames []frameLoc
+	d.firstFrames(t, sbrProbeChildren, sbrProbeSpan, func(f frameLoc) bool {
+		if len(t.framePrefix)+f.size > sbrProbeFrame {
+			return false
+		}
+		frames = append(frames, f)
+		return len(frames) < sbrProbeFrames
+	})
+	if len(frames) == 0 {
+		return
+	}
+	var sbr, ps bool
+	var perr error
+	_, _ = d.w.Try(true, func() bool {
+		i := 0
+		var buf []byte
+		sbr, ps, perr = aac.DetectSBR(cfg, func() []byte {
+			if i >= len(frames) {
+				return nil
+			}
+			f := frames[i]
+			i++
+			b := d.w.BytesAt(f.off, f.size)
+			if len(b) != f.size {
+				return nil
+			}
+			buf = append(append(buf[:0], t.framePrefix...), b...)
+			return buf
+		})
+		return true
+	})
+	if perr != nil {
+		d.note(frames[0].off, "SBR probe failed on the first frame (%v); reading the track as its AudioSpecificConfig says", perr)
+		return
+	}
+	if psOnly && !ps || sbrToo && !sbr {
+		return
+	}
+	asc, err := aac.BuildHEASC(cfg.SampleRate, cfg.ChannelConfig, ps && cfg.Channels == 1)
+	if err != nil {
+		d.note(frames[0].off, "implicit SBR detected but not expressible (%v); reading the track as its AudioSpecificConfig says", err)
+		return
+	}
+	he, err := aac.ParseASC(asc)
+	if err != nil {
+		return
+	}
+	f, err := he.Format()
+	if err != nil {
+		return
+	}
+	*s = aacSetup(he, asc, f)
 }
 
 // groupBlock returns the Block inside a BlockGroup, or an element of ID 0
@@ -836,9 +958,11 @@ func (d *Demuxer) groupBlock(g element) element {
 	return element{}
 }
 
-// finalizeTrack builds the container.Track, resolving gapless trims. No open
-// reads a payload, so the length is the Info Duration as an advisory total, or
-// -1 when there is none: Matroska states its tail trim per block
+// finalizeTrack builds the container.Track, resolving gapless trims. An open
+// reads no payload past the first cluster (the MP3 head probe and the AAC
+// implicit-SBR probe read a few frames there) and counts none, so the length
+// is the Info Duration as an advisory total, or -1 when there is none:
+// Matroska states its tail trim per block
 // (container.Packet.Padding) rather than as a total, so a read is gapless
 // without one and only the number waits for Walk.
 func (d *Demuxer) finalizeTrack() error {

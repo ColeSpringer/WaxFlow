@@ -2,12 +2,17 @@
 # How each file here was made: real producers' output, read by
 # oracletest/realfiles_test.go. Made with ffmpeg 8.0.1 (Lavf62.3.100,
 # Lavc62.11.100), flac 1.5.0, mutagen 1.47.0, mppenc 1.16 and Monkey's Audio
-# 13.45 (testdata/tools); other versions write other bytes. Run in an empty
-# directory: it rebuilds every file under its name here.
+# 13.45 (testdata/tools), and, in the Docker images waxflow-sweep:26.04 and
+# waxflow-gpac:24.04, lame 3.101, opus-tools 0.2 (libopus 1.6.1), fdkaac 1.0.0,
+# GStreamer 1.28.2, liquidsoap 2.4.0, MP4Box (GPAC 2.2.1) and, from an
+# ubuntu:24.04 container, mp3splt 2.6.2; the WMA cut needs Windows Media
+# Foundation (scripts/wmfenc). Other versions write other bytes. Run in an
+# empty directory: it rebuilds every file under its name here.
 set -euo pipefail
 q="-v error -y"
 mut="uvx --from mutagen==1.47.0"
 tools=$(cd "$(dirname "$0")/../../../testdata/tools" && pwd)
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
 sig="-f lavfi -i sine=frequency=440:duration=1:sample_rate=44100"
 half="-f lavfi -i sine=f=440:r=44100:d=0.5"
 short="-f lavfi -i sine=f=440:r=44100:d=0.2"
@@ -88,3 +93,164 @@ ffmpeg $q $half -ac 2 -c:a aac mka-length-aac.mka
 ffmpeg $q $half -ac 2 -c:a libopus -f webm pipe:1 > mka-length-opus-pipe.webm
 
 rm -f copy-src.mp4 lame.mp3 vbr.mp3 fs.m4a uslt.py uslt-base.mp3 s44.wav m32.wav cut-src.*
+
+# Docker producers, as the current user on the mounted directory.
+sweep() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp waxflow-sweep:26.04 "$@"; }
+gpac() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w waxflow-gpac:24.04 "$@"; }
+vid="-f lavfi -i testsrc2=s=64x36:r=10:d=1"
+s44="-f lavfi -i sine=f=440:r=44100:d=1"
+
+# Video files: ffmpeg's -c copy merge as yt-dlp does it (the audio blocks
+# shift by the Opus pre-skip), and H.264 with AAC.
+ffmpeg $q $vid -c:v libvpx-vp9 -b:v 20k -deadline realtime -cpu-used 8 yt-v.webm
+ffmpeg $q -f lavfi -i sine=f=440:r=48000:d=1 -c:a libopus -b:a 16k yt-a.webm
+ffmpeg $q -i yt-v.webm -i yt-a.webm -map 0:v -map 1:a -c copy mkv-video-ytdlp.webm
+ffmpeg $q $vid $s44 -c:v libx264 -preset ultrafast -b:v 20k -c:a aac -b:a 24k mkv-video-h264-aac.mkv
+
+# Stream copies of an encoder's output carry two ENCODER values: the muxer's
+# and the encoder's own.
+ffmpeg $q -f lavfi -i sine=f=440:r=44100:d=0.5 -ac 2 cp-src.wav
+ffmpeg $q -f lavfi -i sine=f=440:r=48000:d=0.5 -ac 2 cp-src48.wav
+sweep lame --quiet -b 128 cp-src.wav cp.mp3 && ffmpeg $q -i cp.mp3 -c copy mka-copy-lame.mka
+sweep opusenc --quiet --bitrate 24 cp-src48.wav cp.opus && ffmpeg $q -i cp.opus -c copy webm-copy-opusenc.webm
+
+# MP3 whose Xing frame GStreamer's xingmux writes, and a piece mp3splt 2.6.2
+# splits from a LAME file (the 26.04 build aborts: 24.04's is used).
+ffmpeg $q $sig -ac 2 -c:a pcm_s16le gst-src.wav
+sweep gst-launch-1.0 -q filesrc location=gst-src.wav ! wavparse ! audioconvert ! lamemp3enc target=bitrate bitrate=128 cbr=true ! xingmux ! filesink location=mp3-xingmux.mp3
+ffmpeg $q -f lavfi -i sine=f=440:r=44100:d=3 -ac 2 -c:a pcm_s16le splt-src.wav
+sweep lame --quiet -b 128 splt-src.wav splt-src.mp3
+docker run --rm -v "$PWD":/w -w /w ubuntu:24.04 sh -c "apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq mp3splt >/dev/null 2>&1 &&
+	mkdir splt && mp3splt -q -d splt -o @n splt-src.mp3 0.00 0.01 0.02 EOF && chown -R $(id -u):$(id -g) splt"
+cp splt/2.mp3 mp3-mp3splt.mp3
+
+# fdkaac writes iTunSMPB and no edit list; 44113 samples play.
+ffmpeg $q -f lavfi -i sine=f=440:r=44100:d=1.0003 -ac 2 -c:a pcm_s16le fdk-src.wav
+sweep fdkaac -S -p 2 -b 64 -o m4a-itunsmpb-fdkaac.m4a fdk-src.wav
+
+# HE-AAC ADTS cut to its first 24 frames: MP4Box writes the core rate in the
+# sample entry, ffmpeg's copy the playing one.
+for v in 1 2; do
+	python3 -I - "$repo/codec/aac/testdata/fdk_he_v$v.aac" he$v.aac <<'EOF'
+import sys
+d = open(sys.argv[1], 'rb').read()
+p = 0
+for _ in range(24):
+    p += ((d[p+3] & 3) << 11) | (d[p+4] << 3) | (d[p+5] >> 5)
+open(sys.argv[2], 'wb').write(d[:p])
+EOF
+	gpac MP4Box -quiet -add he$v.aac -new m4a-mp4box-hev$v.m4a
+	ffmpeg $q -i he$v.aac -c copy m4a-copy-hev$v.m4a
+done
+
+# Opus in fragmented MP4: GStreamer's mp4mux (no edit list, a first sample of
+# 648) and ffmpeg's HLS fMP4 segment (an edit list of media time 0).
+ffmpeg $q -f lavfi -i sine=f=440:r=48000:d=1.2585 -ac 2 -c:a pcm_s16le s48.wav
+sweep gst-launch-1.0 -q filesrc location=s48.wav ! wavparse ! audioconvert ! opusenc ! mp4mux fragment-duration=1000 ! filesink location=mp4-opus-gst-frag.mp4
+ffmpeg $q -i s48.wav -c:a libopus -b:a 32k -f hls -hls_segment_type fmp4 -hls_flags single_file hls.m3u8
+mv hls.m4s m4s-opus-hls.m4s
+
+# liquidsoap's file outputs: per-track files (an empty first one, and a last
+# page one sample past the packets), and one file over several tracks (empty
+# first link, and with %ogg(%flac) end pages whose CRC is bad).
+ffmpeg $q -f lavfi -i sine=f=440:r=44100:d=0.5 -ac 2 -c:a pcm_s16le ls1.wav
+ffmpeg $q -f lavfi -i sine=f=660:r=44100:d=0.4 -ac 2 -c:a pcm_s16le ls2.wav
+ffmpeg $q -f lavfi -i sine=f=990:r=22050:d=0.4 -ac 2 -c:a pcm_s16le ls3.wav
+tracks='sequence([once(single("/w/ls1.wav")), once(single("/w/ls2.wav"))])'
+cat > ls-reopen.liq <<EOF
+settings.log.stdout := false
+settings.log.file := false
+n = ref(0)
+def fname() = n := n() + 1; "/w/ls-reopen-#{n()}.opus" end
+output.file(%opus, fname, reopen_on_metadata=fun (_) -> true, fallible=true, on_stop=shutdown, $tracks)
+EOF
+cat > ls-opus.liq <<EOF
+settings.log.stdout := false
+settings.log.file := false
+output.file(%opus, "/w/opus-liquidsoap-file.opus", fallible=true, on_stop=shutdown, $tracks)
+EOF
+cat > ls-flac.liq <<'EOF'
+settings.log.stdout := false
+settings.log.file := false
+output.file(%ogg(%flac), "/w/oga-liquidsoap.oga", fallible=true, on_stop=shutdown, sequence([once(single("/w/ls1.wav")), once(single("/w/ls2.wav")), once(single("/w/ls3.wav"))]))
+EOF
+for l in reopen opus flac; do sweep liquidsoap ls-$l.liq; done
+mv ls-reopen-3.opus opus-liquidsoap.opus
+
+# FLAC whose STREAMINFO a pipe left overstated, here in Ogg.
+ffmpeg $q -f lavfi -i sine=f=440:r=22050:d=0.5 -ac 2 -f wav pipe:1 | flac -s --ogg -c - > oga-wavpipe-overstated.oga 2> /dev/null
+
+# WMA Standard from Windows Media Foundation, cut where its last packet starts.
+ffmpeg $q -f lavfi -i anoisesrc=seed=3:a=0.3:r=44100:d=1.5 -ac 2 -c:a pcm_s16le wmf-src.wav
+wp() { wslpath -w "$1" 2> /dev/null || echo "$1"; }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wp "$repo/scripts/wmfenc/wmfenc.ps1")" \
+	-In "$(wp "$PWD/wmf-src.wav")" -Out "$(wp "$PWD/wmf.wma")" -Rate 44100 -Channels 2 -BitRate 48000 -Subtype Wma8 > /dev/null
+head -c "$(ffprobe -v error -select_streams a:0 -show_entries packet=pos -of csv=p=0 wmf.wma | sort -un | tail -1)" wmf.wma > cut-wma-wmf.wma
+
+# Files cut short inside a header or a block: an M4A inside its cover, a WavPack
+# inside its first block, an Ogg FLAC inside its first audio page, and an MP3
+# and an ADTS file inside the header of their last frame.
+ffmpeg $q $sig -c:a aac -b:a 48k cover-src.m4a
+ffmpeg $q -f lavfi -i testsrc2=s=64x64:d=1 -frames:v 1 -q:v 5 cover.jpg
+$mut python -I - cover-src.m4a cover.jpg <<'EOF'
+import sys
+from mutagen.mp4 import MP4, MP4Cover
+f = MP4(sys.argv[1])
+f['covr'] = [MP4Cover(open(sys.argv[2], 'rb').read(), MP4Cover.FORMAT_JPEG)]
+f.save()
+EOF
+head -c $(($(grep -abo covr cover-src.m4a | cut -d: -f1) + 1000)) cover-src.m4a > cut-in-cover.m4a
+# flac writing to stdout from a file states the file's true total and cannot
+# finish its header; stopped between frames, its first six survive.
+ffmpeg $q $sig -ac 2 pipe-src.wav && flac -s -f -c pipe-src.wav > pipe-src.flac
+head -c 16039 pipe-src.flac > cut-flac-pipe-at-frame.flac
+ffmpeg $q -f lavfi -i sine=f=440:r=22050:d=1 -ac 2 oga-src.wav
+flac -s -f --ogg -o cut-src.oga oga-src.wav && head -c 10400 cut-src.oga > cut-oga-before-audio.oga
+ffmpeg $q $sig -c:a libmp3lame -b:a 32k -f mp3 pipe:1 > tail-src.mp3 && head -c 4121 tail-src.mp3 > cut-mp3-in-last-header.mp3
+ffmpeg $q $sig -c:a aac -b:a 32k -f adts tail-src.aac && head -c 4429 tail-src.aac > cut-adts-in-last-header.aac
+
+# An Icecast rip of ezstream passing Vorbis files of three rates through,
+# recorded by curl from the first page: links of 44.1 kHz 1 s, 48 kHz
+# 1.2345 s and 32 kHz 0.777 s.
+mkdir -p ez/src ez/log ez/rips
+cat > ez/icecast.xml <<'XML'
+<icecast>
+  <limits><clients>20</clients><sources>2</sources><burst-size>2048</burst-size><source-timeout>10</source-timeout></limits>
+  <authentication><source-password>pw</source-password><admin-user>admin</admin-user><admin-password>pw</admin-password></authentication>
+  <listen-socket><port>8000</port><bind-address>127.0.0.1</bind-address></listen-socket>
+  <fileserve>0</fileserve>
+  <paths><basedir>/w</basedir><logdir>/w/log</logdir><webroot>/etc/icecast2/web</webroot><adminroot>/etc/icecast2/admin</adminroot><pidfile>/w/log/ice.pid</pidfile></paths>
+  <logging><accesslog>access.log</accesslog><errorlog>error.log</errorlog><loglevel>2</loglevel></logging>
+  <security><chroot>0</chroot></security>
+</icecast>
+XML
+cat > ez/ez.xml <<'XML'
+<ezstream>
+ <servers><server><protocol>HTTP</protocol><hostname>127.0.0.1</hostname><port>8000</port><password>pw</password></server></servers>
+ <streams><stream><mountpoint>/ez.ogg</mountpoint><format>Ogg</format></stream></streams>
+ <intakes><intake><type>playlist</type><filename>/w/list.m3u</filename><stream_once>yes</stream_once></intake></intakes>
+</ezstream>
+XML
+printf '/w/src/f1.ogg\n/w/src/f2.ogg\n/w/src/f3.ogg\n' > ez/list.m3u
+cat > ez/rip.sh <<'SH'
+set -e
+cd /w/src
+sox -n -b 16 -e signed -r 44100 -c 2 f1.wav synth 1.0 sine 440 sine 550 gain -6
+sox -n -b 16 -e signed -r 48000 -c 2 f2.wav synth 1.2345 sine 880 sine 660 gain -6
+sox -n -b 16 -e signed -r 32000 -c 2 f3.wav synth 0.777 sine 220 sine 990 gain -6
+for t in f1 f2 f3; do oggenc -Q -q 0 -o $t.ogg $t.wav; done
+cd /w
+icecast2 -c /w/icecast.xml & ice=$!
+sleep 1
+ezstream -c /w/ez.xml > /w/log/ez.log 2>&1 &
+sleep 0.15
+curl -s -o /w/rips/rip.ogg http://127.0.0.1:8000/ez.ogg & rec=$!
+sleep 6
+kill $rec; sleep 0.3; kill $ice; wait
+SH
+docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/ez":/w -w /w waxflow-sweep:26.04 bash /w/rip.sh
+cp ez/rips/rip.ogg chained-ezstream-rates.ogg && rm -rf ez
+
+rm -f yt-*.webm cp-src*.wav cp.mp3 cp.opus gst-src.wav splt-src.* fdk-src.wav he?.aac s48.wav hls.m3u8 ls?.wav ls-*.liq \
+	ls-reopen-*.opus oga-src.wav wmf-src.wav wmf.wma cover-src.m4a cover.jpg cut-src.* tail-src.* pipe-src.*
+rm -rf splt

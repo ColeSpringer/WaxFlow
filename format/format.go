@@ -251,9 +251,11 @@ func MeasureMedia(ctx context.Context, med Media) (int64, bool, error) {
 
 // MixedWidth is answered by a Media whose channels were conformed to its own
 // width from different ones: a concatenated timeline whose members are not all
-// as wide as the envelope. It is one bit rather than a member list because the
-// question a consumer asks is a yes or no, and it is a property of the samples
-// this Media delivers rather than of how it was assembled.
+// as wide as the envelope, and a chained Ogg file whose later links are not
+// all as wide as its first, once a read, its walk or a restored link table
+// has met one. It is one bit rather than a member list because the question a
+// consumer asks is a yes or no, and it is a property of the samples this
+// Media delivers rather than of how it was assembled.
 //
 // The consumer is a channel conversion. dsp/mix normalizes each output row over
 // every source column, so a fold applied to such a Media is not any member's
@@ -271,7 +273,9 @@ type MixedWidth interface {
 }
 
 // MediaMixedWidth asks MixedWidth of a Media that may not implement it. False
-// is the answer for anything opened from one file, which has one width.
+// is the answer for anything opened from one file, which has one width, but a
+// chained Ogg file whose read, walk or restored link table has met a link of
+// another width.
 func MediaMixedWidth(med Media) bool {
 	m, ok := med.(MixedWidth)
 	return ok && m.MixedWidth()

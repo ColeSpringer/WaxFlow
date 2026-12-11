@@ -2,10 +2,7 @@ package oracletest
 
 // Where both readers speak for a Matroska file, they agree on it: the format's
 // default channel count and rate, an MP3 track's codec and geometry, and the
-// length of a file cut short or holding junk between Segment children. A cut
-// file is the one place they part, by design: waxlabel reports the length
-// the Info Duration declares and warns that the audio is truncated, and the
-// native demuxer delivers the whole blocks that are there.
+// length of a file cut short or holding junk between Segment children.
 
 import (
 	"bytes"
@@ -125,10 +122,9 @@ func TestMKADefaultGeometryAgrees(t *testing.T) {
 }
 
 // TestMKADamagedLengthAgrees: a file with junk between clusters, or cut where
-// its Cues begin, still holds every block, so the native read delivers the
-// length waxlabel reports, to the millisecond. A file cut inside a cluster
-// delivers the whole blocks before the cut, short of what waxlabel reports,
-// and waxlabel says the audio is truncated.
+// its Cues begin, still holds every block, and one cut inside a cluster holds
+// the whole blocks before the cut. The native read delivers the samples
+// waxlabel counts, and waxlabel says what the damage is.
 func TestMKADamagedLengthAgrees(t *testing.T) {
 	sized := pcmMKA(t, true)
 	streamed := pcmMKA(t, false)
@@ -144,14 +140,13 @@ func TestMKADamagedLengthAgrees(t *testing.T) {
 	cues := bytes.LastIndex(sized, mkaCuesID)
 
 	for _, tc := range []struct {
-		name  string
-		raw   []byte
-		whole bool
-		code  waxlabel.WarningCode
+		name string
+		raw  []byte
+		code waxlabel.WarningCode
 	}{
-		{"junk between clusters", junked, true, waxlabel.WarnTrailingBytes},
-		{"cut where the Cues begin", sized[:cues], true, waxlabel.WarnTruncatedAudio},
-		{"cut inside a cluster", sized[:len(sized)/2], false, waxlabel.WarnTruncatedAudio},
+		{"junk between clusters", junked, waxlabel.WarnTrailingBytes},
+		{"cut where the Cues begin", sized[:cues], waxlabel.WarnTruncatedAudio},
+		{"cut inside a cluster", sized[:len(sized)/2], waxlabel.WarnTruncatedAudio},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native, n, warnings := nativeRun(t, tc.raw)
@@ -162,13 +157,8 @@ func TestMKADamagedLengthAgrees(t *testing.T) {
 			if !warned {
 				t.Errorf("waxlabel did not warn %v", tc.code)
 			}
-			ms := time.Duration(n) * time.Second / time.Duration(native.Fmt.Rate)
-			diff := (wl.Duration - ms).Abs()
-			switch {
-			case tc.whole && diff > time.Millisecond:
-				t.Errorf("native delivered %d samples (%v), waxlabel reports %v", n, ms, wl.Duration)
-			case !tc.whole && wl.Duration-ms < 100*time.Millisecond:
-				t.Errorf("native delivered %d samples (%v) of a file cut in half, waxlabel reports %v", n, ms, wl.Duration)
+			if int64(wl.TotalSamples) != n {
+				t.Errorf("native delivered %d samples of %d Hz, waxlabel counts %d", n, native.Fmt.Rate, wl.TotalSamples)
 			}
 		})
 	}

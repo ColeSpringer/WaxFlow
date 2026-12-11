@@ -32,7 +32,7 @@ var (
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every MP4 track. Bump it for a change that makes the demuxer deliver
 // other samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "mp4-demux-5"
+const DemuxerVersion = "mp4-demux-6"
 
 // Chapter is one parsed chapter marker, timed in the movie timeline. It
 // aliases the container-level type so demuxer chapters feed muxer options
@@ -109,6 +109,10 @@ type Demuxer struct {
 	// fragSlack is how far under the edit list's length the fragments may
 	// end and still hold all it states: the rounding of a coarse duration.
 	fragSlack int64
+	// fragLead is what an Opus track's first fragment sample decodes past the
+	// duration it is timed at, counted in ahead of every instant after
+	// fragLeadAt, where that sample begins in ticks (opusLead).
+	fragLead, fragLeadAt int64
 	// fragTicks is where the fragment in flight begins on the media's own tick
 	// timeline, which is the unit a tfdt states. It exists for the fragments
 	// that carry none: their position is the sum of every prior sample's raw
@@ -185,16 +189,29 @@ func (d *Demuxer) parse() error {
 	var moov []byte
 	sawFtyp := false
 	off := int64(0)
+	var cut error // why the moov's whole boxes are all there is of it
+	cutAt := int64(0)
 	for off < d.size {
 		b, err := d.readBox(off, d.size)
 		if err != nil {
 			// A damaged top-level chain is unrecoverable: unlike a page
 			// stream there is no resync, so stop where we are. If moov was
-			// already found, use it; otherwise report the damage.
+			// already found, use it; otherwise report the damage, unless it
+			// is a moov the source ends inside, whose whole boxes may still
+			// hold the movie (readCutMoov).
 			if moov != nil {
 				break
 			}
-			return err
+			whole, rerr := d.readCutMoov(off)
+			if rerr != nil {
+				return rerr
+			}
+			if whole == nil {
+				return err
+			}
+			moov, cut, cutAt = whole, err, off
+			d.fragStart = d.size
+			break
 		}
 		switch b.typ {
 		case "ftyp":
@@ -229,12 +246,30 @@ func (d *Demuxer) parse() error {
 	if moov == nil {
 		return malformed("no moov box")
 	}
-
 	tracks, err := d.parseMoov(moov)
-	if err != nil {
-		return err
+	if err == nil {
+		err = d.selectAudio(tracks)
 	}
-	return d.selectAudio(tracks)
+	if cut != nil {
+		// What the cut left is not a movie this opens: the cut is the answer,
+		// unless the source failed, which is its own. A moov cut in its sound
+		// track's tables is refused as it always was.
+		switch waxerr.CodeOf(err) {
+		case waxerr.CodeMalformedInput, waxerr.CodeUnsupportedFormat:
+			return cut
+		}
+		// Nor is one whose samples all lie past the cut: a faststart file's
+		// mdat follows its moov, so a download cut in the moov's cover holds
+		// none of the audio.
+		if err == nil && d.sel.st.total == 0 {
+			return cut
+		}
+		// One that opens is damage, as a file cut short in its samples is.
+		if err == nil {
+			err = d.warn(cutAt, "moov at %d runs past the end of the file; reading the boxes it holds whole", d.log.At(cutAt))
+		}
+	}
+	return err
 }
 
 // readBrands records the ftyp major and compatible brands, for diagnostics.
@@ -361,7 +396,14 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		return unsupported("no audio track")
 	}
 	d.sel = sel
-	d.moofHeads = moofHeads{} // the selection is made; the heads have served
+	if sel.implicitHE {
+		d.probeImplicitHE(sel)
+	}
+	lead, leadAt, err := d.opusLead(sel)
+	if err != nil {
+		return err
+	}
+	d.moofHeads = moofHeads{} // the open's looks at the fragments are over
 	if sel.note != "" {
 		d.note(0, "%s", sel.note)
 	}
@@ -390,6 +432,12 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		// documents that.)
 		d.seekPreroll = aac.HESeekPreroll
 	}
+	if sel.codec == codec.Opus {
+		// The 80 ms RFC 7845 asks for, as the ogg and mka demuxers land: a
+		// decoder started cold at the target's own packet takes thousands of
+		// samples to come near the linear decode.
+		d.seekPreroll = opus.SeekPreroll
+	}
 	if sel.codec == codec.MP3 {
 		// Layer III frames are not independently decodable, whatever the
 		// sample table says by carrying no stss: the filterbank keeps IMDCT
@@ -403,10 +451,14 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		d.mp3Overhead = mp3FrameOverhead(sel.fmt)
 	}
 
+	if d.fragmented {
+		d.fragLead, d.fragLeadAt = lead, leadAt
+	} else {
+		sel.st.stretchFirst(lead)
+	}
 	// After the format is settled, which an MP3 frame's length follows. A
 	// fragmented movie's last sample is in its last fragment, so its trim
 	// waits for Walk (TrimsUnread below).
-	var err error
 	if sel.st.lastTrim, err = d.tableTrim(sel); err != nil {
 		return err
 	}
@@ -931,24 +983,19 @@ func (d *Demuxer) moofHead(i int) (moofHead, bool) {
 // another track's. The read is past the window the packets are read
 // through, so a miss costs the read path nothing.
 func (d *Demuxer) firstFragmentHead(t *track) []byte {
-	for i := 0; ; i++ {
-		h, ok := d.moofHead(i)
-		if !ok {
-			return nil
-		}
-		if !h.holds(t.id) {
-			continue
-		}
-		off, size, ok := h.firstSample(t.id, d.trexes)
-		if !ok || size < mp3.HeaderLen || off < 0 || off > d.size-mp3.HeaderLen {
-			return nil
-		}
-		head := make([]byte, mp3.HeaderLen)
-		if container.ReadFull(d.src, head, off) != nil {
-			return nil
-		}
-		return head
+	run, ok := d.firstFragmentRun(t, 1)
+	if !ok {
+		return nil
 	}
+	off, size := run.samples[0].off, run.samples[0].size
+	if size < mp3.HeaderLen || off < 0 || off > d.size-mp3.HeaderLen {
+		return nil
+	}
+	head := make([]byte, mp3.HeaderLen)
+	if container.ReadFull(d.src, head, off) != nil {
+		return nil
+	}
+	return head
 }
 
 // readMoofHead indexes the trafs the head of a moof's payload holds, buf,
@@ -1015,12 +1062,32 @@ func (h moofHead) holds(id int) bool {
 // trun does not lie whole inside the head, and when the traf is based on
 // data the head cannot place.
 func (h moofHead) firstSample(id int, trexes []trexDefaults) (off int64, size uint32, ok bool) {
-	tr, held := h.traf(id)
-	if !held {
+	run, ok := h.firstRun(id, trexes, 1)
+	if !ok {
 		return 0, 0, false
 	}
+	return run.samples[0].off, run.samples[0].size, true
+}
+
+// headRun is the head of a track's first run as a moof head holds it: up to
+// the samples asked for, each placed, and the traf's base decode time where
+// a tfdt ahead of the run states one.
+type headRun struct {
+	samples   []fragSampleInfo
+	start     int64
+	haveStart bool
+}
+
+// firstRun places up to n of the first samples of the first run the head
+// holds for a track id, as many as the head holds whole. ok is false where
+// firstSample's is.
+func (h moofHead) firstRun(id int, trexes []trexDefaults, n int) (run headRun, ok bool) {
+	tr, held := h.traf(id)
+	if !held {
+		return headRun{}, false
+	}
 	trex := trexFor(trexes, id)
-	th := trafHead{size: trex.defaultSize}
+	th := trafHead{dur: trex.defaultDur, size: trex.defaultSize, flags: trex.defaultFlags}
 	sawTfhd := false
 	walkPrefix(tr.body, func(typ string, p []byte) bool {
 		switch typ {
@@ -1029,36 +1096,42 @@ func (h moofHead) firstSample(id int, trexes []trexDefaults) (off int64, size ui
 				return false
 			}
 			sawTfhd = true
+		case "tfdt":
+			var fi fragInfo
+			parseTfdt(&fi, p)
+			run.start, run.haveStart = fi.baseDecodeTime, fi.haveBaseTime
 		case "trun":
 			t, whole := parseTrunHead(p)
 			if !sawTfhd || !whole || t.count == 0 {
 				return false
 			}
-			size = th.size
-			if t.flags&trunSize != 0 {
-				sizeAt := 0
-				if t.flags&trunDuration != 0 {
-					sizeAt = 4
-				}
-				if len(t.entries) < sizeAt+4 {
-					return false
-				}
-				size = be32(t.entries[sizeAt:])
-			}
 			base, known := th.dataBase(tr.chain)
 			if !known {
 				return false
 			}
-			off = base
+			at := base
 			if t.flags&trunDataOffset != 0 {
-				off = satmath.Add(base, int64(t.dataOff))
+				at = satmath.Add(base, int64(t.dataOff))
 			}
-			ok = true
+			el := t.entryLen()
+			for i := 0; i < n && uint32(i) < t.count && (i+1)*el <= len(t.entries); i++ {
+				e := t.entries[i*el:]
+				dur, size := th.dur, th.size
+				if t.flags&trunDuration != 0 {
+					dur, e = be32(e), e[4:]
+				}
+				if t.flags&trunSize != 0 {
+					size = be32(e)
+				}
+				run.samples = append(run.samples, fragSampleInfo{off: at, dur: dur, size: size})
+				at = satmath.Add(at, int64(size))
+			}
+			ok = len(run.samples) > 0
 			return false
 		}
 		return true
 	})
-	return off, size, ok
+	return run, ok
 }
 
 // walkPrefix calls fn for each child box of a buffer that may be cut off,

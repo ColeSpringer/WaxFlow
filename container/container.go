@@ -331,6 +331,17 @@ type Track struct {
 	// sees one states 1 until Walk counts them. The copy and cut rungs
 	// decline a track with any.
 	Chained int
+	// LinkWidthsDiffer says a walk, a read to the end or a restored link table
+	// of a chained file (Chained) met a link whose channel count is not its
+	// first link's.
+	// Such a link plays converted to the first link's width, so converting
+	// the track's width, or a timeline normalizing it, is not each link's own
+	// conversion, which a plan and a run refuse alike. It is false until a
+	// walk says so, so a run still asks a chain that reaches it unwalked.
+	LinkWidthsDiffer bool
+	// LinkWidthsKnown says the pass that set LinkWidthsDiffer met every link,
+	// so its false means one width. A span keeps both from its source.
+	LinkWidthsKnown bool
 }
 
 // PacketTrim is one trim inside a run: a Packet.Padding on a packet audio
@@ -436,7 +447,11 @@ type Packet struct {
 	Lost int64
 	// Config is the codec configuration of the chained stream (Track.Chained)
 	// this packet is the first delivered from, from which a reader builds its
-	// decoder afresh; nil otherwise. Borrowed, like Data.
+	// decoder afresh; nil otherwise. Borrowed, like Data. A chained stream of
+	// another rate than the track's plays converted to it: its packets' PTS
+	// and Lost are on the track's timeline, and their Dur, Skip and Padding
+	// are its own samples, so the arithmetic above does not hold for its
+	// packets, and a reader places them by PTS.
 	Config []byte
 	codec.Packet
 }

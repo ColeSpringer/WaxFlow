@@ -50,6 +50,31 @@ type StreamInfo struct {
 	MD5 [16]byte
 }
 
+// Unclaimed reports a total that claims no length: 0, or a piped WAV's size
+// that an encoder writing to a pipe stated and never came back to correct.
+// Such a WAV fills its data size with all ones or near it (0xFFFFFFFF from
+// ffmpeg, 0x7FFFFFFE from lame, 0x7FFFF000 from sox), and the header it
+// leaves unfinished has no MD5 and no minimum frame size. An unfinished
+// header's other totals are true: the encoder read them off a file before it
+// began, and a long recording's is no nearer either size than its own length.
+func (si StreamInfo) Unclaimed() bool {
+	if si.Samples == 0 {
+		return true
+	}
+	if si.MinFrame != 0 || si.MD5 != [16]byte{} {
+		return false
+	}
+	pcm := si.Samples * int64(si.Channels) * int64((si.Bits+7)/8)
+	return nearSize(pcm, 1<<32-1) || nearSize(pcm, 1<<31-1)
+}
+
+// nearSize reports whether n bytes lie within a WAV header's slack of a size
+// field's all-ones value.
+func nearSize(n, allOnes int64) bool {
+	const slack = 1 << 16
+	return n >= allOnes-slack && n <= allOnes+slack
+}
+
 // malformed reports bytes that deviate from this format: truncated,
 // inconsistent, or out of range. See [waxerr.Malformed] for the rule that
 // divides it from unsupported.

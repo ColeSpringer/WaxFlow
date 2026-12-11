@@ -216,13 +216,14 @@ func (e *Engine) analyzeMedia(ctx context.Context, med format.Media, opts Analyz
 	var matrix *mix.Matrix
 	var scratch *audio.Buffer
 	var dstV [][]float32
+	// Before mix.For, since the refusal is about the samples rather than the
+	// layouts: a member placed into a wider envelope has no fold of its own,
+	// and a timeline converting a member chain of several widths is refused
+	// whatever count is asked (ADR-0010).
+	if err := refuseMixedWidthConversion(ctx, med, track, opts.Channels); err != nil {
+		return nil, nil, err
+	}
 	if opts.Channels != 0 && opts.Channels != f.Channels {
-		// Before mix.For, since the refusal is about the samples rather than
-		// the layouts: a member placed into a wider envelope has no fold of
-		// its own (ADR-0010).
-		if err := refuseMixedWidthConversion(med, f, opts.Channels); err != nil {
-			return nil, nil, err
-		}
 		// An unmasked source takes its count's default layout, as mixStage
 		// does (dsp.go), so the fold's inputs are the encode's.
 		srcLayout := f.Layout

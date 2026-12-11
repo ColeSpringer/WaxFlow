@@ -10,5 +10,5 @@ var (
 // returns.
 const LegacyUncarried = legacyUncarried
 
-// StampConflict exposes the conflicting-families classifier to label_test.
+// StampConflict exposes the ENCODER-conflict classifier to label_test.
 var StampConflict = stampConflict

@@ -1,6 +1,7 @@
 package mka
 
 import (
+	"bytes"
 	"encoding/binary"
 
 	"github.com/colespringer/waxflow/container"
@@ -267,6 +268,16 @@ func isClusterChild(id uint32) bool {
 		return true
 	}
 	return false
+}
+
+// ebmlString reads a String or UTF-8 element's value, which ends at its first
+// NUL octet (RFC 8794, section 13). GStreamer's muxers write one after every
+// string.
+func ebmlString(data []byte) string {
+	if i := bytes.IndexByte(data, 0); i >= 0 {
+		data = data[:i]
+	}
+	return string(data)
 }
 
 // walkElements iterates the child elements packed in buf, calling fn with each

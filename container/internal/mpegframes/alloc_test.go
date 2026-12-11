@@ -5,8 +5,10 @@ package mpegframes
 import (
 	"context"
 	"runtime"
+	"slices"
 	"testing"
 
+	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 )
 
@@ -44,5 +46,28 @@ func TestMeasurePassAllocatesOneWindow(t *testing.T) {
 	}
 	if mallocs := after.Mallocs - before.Mallocs; mallocs > windows/2 {
 		t.Errorf("a landing over %d windows made %d allocations, want fewer than one per window", windows, mallocs)
+	}
+}
+
+// TestAJoinWalkHoldsOneWindow: telling frames joined behind a stream of
+// varying frame sizes from its own walks that stream's frames once, and the
+// window slides behind the walk, so a long first chapter costs a window of
+// memory, not its own size.
+func TestAJoinWalkHoldsOneWindow(t *testing.T) {
+	const n = 16000 // about 7 MB of first stream, dozens of windows
+	data := slices.Concat(variedStream(n, n, 576, 1000), frames(4))
+	var o walkOpts
+	w := New(container.BytesSource(data), int64(len(data)), o.bare())
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	tag, _, err := w.Begin(0)
+	runtime.ReadMemStats(&after)
+	if err != nil || !tag.Joined {
+		t.Fatalf("Begin: joined %v, %v; want the frames behind the stream taken for a join", tag.Joined, err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4*srcwin.Chunk {
+		t.Errorf("the walk over a %d-byte stream allocated %d bytes, want no more than %d", len(data), grew, 4*srcwin.Chunk)
 	}
 }

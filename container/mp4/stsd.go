@@ -326,6 +326,7 @@ func (d *Demuxer) setMP4A(t *track, children []byte, rate, channels int) error {
 	t.codecConfig = append([]byte(nil), asc...)
 	t.fmt = f
 	t.perAU = int64(cfg.OutputSamplesPerAU())
+	t.implicitHE = implicitHE(cfg)
 	return nil
 }
 

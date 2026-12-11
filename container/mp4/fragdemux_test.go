@@ -286,31 +286,37 @@ func TestFragmentedBareSegment(t *testing.T) {
 }
 
 // TestFragmentedSeek checks that seeking a fragmented stream lands on the
-// fragment at or before the target decode time.
+// fragment at or before the target decode time less the decoder's pre-roll
+// (an Opus track's 80 ms), and at the first one for a target inside the
+// pre-roll.
 func TestFragmentedSeek(t *testing.T) {
 	track, pkts := opusTrackFor(312, 12*960-312, 12)
 	const segSamp = 4 * 960 // 3 fragments of 4 packets each
 	init, media := segmentize(t, track, pkts, segSamp)
 	file := append(append([]byte(nil), init...), media...)
-	d, err := NewDemuxer(container.BytesSource(file), nil)
-	if err != nil {
-		t.Fatalf("NewDemuxer: %v", err)
-	}
-	// Target inside the second fragment (decode time 4*960..8*960); landing
-	// should be the second fragment's base decode time.
-	landed, err := d.SeekSample(context.Background(), 0, 5*960)
-	if err != nil {
-		t.Fatalf("SeekSample: %v", err)
-	}
-	if landed != segSamp {
-		t.Errorf("landed at %d, want %d (second fragment base)", landed, segSamp)
-	}
-	var pkt container.Packet
-	if err := d.ReadPacket(&pkt); err != nil {
-		t.Fatalf("ReadPacket after seek: %v", err)
-	}
-	if pkt.PTS != segSamp {
-		t.Errorf("first packet after seek PTS = %d, want %d", pkt.PTS, segSamp)
+	for _, tc := range []struct{ target, want int64 }{
+		{5 * 960, 0},           // the pre-roll reaches into the first fragment
+		{2 * segSamp, segSamp}, // and here to the second's first sample exactly
+		{12*960 - 1, segSamp},  // the last sample less it is inside the second
+	} {
+		d, err := NewDemuxer(container.BytesSource(file), nil)
+		if err != nil {
+			t.Fatalf("NewDemuxer: %v", err)
+		}
+		landed, err := d.SeekSample(context.Background(), 0, tc.target)
+		if err != nil {
+			t.Fatalf("SeekSample: %v", err)
+		}
+		if landed != tc.want {
+			t.Errorf("seek to %d landed at %d, want %d", tc.target, landed, tc.want)
+		}
+		var pkt container.Packet
+		if err := d.ReadPacket(&pkt); err != nil {
+			t.Fatalf("ReadPacket after seek: %v", err)
+		}
+		if pkt.PTS != tc.want {
+			t.Errorf("seek to %d: first packet after it at %d, want %d", tc.target, pkt.PTS, tc.want)
+		}
 	}
 }
 

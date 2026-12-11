@@ -329,8 +329,9 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 	// Bound the declared count by what the payload can hold, the way riff
 	// bounds its fact chunk: the smallest compliant frame puts a ceiling on
 	// the run at O(1), and a count above it is one the bytes are not
-	// describing. Clearing it takes the trims with it: the frame is not
-	// describing this stream.
+	// describing. The padding goes with it, since a stream cut that short
+	// holds none of its end. The delay is still the encoder's, as on a file
+	// cut later, and a bare stream keeps it (statedJoined).
 	lone := tag
 	if hasTag {
 		if room := w.w.DataEnd() - first; tag.Frames > MaxFrames(room) {
@@ -338,7 +339,7 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 				tag.Frames, room); err != nil {
 				return none, false, err
 			}
-			tag.Frames, tag.Delay, tag.Padding = 0, -1, -1
+			tag.Frames, tag.Padding = 0, -1
 		}
 		lone = tag
 		if w.opts.Joined {
@@ -421,17 +422,17 @@ func (w *Walker) peel(floor int64) error {
 // as, and the end padding is the last stream's. Where one does not, nothing
 // says where the run ends: the count and the padding are dropped. So it is
 // where a count, or the sum, is more than the bytes behind it can hold,
-// which is reported as it is for a lone stream, and the trims go with that
-// count. A count that ends on no such frame is merely a count, and tag comes
-// back as it was.
+// which is reported as it is for a lone stream, and as there the padding goes
+// with that count and the delay stays. A count that ends on no such frame is
+// merely a count, and tag comes back as it was.
 //
 // Each join is recorded where the joined stream's first frame begins, with
 // its metadata frame (chain), so the walk opens a stream there and the head
 // states the trims the join takes (statedJoined).
 //
-// Every frame of a constant-bitrate stream has a frame behind it, so a count
-// that lands on one is a join only where something says the stream ends
-// there: tags, a metadata frame, or its own frame count (countsAgree).
+// Every frame of a stream but its last has a frame behind it, so a count that
+// lands on one is a join only where something says the stream ends there:
+// tags, a metadata frame, or its own frame count (countsAgree).
 func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo) (VBRInfo, error) {
 	out, open, summed := tag, false, int64(1)
 	var refused, failed error
@@ -459,10 +460,10 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 			// and what the whole run's can.
 			if room := w.w.DataEnd() - next - size; t.Frames > MaxFrames(room) {
 				refused = w.warn(next, "the metadata frame declares %d frames, more than %d bytes can hold; ignored", t.Frames, room)
-				t.Frames, t.Delay, t.Padding = 0, -1, -1
+				t.Frames, t.Padding = 0, -1
 			} else if sum, room := out.Frames+1+t.Frames, w.w.DataEnd()-first; out.Frames > 0 && t.Frames > 0 && sum > MaxFrames(room) {
 				refused = w.warn(next, "the joined metadata frames declare %d frames, more than %d bytes can hold; ignored", sum, room)
-				t.Frames, t.Delay, t.Padding = 0, -1, -1
+				t.Frames, t.Padding = 0, -1
 			}
 			w.chain = append(w.chain, chainJoin{off: next, head: meta, info: t})
 			if i == maxJoins || t.Frames <= 0 || t.Bytes <= 0 || out.Frames <= 0 || refused != nil {
@@ -501,8 +502,8 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 // its byte count does, at end: the bytes from first are what frames frames
 // at unit's bit rate take, or one frame fewer for an encoder that counts its
 // metadata frame. No frame count is nothing to disagree with. A stream of
-// varying frame sizes does not agree, and only a walk could say it does, so
-// with only frames behind its count it is left as that count says.
+// varying frame sizes agrees where its frames, walked, are that many
+// (framesAgree).
 //
 // An encoder holds a bit rate by padding some frames a byte, so a run of
 // frames is within a byte of their count times the average frame; a window
@@ -543,7 +544,29 @@ func (w *Walker) countsAgree(first, end int64, unit mp3.Header, free, frames int
 			}
 		}
 	}
-	return false
+	return w.framesAgree(first, end, unit, frames)
+}
+
+// framesAgree reports whether frames frames kin to unit, or one fewer, run
+// from first to exactly end. It reads no more of them than the count, through
+// the window the caller set aside, trimming behind itself, so the walk costs
+// a read per window and holds one whatever the stream's length.
+func (w *Walker) framesAgree(first, end int64, unit mp3.Header, frames int64) bool {
+	var n int64
+	for at := first; at < end; n++ {
+		if n == frames {
+			return false
+		}
+		w.w.Trim(at)
+		h, err := mp3.ParseHeader(w.w.BytesAt(at, mp3.HeaderLen))
+		if err != nil || !unit.Kin(h) || h.Size() == 0 {
+			return false
+		}
+		if at += int64(h.Size()); at > end {
+			return false
+		}
+	}
+	return n > 0 && n >= frames-1
 }
 
 // opensAt reports the frame a joined stream opens with at off, or behind the

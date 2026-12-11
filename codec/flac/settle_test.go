@@ -93,3 +93,63 @@ func TestSettle(t *testing.T) {
 		})
 	}
 }
+
+// TestSettleUnclaimed: an encoder writing to a pipe never finishes its
+// STREAMINFO (no MD5, no minimum frame size). Reading a piped WAV it states
+// that WAV's all-ones size, or one near it: 0x3FFFFFFF samples of ffmpeg's
+// stereo 16-bit, 0x1FFFFFFF of lame's, 0x1FFFFC00 of sox's. That claims
+// nothing: the frames settle the length with a note. A total it read off a
+// file is true and still a claim, three and a half hours' too, as is any
+// total of a finished header.
+func TestSettleUnclaimed(t *testing.T) {
+	header := func(total int64, minFrame int, md5 bool) []byte {
+		si := testStreamInfo
+		si.Samples, si.MinFrame = total, minFrame
+		if md5 {
+			si.MD5[0] = 1
+		}
+		b, err := si.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, tc := range []struct {
+		name          string
+		raw           []byte
+		span, samples int64
+		note, damage  string
+		truncated     int64
+	}{
+		{"a pipe's total of 0", header(0, 0, false), 5000, 5000, "", "", 0},
+		{"ffmpeg's piped WAV", header(1073741823, 0, false), 22050, 22050, "never corrected", "", 0},
+		{"lame's piped WAV", header(536870911, 0, false), 22050, 22050, "never corrected", "", 0},
+		{"sox's piped WAV", header(536869888, 0, false), 22050, 22050, "never corrected", "", 0},
+		{"a true total of 3.5 hours, cut short", header(555660000, 0, false), 333396000, 333396000, "", "frames end at 333396000", 222264000},
+		{"a true total of 3.5 hours, nothing found", header(555660000, 0, false), -1, 555660000, "", "", 0},
+		{"a piped WAV, nothing found", header(1073741823, 0, false), -1, -1, "", "", 0},
+		{"a true total, cut short", header(5000, 0, false), 4000, 4000, "", "frames end at 4000", 1000},
+		{"a true total, whole", header(5000, 0, false), 5000, 5000, "", "", 0},
+		{"a finished header's large total", header(1073741823, 14, false), 22050, 22050, "", "frames end at 22050", 1073741823 - 22050},
+		{"a finished header's large total, by its MD5", header(1073741823, 0, true), 22050, 22050, "", "frames end at 22050", 1073741823 - 22050},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := flac.Settle(tc.raw, 0, tc.span)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Samples != tc.samples || st.Measured != (tc.span >= 0) {
+				t.Errorf("%d samples (measured %v), want %d", st.Samples, st.Measured, tc.samples)
+			}
+			if got := strings.Join(st.Notes, "; "); (got == "") != (tc.note == "") || !strings.Contains(got, tc.note) {
+				t.Errorf("notes %q, want one naming %q", st.Notes, tc.note)
+			}
+			if (st.Damage == "") != (tc.damage == "") || !strings.Contains(st.Damage, tc.damage) {
+				t.Errorf("damage %q, want %q", st.Damage, tc.damage)
+			}
+			if st.Truncated != tc.truncated {
+				t.Errorf("truncated by %d samples, want %d", st.Truncated, tc.truncated)
+			}
+		})
+	}
+}

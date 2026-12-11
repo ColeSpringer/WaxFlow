@@ -27,6 +27,10 @@ type track struct {
 	// elsewhere; it is what distinguishes a doubled timeline from the
 	// codec ID alone, which spans both shapes.
 	perAU int64
+	// implicitHE marks an AAC config that leaves HE-AAC to the access units to
+	// signal (implicitHE in heprobe.go), which selectAudio reads before the
+	// track's rate, and so its timeline, is settled.
+	implicitHE bool
 	// preSkip is an Opus track's dOps PreSkip: the decoder output to discard
 	// at the start, which an edit list's media_time restates. 0 elsewhere.
 	preSkip int64

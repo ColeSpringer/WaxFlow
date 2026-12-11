@@ -70,6 +70,14 @@ type media struct {
 	delay  int64
 	skip   int64
 	rawEnd int64
+
+	// conv converts the samples of a chained stream whose format is not
+	// the track's to the track's (container.Packet.Config), nil while the
+	// stream read is in the track's format. own collects a packet's samples
+	// in the stream's format for it.
+	conv  *conformer
+	own   *audio.Buffer
+	ownFn func(*audio.Buffer) error
 }
 
 func newMedia(info *Info, demux container.Demuxer) (Media, error) {
@@ -83,7 +91,7 @@ func newMedia(info *Info, demux container.Demuxer) (Media, error) {
 	}
 	m := &media{info: info, demux: demux, track: track, decoder: dec,
 		delay: track.Delay, skip: track.Delay, rawEnd: rawEndFor(track)}
-	m.stashFn = m.stash
+	m.stashFn, m.ownFn = m.stash, m.collect
 	if s, ok := demux.(container.Seeker); ok {
 		m.seeker = s
 	}
@@ -182,8 +190,9 @@ func (m *media) adoptLength() {
 		m.track.MidPadding, m.track.MidTrims = t.MidPadding, t.MidTrims
 		m.track.TrimsUnread = t.TrimsUnread
 		// A walk counts the streams chained on behind the first, which an
-		// open that saw no more than one could not.
-		m.track.Chained = t.Chained
+		// open that saw no more than one could not, and says whether their
+		// widths differ.
+		m.track.Chained, m.track.LinkWidthsDiffer, m.track.LinkWidthsKnown = t.Chained, t.LinkWidthsDiffer, t.LinkWidthsKnown
 		m.track.SamplesExact = t.SamplesExact
 		m.track.SamplesAdvisory = t.SamplesAdvisory
 		// Frames of the free format the walk met behind the head, which no
@@ -206,6 +215,14 @@ func (m *media) adoptLength() {
 // what puts the measurement on this Media, and costs nothing then.
 func (m *media) Walked() bool {
 	return m.walker == nil || m.walker.Walked()
+}
+
+// MixedWidth implements MixedWidth from the demuxer's own answer, which a
+// chained Ogg file gives once a read or its walk has met a link of another
+// width than its first; every other demuxer has none and answers false.
+func (m *media) MixedWidth() bool {
+	w, ok := m.demux.(MixedWidth)
+	return ok && w.MixedWidth()
 }
 
 // MeasureSamples implements Measurer from the demuxer's container.Measurer.
@@ -239,6 +256,9 @@ func (m *media) Close() error {
 	m.closed = true
 	audio.Put(m.carry)
 	m.carry = nil
+	m.conv.release()
+	audio.Put(m.own)
+	m.conv, m.own = nil, nil
 	if r, ok := m.decoder.(codec.Releaser); ok {
 		r.Release()
 	}
@@ -453,6 +473,10 @@ func (m *media) land(ctx context.Context, at int64) (int64, error) {
 	}
 	m.eof = false
 	m.skip = 0 // the pre-roll subsumes any front trim still owed
+	if m.conv != nil {
+		// The conversion starts afresh with the decode.
+		m.conv.restart()
+	}
 	return landed, nil
 }
 
@@ -543,6 +567,9 @@ func (m *media) fill(dst *audio.Buffer) error {
 			m.eof = true
 			// Drain output belongs to no packet, so no per-packet trim
 			// applies to it; the raw-end cap is what bounds a flush.
+			if m.conv != nil {
+				return m.drainConverted()
+			}
 			return m.decoder.Drain(m.stashFn)
 		}
 		if err != nil {
@@ -581,21 +608,102 @@ func (m *media) fill(dst *audio.Buffer) error {
 // is decoded by a decoder built afresh from that stream's configuration.
 func (m *media) decode(dst *audio.Buffer, pkt container.Packet) error {
 	if pkt.Config != nil {
-		t := m.track
-		t.CodecConfig = pkt.Config
-		dec, err := newDecoder(t)
-		if err != nil {
+		if err := m.chained(pkt.Config); err != nil {
 			return err
 		}
-		if r, ok := m.decoder.(codec.Releaser); ok {
-			r.Release()
-		}
-		m.decoder = dec
+	}
+	if m.conv != nil {
+		return m.decodeConverted(pkt)
 	}
 	if pkt.Padding <= 0 && pkt.Skip <= 0 {
 		return m.decoder.Decode(pkt.Data, m.stashFn)
 	}
 	return m.decodeTrimmed(dst, pkt)
+}
+
+// chained builds the decoder of the chained stream cfg configures. A stream
+// in another format than the track's, a later link of a chained Ogg file at
+// another rate or channel count, decodes in its own, and its samples pass
+// through a conversion to the track's that starts afresh with the stream.
+// The stream that ended hands on what its own conversion still holds.
+func (m *media) chained(cfg []byte) error {
+	if m.conv != nil {
+		if err := m.conv.drain(m.stashFn); err != nil {
+			return err
+		}
+	}
+	t := m.track
+	t.CodecConfig = cfg
+	var conv *conformer
+	if f, ok := streamFormat(t); ok && f != m.track.Fmt {
+		var err error
+		if conv, err = newConformer(f, m.track.Fmt); err != nil {
+			return err
+		}
+		t.Fmt = f
+	}
+	dec, err := newDecoder(t)
+	if err != nil {
+		conv.release()
+		return err
+	}
+	if r, ok := m.decoder.(codec.Releaser); ok {
+		r.Release()
+	}
+	m.conv.release()
+	m.decoder, m.conv = dec, conv
+	if conv != nil && (m.own == nil || m.own.Fmt != t.Fmt) {
+		audio.Put(m.own)
+		m.own = audio.Get(t.Fmt, audio.StandardChunk)
+	}
+	return nil
+}
+
+// decodeConverted decodes pkt of a chained stream in another format than
+// the track's. Its trims (container.Packet.Skip, container.Packet.Padding)
+// are the stream's own samples, so they come off before the conversion,
+// which then delivers the rest in the track's format.
+func (m *media) decodeConverted(pkt container.Packet) error {
+	m.own.N = 0
+	if err := m.decoder.Decode(pkt.Data, m.ownFn); err != nil {
+		return err
+	}
+	n := int64(m.own.N)
+	n -= min(max(pkt.Padding, 0), n)
+	return m.conv.push(m.own, int(min(max(pkt.Skip, 0), n)), int(n), m.stashFn)
+}
+
+// drainConverted ends a stream in another format than the track's at the
+// end of the read: the decoder's flush passes through the conversion, which
+// then makes its last samples.
+func (m *media) drainConverted() error {
+	m.own.N = 0
+	if err := m.decoder.Drain(m.ownFn); err != nil {
+		return err
+	}
+	if err := m.conv.push(m.own, 0, m.own.N, m.stashFn); err != nil {
+		return err
+	}
+	return m.conv.drain(m.stashFn)
+}
+
+// collect appends a decoder's samples to own, which grows to hold a
+// packet's.
+func (m *media) collect(b *audio.Buffer) error {
+	if b.Fmt != m.own.Fmt {
+		return waxerr.New(waxerr.CodeInternal,
+			fmt.Sprintf("format: decoder emitted %v for a %v stream", b.Fmt, m.own.Fmt))
+	}
+	if need := m.own.N + b.N; need > m.own.Cap() {
+		grown := audio.Get(m.own.Fmt, max(need, 2*m.own.Cap()))
+		audio.CopyFrames(grown, 0, m.own, 0, m.own.N)
+		grown.N = m.own.N
+		audio.Put(m.own)
+		m.own = grown
+	}
+	audio.CopyFrames(m.own, m.own.N, b, 0, b.N)
+	m.own.N += b.N
+	return nil
 }
 
 // silence delivers part of the silence a hole owes (container.Packet.Lost):

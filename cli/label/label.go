@@ -42,8 +42,8 @@ import (
 // content this transfer will not carry.
 //
 // WarnFragmented clears the bar because a fragmented MP4's tags read exactly:
-// what degrades is the duration and the essence digest, which Read does not
-// consume, and the refused write is one WaxFlow never asks for.
+// what degrades is the essence digest, which Read does not consume, and the
+// refused write is one WaxFlow never asks for.
 // WarnMultiplexedStream clears it the same way: the audio stream's tags read
 // exactly, and what else an Ogg file multiplexes (a Skeleton index, a video
 // stream) is the demuxer's track choice, as in any container of several
@@ -84,27 +84,14 @@ func machineKeyLint(w waxlabel.Warning) bool {
 		!slices.ContainsFunc(w.NativeNames, func(n string) bool { return !strings.HasPrefix(n, "iTun") })
 }
 
-// stampConflict spots a conflicting-families warning whose every conflict is
-// over ENCODER: ffmpeg's Matroska muxer writes the stamp at segment and at
-// track scope, Lavf beside Lavc, on every file it makes, and a file output
-// drops the stamp anyway (meta.WithoutEncoding). The warning names its key in
-// its message alone, so the families tell which keys are in conflict; a
-// legacy value the canonical tags lack is unselected too, and is no conflict.
-func stampConflict(w waxlabel.Warning, fams []waxlabel.FamilyValue) bool {
-	if w.Code != waxlabel.WarnConflictingFamilies {
-		return false
-	}
-	conflicts := false
-	for _, f := range fams {
-		if f.Selected || f.Legacy {
-			continue
-		}
-		if f.Key != tag.Encoder {
-			return false
-		}
-		conflicts = true
-	}
-	return conflicts
+// stampConflict spots a conflicting-families warning over ENCODER alone. A
+// stream copy keeps its source's encoder at track scope beside ffmpeg's Lavf
+// stamp at segment scope (`ffmpeg -c copy` of a LAME MP3 or an opusenc Opus
+// into Matroska), which the library reads as two conflicting values, and a
+// file output drops the stamp anyway (meta.WithoutEncoding).
+func stampConflict(w waxlabel.Warning) bool {
+	return w.Code == waxlabel.WarnConflictingFamilies && len(w.Keys) > 0 &&
+		!slices.ContainsFunc(w.Keys, func(k tag.Key) bool { return k != tag.Encoder })
 }
 
 // Mapper is the waxlabel-backed meta.Mapper.
@@ -142,9 +129,6 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	}
 	fams := doc.Families()
 	floored := legacyFloor(info.Tags, fams)
-	if vs := info.Tags[string(tag.Lyrics)]; len(vs) > 0 {
-		info.Tags[string(tag.Lyrics)] = unterminated(vs)
-	}
 	// LegacyContent copies every legacy picture, so it is read only where a
 	// legacy block holds something: content the tags do not show sets the
 	// opaque flag (a block of a cover alone lists no value), and a plain
@@ -177,7 +161,7 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	// start order, and these chapters take a demuxer's place.
 	container.SortChapters(info.Chapters)
 	for _, w := range doc.Warnings() {
-		if sourceLint[w.Code] || machineKeyLint(w) || stampConflict(w, fams) {
+		if sourceLint[w.Code] || machineKeyLint(w) || stampConflict(w) {
 			info.Notes = append(info.Notes, w.String())
 			continue
 		}
@@ -387,17 +371,6 @@ func sameNumber(a, b string) bool {
 	return x == y
 }
 
-// unterminated is vs, each without a trailing NUL. Every USLT frame mutagen
-// writes ends its text with its encoding's terminator, which the library
-// keeps in the lyrics (COMM reads clean), and /lyrics served it.
-func unterminated(vs []string) []string {
-	out := make([]string, len(vs))
-	for i, v := range vs {
-		out[i] = strings.TrimSuffix(v, "\x00")
-	}
-	return out
-}
-
 // textItems carries a source's COMMENT or LYRICS items, nil when none has a
 // description or a language to tell. filler is the language the source's
 // format writes for a text given none (ID3's "eng"): read back, it says
@@ -408,7 +381,6 @@ func textItems[T ~struct{ Text, Description, Language string }](items []T, fille
 	out := make([]meta.TextItem, len(items))
 	for i, it := range items {
 		out[i] = meta.TextItem(it)
-		out[i].Text = strings.TrimSuffix(out[i].Text, "\x00")
 		if filler != "" && strings.EqualFold(out[i].Language, filler) {
 			out[i].Language = ""
 		}

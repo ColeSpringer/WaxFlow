@@ -58,9 +58,10 @@ func NewDecoder(cfg Config, f audio.Format) (*Decoder, error) {
 	// One elementary Opus stream carries at most two channels; more requires
 	// multistream de-framing (RFC 7845 family 1 with several streams), which
 	// this decoder does not implement. The per-channel state below is sized
-	// for exactly this bound.
+	// for exactly this bound. Such a file is valid, so the refusal says this
+	// build does not cover it rather than that the input is damaged.
 	if cfg.Channels > 2 {
-		return nil, malformed("%d-channel Opus needs multistream decoding (mono and stereo only)", cfg.Channels)
+		return nil, unsupported("%d-channel Opus needs multistream decoding (mono and stereo only)", cfg.Channels)
 	}
 	d := &Decoder{
 		cfg:      cfg,

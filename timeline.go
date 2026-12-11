@@ -212,13 +212,14 @@ func SampleTime(n int64, rate int) time.Duration {
 }
 
 // SpanTrack is the track a Slice of track to [from, to) presents: the same
-// format and codec, the window's length, and no trims. It is a pure function
-// of the header, and Slice resolves its track through it, so a plan made
-// from a probed track and the run cannot disagree. to is exclusive; ToEnd
-// means to the end of track. A negative from, a to below ToEnd, a to before
-// from, and a from or to past a known track.Samples, exact or not, are
-// CodeInvalidRequest (ADR-0002). A bounded span's length is exact; a ToEnd
-// span keeps the source's length less from, and its claim about it.
+// format, codec and chained links, the window's length, and no trims. It is
+// a pure function of the header, and Slice resolves its track through it, so
+// a plan made from a probed track and the run cannot disagree. to is
+// exclusive; ToEnd means to the end of track. A negative from, a to below
+// ToEnd, a to before from, and a from or to past a known track.Samples,
+// exact or not, are CodeInvalidRequest (ADR-0002). A bounded span's length
+// is exact; a ToEnd span keeps the source's length less from, and its claim
+// about it.
 func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
 	switch {
 	case from < 0:
@@ -255,9 +256,12 @@ func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
 		out.Samples = total - from
 	}
 	// The Media delivered trimmed PCM, so a trim passed through would be cut
-	// twice; the mid-run trims and the chained streams describe packets, and
-	// a decoded view has none.
-	out.Delay, out.Padding, out.MidPadding, out.MidTrims, out.Chained = 0, 0, 0, nil, 0
+	// twice; the mid-run trims describe packets, and a decoded view has none.
+	// The chained count stays: the window's samples still come from those
+	// links (format.ConformVersions keys on it, and a conversion of its width
+	// asks the source, refuseMixedWidthConversion), while no copy rung plans
+	// from a span, only from its source's track.
+	out.Delay, out.Padding, out.MidPadding, out.MidTrims = 0, 0, 0, nil
 	out.TrimsUnread = false
 	// The source's codec is kept: it names the decoder revision in a plan's
 	// Versions.
@@ -820,11 +824,11 @@ func ConcatBoundaries(tracks []container.Track, opts ConcatOptions) ([]MemberBou
 	return bounds, env, nil
 }
 
-// mixedWidthConversion is the one predicate behind both halves of the width
-// rule (ADR-0010): Engine.TimelineChannels answers a count exactly when it
-// holds, and refuseMixedWidthConversion refuses exactly when it holds. It
-// holds when channels asks for a count other than env's over members that do
-// not all share env's.
+// mixedWidthConversion is the width rule (ADR-0010) for members of other
+// declared widths, read by TimelineChannels, the timeline plans and the run
+// alike: channels asks for a count other than env's over members that do not
+// all share env's. A member chain whose links differ in width is refused
+// wherever the timeline converts it (convertedChainMember, convertedChain).
 func mixedWidthConversion(members []container.Track, env audio.Format, channels int) bool {
 	if channels == 0 || channels == env.Channels {
 		return false
@@ -865,8 +869,11 @@ func CrossfadeSamples(tracks []container.Track, seconds float64) (int64, error) 
 // leave that zero. The engine answers because the width is a fact about the
 // output row. It is nonzero only when the delivered count differs from the
 // envelope's and some member's does too (mixedWidthConversion), so a queue
-// without the defect keeps its chain and its cache keys (ADR-0010). It logs
-// nothing; the run announces the fold. A plan error is returned as it is.
+// without the defect keeps its chain and its cache keys (ADR-0010). A member
+// chain whose links differ in width that the timeline at that width would
+// convert at all is refused, as its plans and run refuse it
+// (convertedChainMember). It logs nothing; the run announces the fold. A plan
+// error is returned as it is.
 func (e *Engine) TimelineChannels(tracks []container.Track, opts TranscodeOptions) (int, error) {
 	env, err := ConcatTrack(tracks, ConcatOptions{})
 	if err != nil {
@@ -876,10 +883,18 @@ func (e *Engine) TimelineChannels(tracks []container.Track, opts TranscodeOption
 	if err != nil {
 		return 0, err
 	}
-	if !mixedWidthConversion(tracks, env.Fmt, plan.Format.Channels) {
-		return 0, nil
+	width := 0
+	if mixedWidthConversion(tracks, env.Fmt, plan.Format.Channels) {
+		width = plan.Format.Channels
 	}
-	return plan.Format.Channels, nil
+	built := env.Fmt.Channels
+	if width != 0 {
+		built = width
+	}
+	if i, target := convertedChainMember(tracks, built, plan.Format.Channels); i >= 0 {
+		return 0, chainMemberRefusal(i, tracks[i].Fmt.Channels, target)
+	}
+	return width, nil
 }
 
 // ConcatOptionsFor is the ConcatOptions convention as one call: the options a
@@ -895,22 +910,127 @@ func (e *Engine) ConcatOptionsFor(tracks []container.Track, crossfade int64, opt
 	return ConcatOptions{Profile: opts.ResampleProfile, Crossfade: crossfade, Channels: ch}, nil
 }
 
-// refuseMixedWidthConversion refuses with CodeInvalidRequest a conversion to
-// channels of a Media whose samples were conformed from several widths
-// (format.MixedWidth, which a slice and every wrapper forward): dsp/mix's
-// fold of a placed member is not its own fold, and a widening moves a mono
-// member off the center (ADR-0010). A channels of 0 or of in's own count
-// converts nothing.
-func refuseMixedWidthConversion(med format.Media, in audio.Format, channels int) error {
-	if channels == 0 || channels == in.Channels || !format.MediaMixedWidth(med) {
+// refuseMixedWidthConversion refuses with CodeInvalidRequest converting to
+// channels a Media conformed from several widths (format.MixedWidth): a
+// timeline of members of other widths, or a chained source or span of one
+// whose links differ in width (ADR-0010). A timeline that converts such a
+// chain member at all is refused too (convertedChain). A chain whose track
+// does not know its widths is walked first (chainWidths).
+func refuseMixedWidthConversion(ctx context.Context, med format.Media, in container.Track, channels int) error {
+	c, timeline := med.(*concat)
+	if timeline {
+		member, target, err := c.convertedChain(ctx, channels)
+		if err != nil {
+			return err
+		}
+		if member >= 0 {
+			return chainMemberRefusal(member, c.tracks[member].Fmt.Channels, target)
+		}
+	}
+	if channels == 0 || channels == in.Fmt.Channels {
 		return nil
+	}
+	var mixed bool
+	var err error
+	switch {
+	case in.Chained > 0 && in.LinkWidthsKnown:
+		mixed = in.LinkWidthsDiffer
+	case in.Chained > 0:
+		mixed, err = chainWidths(ctx, med)
+	case timeline:
+		mixed = c.declaredMixed()
+	default:
+		mixed = format.MediaMixedWidth(med)
+	}
+	if err != nil || !mixed {
+		return err
+	}
+	if in.Chained > 0 {
+		return chainRefusal(in.Fmt.Channels, channels)
 	}
 	return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
 		"waxflow: this timeline's members were conformed to %d channels from other widths, so converting it to "+
 			"%d is not any member's own conversion (dsp/mix normalizes each row over every source column, "+
 			"silent ones included); build the timeline at the delivered width instead: ConcatOptions.Channels, "+
 			"see Engine.TimelineChannels",
-		in.Channels, channels))
+		in.Fmt.Channels, channels))
+}
+
+// chainRefusal is the refusal, plan's and run's alike, of converting a
+// chained source whose links differ in width (container.Track.LinkWidthsDiffer)
+// from its first link's own channels to target.
+func chainRefusal(own, target int) error {
+	return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+		"waxflow: this source chains links of different channel counts and plays them all at its first "+
+			"link's %s; converting that to %s would not match converting each link on its own, so ask for %s",
+		channelsWord(own), channelsWord(target), channelsWord(own)))
+}
+
+// chainMemberRefusal is chainRefusal for timeline member i, which a timeline
+// converts to target. Building the timeline at the delivered width cannot
+// help it: that normalization would convert the member as well.
+func chainMemberRefusal(i, own, target int) error {
+	return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+		"waxflow: timeline member %d chains links of different channel counts and plays them all at its "+
+			"first link's %s; converting it to %s would not match converting each link on its own, so "+
+			"deliver the timeline at %s",
+		i, channelsWord(own), channelsWord(target), channelsWord(own)))
+}
+
+// channelsWord is n channels in words: "1 channel", "2 channels".
+func channelsWord(n int) string {
+	if n == 1 {
+		return "1 channel"
+	}
+	return fmt.Sprintf("%d channels", n)
+}
+
+// chainTarget is the count a timeline built at built channels and delivered at
+// delivered (0 for built) converts a member of own channels to: its
+// normalization to built, and otherwise the timeline's conversion. 0 means
+// the member is converted to nothing.
+func chainTarget(own, built, delivered int) int {
+	switch {
+	case own != built:
+		return built
+	case delivered != 0 && delivered != built:
+		return delivered
+	}
+	return 0
+}
+
+// convertedChainMember is the first of tracks whose links a walk found to
+// differ in width (container.Track.LinkWidthsDiffer) that a timeline built at
+// built channels and delivered at delivered converts at all (chainTarget),
+// and the count it converts it to; -1 for none. It is the plans' half of the
+// rule convertedChain applies in the run.
+func convertedChainMember(tracks []container.Track, built, delivered int) (member, target int) {
+	for i, t := range tracks {
+		if to := chainTarget(t.Fmt.Channels, built, delivered); t.LinkWidthsDiffer && to != 0 {
+			return i, to
+		}
+	}
+	return -1, 0
+}
+
+// chainWidths reports whether med, a chained source or a span of one, plays
+// links of other widths than its first (format.MixedWidth), which it knows
+// once a walk has met every link: its own walk where it owes one
+// (format.Walker), or for a span its source's (format.LengthConfirmer).
+func chainWidths(ctx context.Context, med format.Media) (bool, error) {
+	switch m := med.(type) {
+	case format.LengthConfirmer:
+		if err := m.ConfirmLength(ctx); err != nil {
+			return false, err
+		}
+	case format.Walker:
+		if !m.Walked() {
+			if err := m.Walk(ctx); err != nil {
+				return false, err
+			}
+		}
+	}
+	return format.MediaMixedWidth(med), nil
 }
 
 // checkCrossfade holds a crossfade x to what the members can carry, refusing
@@ -1066,6 +1186,9 @@ type concat struct {
 	// unpositioned latches a failed seek: pos no longer describes where the
 	// next sample comes from, so reading is refused until a seek succeeds.
 	unpositioned bool
+	// widths caches what each chained member said of its links' widths
+	// (memberDiffers): 0 not asked, 1 one width, 2 widths that differ.
+	widths []int8
 }
 
 // Info returns the timeline's description: the synthetic track, and the
@@ -1145,16 +1268,91 @@ func (c *concat) Members() []container.Track {
 }
 
 // MixedWidth reports whether any member's channel count differs from the
-// timeline's, after ConcatOptions.Channels (format.MixedWidth). It reads the
-// declared formats, so it answers before any member opens, and it cannot see
-// a member that is itself a mixed-width Concat (ADR-0010).
+// timeline's, after ConcatOptions.Channels, or a chained member's own links
+// differ in width (format.MixedWidth). The declared formats answer before any
+// member opens; a chained member is asked only where they do not
+// (memberDiffers). It cannot see a member that is itself a mixed-width Concat
+// (ADR-0010).
 func (c *concat) MixedWidth() bool {
+	if c.declaredMixed() {
+		return true
+	}
+	for i, t := range c.tracks {
+		if t.Chained == 0 {
+			continue
+		}
+		if differs, err := c.memberDiffers(context.Background(), i); err == nil && differs {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredMixed reports whether any member's declared channel count differs
+// from the timeline's.
+func (c *concat) declaredMixed() bool {
 	for _, t := range c.tracks {
 		if t.Fmt.Channels != c.fmt.Channels {
 			return true
 		}
 	}
 	return false
+}
+
+// convertedChain is the run's half of convertedChainMember: the first
+// chained member this timeline converts at all (chainTarget), delivered at
+// delivered, whose links differ in width, and the count it converts it to;
+// -1 for none. Only those members are asked (memberDiffers), so nothing else
+// opens or walks.
+func (c *concat) convertedChain(ctx context.Context, delivered int) (member, target int, err error) {
+	for i, t := range c.tracks {
+		to := chainTarget(t.Fmt.Channels, c.fmt.Channels, delivered)
+		if t.Chained == 0 || to == 0 {
+			continue
+		}
+		differs, err := c.memberDiffers(ctx, i)
+		if err != nil {
+			return -1, 0, err
+		}
+		if differs {
+			return i, to, nil
+		}
+	}
+	return -1, 0, nil
+}
+
+// memberDiffers reports whether chained member i plays links of other widths
+// than its first: its track answers where a walk measured it
+// (container.Track.LinkWidthsKnown), and otherwise the member is opened,
+// walked where it owes the walk (chainWidths) and closed again. The answer
+// is kept, so a member is asked once; one that fails to open or walk fails
+// the question, which is asked again next time.
+func (c *concat) memberDiffers(ctx context.Context, i int) (bool, error) {
+	if t := c.tracks[i]; t.LinkWidthsDiffer || t.LinkWidthsKnown {
+		return t.LinkWidthsDiffer, nil
+	}
+	if c.widths == nil {
+		c.widths = make([]int8, len(c.members))
+	}
+	if w := c.widths[i]; w != 0 {
+		return w == 2, nil
+	}
+	med, err := c.members[i].Open()
+	if err != nil {
+		return false, waxerr.Annotate(fmt.Sprintf("member %d", i), err)
+	}
+	differs, err := chainWidths(ctx, med)
+	if cerr := med.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return false, waxerr.Annotate(fmt.Sprintf("member %d", i), err)
+	}
+	c.widths[i] = 1
+	if differs {
+		c.widths[i] = 2
+	}
+	return differs, nil
 }
 
 func (c *concat) Close() error {

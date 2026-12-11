@@ -53,6 +53,9 @@ type sampleTable struct {
 	// one: the conversion floors each run and the sum carries every floor. A
 	// length derived from it is advisory, and gapless says so.
 	rescaled bool
+	// stts holds the time-to-sample runs while the time base waits for the
+	// rate (track.implicitHE); nil once it is built.
+	stts []sttsEntry
 
 	// sync holds the 0-based sync sample indices in ascending order; nil
 	// means every sample is a sync point (the audio norm).
@@ -336,7 +339,13 @@ func (d *Demuxer) parseStbl(t *track, body []byte, depth int, external bool) err
 		}
 		return nil
 	}
-	d.buildTimeBase(st, stts, t.timescale, rate)
+	if isAudio && t.implicitHE {
+		// The rate is the AAC core's until the access units are read, so the
+		// time base is built at the rate selectAudio settles (probeImplicitHE).
+		st.stts = stts
+	} else {
+		d.buildTimeBase(st, stts, t.timescale, rate)
+	}
 	if !byteLinear {
 		buildSync(st, stss)
 	}

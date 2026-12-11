@@ -275,15 +275,16 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 	}
 	containerName := row.containerName(fm)
 	// The spec is built before the seek so the width guard refuses before any
-	// read. A confirm walk moves only the length fields, so the refreshed track
-	// would give the same spec.
+	// read but the walk a chained source owes to answer it. A walk moves only
+	// the length fields, so the refreshed track gives the same spec.
 	spec := specFor(opts)
 	if row.adjust != nil {
 		row.adjust(&spec, srcTrack.Fmt, opts)
 	}
-	if err := refuseMixedWidthConversion(med, srcTrack.Fmt, spec.Channels); err != nil {
+	if err := refuseMixedWidthConversion(ctx, med, srcTrack, spec.Channels); err != nil {
 		return nil, err
 	}
+	srcTrack = med.Info().Default()
 	var landed int64
 	if opts.FromSample > 0 {
 		if landed, err = med.SeekSample(ctx, opts.FromSample); err != nil {
@@ -607,6 +608,14 @@ func withDemuxer(track container.Track, versions ...string) []string {
 	return append([]string{track.DemuxerVersion}, versions...)
 }
 
+// decodeVersions is a single-source plan's versions behind the demuxer's: the
+// decoder's, then the conversion a chained track's read may run behind it
+// (format.ConformVersions), then the plan core's.
+func decodeVersions(track container.Track, core []string) []string {
+	out := append([]string{decodeVersion(track.Codec)}, format.ConformVersions(track)...)
+	return append(out, core...)
+}
+
 // decodeVersion is the plan's decoder term (ADR-0004), from format's decoder
 // registry so no second table of codecs can fall short. The plan core is
 // keyed on the decoded PCM format, so this composes per call.
@@ -656,7 +665,9 @@ const maxPlanCache = 1024
 
 // PlanTranscode plans a transcode of the given source track without
 // opening a pipeline. The same validation as Transcode applies, so a plan
-// that succeeds will not fail chain assembly later.
+// that succeeds will not fail chain assembly later, and a conversion of the
+// width of a chain whose links a walk found to differ in width
+// (container.Track.LinkWidthsDiffer) is refused as the run refuses it.
 func (e *Engine) PlanTranscode(track container.Track, opts TranscodeOptions) (*TranscodePlan, error) {
 	if err := opts.Check(); err != nil {
 		return nil, err
@@ -684,6 +695,9 @@ func (e *Engine) PlanTranscode(track container.Track, opts TranscodeOptions) (*T
 		e.mu.Unlock()
 	}
 
+	if track.LinkWidthsDiffer && core.format.Channels != track.Fmt.Channels {
+		return nil, chainRefusal(track.Fmt.Channels, core.format.Channels)
+	}
 	remaining := track.Samples
 	if remaining >= 0 {
 		remaining = max(0, remaining-opts.FromSample)
@@ -712,7 +726,7 @@ func (e *Engine) PlanTranscode(track container.Track, opts TranscodeOptions) (*T
 		Container:      core.container,
 		MediaType:      core.mediaType,
 		Live:           core.live,
-		Versions:       withDemuxer(track, append([]string{decodeVersion(track.Codec)}, core.versions...)...),
+		Versions:       withDemuxer(track, decodeVersions(track, core.versions)...),
 		Samples:        samples,
 		BytesPerFrame:  core.bytesPerFrame,
 		FrameSize:      core.frameSize,

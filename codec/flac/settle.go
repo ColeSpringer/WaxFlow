@@ -27,9 +27,11 @@ type Settled struct {
 //
 // STREAMINFO's total is the encoder's back-patched claim, which a file cut
 // short afterwards still carries, so the frames decide. A shortfall is damage
-// and an overrun a note, both adopting the span. A total of zero is no claim.
-// One equal to where the frames end counted from sample 0 is the length of the
-// source a stream-copy cut came from, which the cut keeps: a note too.
+// and an overrun a note, both adopting the span. A total of zero is no claim,
+// and neither is a piped WAV's size (StreamInfo.Unclaimed), which a span
+// settles with a note. One equal to where the frames end counted from sample 0
+// is the length of the source a stream-copy cut came from, which the cut
+// keeps: a note too.
 func Settle(raw []byte, origin, span int64) (Settled, error) {
 	si, err := ParseStreamInfo(raw)
 	if err != nil {
@@ -46,7 +48,7 @@ func Settle(raw []byte, origin, span int64) (Settled, error) {
 		}
 	}
 	if span < 0 {
-		if si.Samples == 0 {
+		if si.Unclaimed() {
 			s.Samples = -1
 		}
 		return s, nil
@@ -55,6 +57,9 @@ func Settle(raw []byte, origin, span int64) (Settled, error) {
 	switch declared := si.Samples; {
 	case declared == 0 || declared == span:
 		return s, nil
+	case si.Unclaimed():
+		s.Notes = append(s.Notes, fmt.Sprintf(
+			"STREAMINFO states %d samples, a piped WAV's size its encoder never corrected; the frames hold %d", declared, span))
 	case origin > 0 && declared == origin+span:
 		s.Notes = append(s.Notes, fmt.Sprintf(
 			"STREAMINFO declares %d samples, its source's length: the frames run from sample %d to it, %d in all",

@@ -240,9 +240,12 @@ func (s *Server) trackOnce(ctx context.Context, src *source.File, exact bool) (c
 			track.TrimsUnread = measured.TrimsUnread
 			// A walk can meet free-format frames joined behind a head of stated
 			// rates, or links the open could not see, which a plan read from
-			// this memo declines as it does the head's.
+			// this memo declines as it does the head's, and links of other
+			// widths, whose conversion the plan refuses as the run would.
 			track.FreeFormat = track.FreeFormat || measured.FreeFormat
 			track.Chained = max(track.Chained, measured.Chained)
+			track.LinkWidthsDiffer = track.LinkWidthsDiffer || measured.LinkWidthsDiffer
+			track.LinkWidthsKnown = track.LinkWidthsKnown || measured.LinkWidthsKnown
 		}
 		s.trackCache.put(key, track, info.Tags)
 		return track, nil

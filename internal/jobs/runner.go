@@ -1155,8 +1155,9 @@ func (r *Runner) runMerge(ctx context.Context, j *Job) error {
 		return err
 	}
 	// The timeline's own plan rather than one over the synthetic track, so the
-	// run plans what a /stream of the same timeline plans, width refusal and
-	// member versions included.
+	// run plans what a /stream of the same timeline plans: the member versions
+	// and the run's width refusals (the measure above records a member chain's
+	// widths on its track).
 	plan, err := r.cfg.Engine.PlanTranscodeTimeline(tracks, copts, opts)
 	if err != nil {
 		return err
