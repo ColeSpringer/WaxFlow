@@ -531,13 +531,14 @@ func TestFreeFormatFramesJoinedOnAreNotCopied(t *testing.T) {
 	if _, err := e.Remux(t.Context(), container.BytesSource(raw), "mp3", &out, opts, WithMeasured(measured)); err == nil || out.Len() != 0 {
 		t.Errorf("a copy handed the measurement = %v after %d bytes; want it refused first", err, out.Len())
 	}
-	// A metadata frame counting all 61 frames, with no LAME extension: a
-	// length the copy confirms by walking on a destination it cannot go back
-	// into, and the walk finds the free format.
+	// A metadata frame counting all 61 frames, its extension's music length
+	// rewritten with its byte count so it vouches for them: a length the copy
+	// confirms by walking on a destination it cannot go back into, and the
+	// walk finds the free format.
 	counted := slices.Concat(cbr, free[653:])
-	clear(counted[141:145]) // the encoder string: no extension
 	binary.BigEndian.PutUint32(counted[29:], 61)
 	binary.BigEndian.PutUint32(counted[33:], uint32(len(counted)))
+	binary.BigEndian.PutUint32(counted[141+28:], uint32(len(counted))) // the music length
 	out.Reset()
 	if _, err := e.Remux(t.Context(), container.BytesSource(counted), "mp3", struct{ io.Writer }{&out}, opts); err == nil || out.Len() != 0 {
 		t.Errorf("a copy that confirms its length = %v after %d bytes; want it refused first", err, out.Len())

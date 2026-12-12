@@ -41,16 +41,18 @@ type joinedStream struct {
 	at   int64
 	head bool
 	// front and back are the trims its metadata frame states, as samples a
-	// decode drops.
-	front, back int64
+	// decode drops, and counted the frames it counts, 0 for none.
+	front, back, counted int64
 }
 
 // chainJoin is a join the head's byte counts name: where the joined stream's
-// first frame begins, and its metadata frame, if it opens with one.
+// first frame begins, its metadata frame, if it opens with one, and the
+// frames that frame counts, a claim or not.
 type chainJoin struct {
-	off  int64
-	head bool
-	info VBRInfo
+	off     int64
+	head    bool
+	info    VBRInfo
+	counted int64
 }
 
 // decodedTrims are the trims a metadata frame states, as samples a decode
@@ -74,11 +76,15 @@ func decodedTrims(i VBRInfo) (front, back int64) {
 //
 // A lone stream is what VBRInfo.Gapless says, but for one whose metadata
 // frame states no count: its trims stand, the end trim riding on the last
-// frames.
+// frames. One whose frame counts frames it does not vouch for states no end
+// trim, which comes off only where the frames reach the count (streamTrims).
 func (w *Walker) statedJoined(lone, run VBRInfo) container.Track {
 	if len(w.chain) == 0 {
 		if lone.Frames == 0 && lone.Delay >= 0 {
 			delay, padding := decodedTrims(lone)
+			if !lone.Vouched {
+				padding = 0
+			}
 			return container.Track{Samples: -1, Delay: delay, Padding: padding}
 		}
 		samples, delay, padding := lone.Gapless(w.spf)
@@ -141,12 +147,14 @@ func (w *Walker) openStream(k, off int64, h mp3.Header, size int64, frame func(o
 		w.joins++
 		s.head, ok = c.head && c.off == off, true
 		s.front, s.back = decodedTrims(c.info)
+		s.counted = c.counted
 	}
 	if !ok && w.open {
 		var t VBRInfo
 		if t, ok = parseVBRTag(h, frame(off, int(size)), true); ok {
 			s.head = true
 			s.front, s.back = decodedTrims(t)
+			s.counted = t.Frames
 		}
 	}
 	if !ok {
@@ -212,12 +220,18 @@ func (w *Walker) streamEnd(s int) (int64, bool) {
 
 // streamTrims is stream s's trims as its frames take them: the front trim
 // inside its audio, the end trim inside what the front trim leaves. A stream
+// holding fewer frames than its metadata frame counts loses the end trim the
+// missing frames held, since a decoder trims it only at the count. A stream
 // whose end the walk has not found is longer than any trim reaches.
 func (w *Walker) streamTrims(s int) (front, back int64) {
 	st := w.streams[s]
 	front, back = st.front, st.back
 	if e, ok := w.streamEnd(s); ok {
-		room := max(e-st.at-boolInt(st.head), 0) * w.spf
+		held := max(e-st.at-boolInt(st.head), 0)
+		if st.counted > held {
+			back = max(back-(st.counted-held)*w.spf, 0)
+		}
+		room := held * w.spf
 		front = min(front, room)
 		back = min(back, room-front)
 	}

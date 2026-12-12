@@ -250,48 +250,35 @@ func TestADownloadCutEarlyKeepsItsDelay(t *testing.T) {
 // the walker. Cut exactly on a frame boundary there is no truncated frame and
 // no trailing junk, so a read has nothing of its own to notice: without the
 // walker-side check a strict walk would refuse a file a strict read accepted.
-//
-// One frame is the tolerance rather than the case, since an encoder that
-// counts its own metadata frame produces exactly that on an intact file.
+// One frame short is as much a cut as two: the Info frame libav writes
+// vouches for its count.
 func TestAShortfallOnACleanCutIsFoundByBothPaths(t *testing.T) {
 	raw := mp3Fixture(t, "sine-cbr128.mp3")
 	offs := frameOffsets(t, raw)
-
-	one := raw[:offs[len(offs)-1]]
-	track, ws, err := walked(t, one, true)
-	if err != nil {
-		t.Fatalf("one frame short must be tolerated even under Strict: %v", err)
-	}
-	if got := findings(ws, container.Note); len(got) != 1 {
-		t.Errorf("notes = %v, want the one-frame shortfall", got)
-	}
-	if got := findings(ws, container.Damage); len(got) != 0 {
-		t.Errorf("damage = %v, want none for a one-frame shortfall", got)
-	}
-	if n := decodeLength(t, one); track.Samples != n {
-		t.Errorf("settled to %d, a decode delivers %d", track.Samples, n)
-	}
-
-	two := raw[:offs[len(offs)-2]]
-	if _, _, err := walked(t, two, true); !errors.Is(err, waxerr.ErrMalformedInput) {
-		t.Errorf("strict Walk of a two-frame shortfall = %v, want malformed", err)
-	}
-	if err := readToEnd(t, two, true); !errors.Is(err, waxerr.ErrMalformedInput) {
-		t.Errorf("strict read of a two-frame shortfall = %v, want malformed", err)
-	}
-	track, ws, err = walked(t, two, false)
-	if err != nil {
-		t.Fatalf("tolerant Walk: %v", err)
-	}
-	if got := findings(ws, container.Damage); len(got) != 1 {
-		t.Errorf("damage = %v, want the shortfall alone (the cut is on a boundary)", got)
-	}
-	if n := decodeLength(t, two); track.Samples != n {
-		t.Errorf("settled to %d, a decode delivers %d", track.Samples, n)
+	for short := 1; short <= 2; short++ {
+		cut := raw[:offs[len(offs)-short]]
+		if _, _, err := walked(t, cut, true); !errors.Is(err, waxerr.ErrMalformedInput) {
+			t.Errorf("strict Walk %d frames short = %v, want malformed", short, err)
+		}
+		if err := readToEnd(t, cut, true); !errors.Is(err, waxerr.ErrMalformedInput) {
+			t.Errorf("strict read %d frames short = %v, want malformed", short, err)
+		}
+		track, ws, err := walked(t, cut, false)
+		if err != nil {
+			t.Fatalf("tolerant Walk: %v", err)
+		}
+		if got := findings(ws, container.Damage); len(got) != 1 {
+			t.Errorf("%d frames short: damage = %v, want the shortfall alone (the cut is on a boundary)", short, got)
+		}
+		if n := decodeLength(t, cut); track.Samples != n {
+			t.Errorf("%d frames short: settled to %d, a decode delivers %d", short, track.Samples, n)
+		}
 	}
 }
 
-// setByteCount rewrites the byte count in the metadata frame raw opens with.
+// setByteCount rewrites the byte count in the metadata frame raw opens with,
+// and the extension's music length with it, which LAME and libav write alike:
+// the frame still vouches for its counts.
 func setByteCount(t *testing.T, raw []byte, n int) {
 	t.Helper()
 	h, err := mp3.ParseHeader(raw)
@@ -299,10 +286,22 @@ func setByteCount(t *testing.T, raw []byte, n int) {
 		t.Fatal(err)
 	}
 	off := mp3.HeaderLen + h.SideInfoLen()
-	if tag := string(raw[off : off+4]); tag != "Xing" && tag != "Info" || binary.BigEndian.Uint32(raw[off+4:])&3 != 3 {
+	flags := binary.BigEndian.Uint32(raw[off+4:])
+	if tag := string(raw[off : off+4]); tag != "Xing" && tag != "Info" || flags&3 != 3 {
 		t.Fatalf("the fixture opens with no metadata frame stating both counts")
 	}
 	binary.BigEndian.PutUint32(raw[off+12:], uint32(n))
+	ext := off + 16
+	if flags&4 != 0 {
+		ext += 100
+	}
+	if flags&8 != 0 {
+		ext += 4
+	}
+	if enc := string(raw[ext : ext+4]); enc != "LAME" && enc != "Lavc" && enc != "Lavf" {
+		t.Fatalf("the metadata frame carries no extension, but %q", enc)
+	}
+	binary.BigEndian.PutUint32(raw[ext+28:], uint32(n))
 }
 
 // TestARunPastItsCountIsANote is the other direction: the frames the tag

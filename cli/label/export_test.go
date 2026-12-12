@@ -9,6 +9,3 @@ var (
 // LegacyUncarried is the warning Read gives for legacy content no accessor
 // returns.
 const LegacyUncarried = legacyUncarried
-
-// StampConflict exposes the ENCODER-conflict classifier to label_test.
-var StampConflict = stampConflict

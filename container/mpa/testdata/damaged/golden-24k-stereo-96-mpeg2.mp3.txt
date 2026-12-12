@@ -138,7 +138,7 @@ junk-island p6 3456 576 b7e10256
 junk-island p7 4032 576 b3e5f203
 junk-island warnings 2
 junk-island w0 damage at 1440: 16672 unparsable bytes skipped
-junk-island w1 note at 19264: the metadata frame declares 9 frames but the run holds 8
+junk-island w1 damage at 19264: the metadata frame declares 9 frames but the run holds 8
 junk-island seek 1296 landed 0, then 0 576 a48be147
 junk-island seek 2592 landed 0, then 0 576 a48be147
 junk-island seek 3888 landed 0, then 0 576 a48be147
@@ -211,7 +211,7 @@ zero-middle p6 3456 576 b7e10256
 zero-middle p7 4032 576 b3e5f203
 zero-middle warnings 2
 zero-middle w0 damage at 1440: 288 unparsable bytes skipped
-zero-middle w1 note at 2880: the metadata frame declares 9 frames but the run holds 8
+zero-middle w1 damage at 2880: the metadata frame declares 9 frames but the run holds 8
 zero-middle seek 1296 landed 0, then 0 576 a48be147
 zero-middle seek 2592 landed 0, then 0 576 a48be147
 zero-middle seek 3888 landed 0, then 0 576 a48be147

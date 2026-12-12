@@ -16,7 +16,6 @@ import (
 	"time"
 
 	waxlabel "github.com/colespringer/waxlabel"
-	"github.com/colespringer/waxlabel/tag"
 	wlerr "github.com/colespringer/waxlabel/waxerr"
 
 	"github.com/colespringer/waxflow"
@@ -1130,27 +1129,6 @@ func TestEncoderStampsAreNotes(t *testing.T) {
 	}
 	if got := info.Tags["ENCODER"]; len(got) != 1 {
 		t.Errorf("ENCODER = %q, want the one stamp", got)
-	}
-	// A stream copy keeps its source's encoder beside the Lavf stamp, which
-	// the library reads as a conflict over ENCODER: a note too. A conflict
-	// over any other key stays a warning.
-	conflict := func(keys ...tag.Key) waxlabel.Warning {
-		return waxlabel.Warning{Code: waxlabel.WarnConflictingFamilies, Keys: keys}
-	}
-	for _, tc := range []struct {
-		name string
-		w    waxlabel.Warning
-		note bool
-	}{
-		{"ENCODER", conflict(tag.Encoder), true},
-		{"ENCODER and TITLE", conflict(tag.Encoder, tag.Title), false},
-		{"TITLE", conflict(tag.Title), false},
-		{"no key named", conflict(), false},
-		{"another code", waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey, Keys: []tag.Key{tag.Encoder}}, false},
-	} {
-		if got := label.StampConflict(tc.w); got != tc.note {
-			t.Errorf("%s: a note %v, want %v", tc.name, got, tc.note)
-		}
 	}
 }
 

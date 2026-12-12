@@ -282,8 +282,16 @@ func TestAJoinTheWalkStepsPastStillPlaysEachStream(t *testing.T) {
 	if !slices.Equal(got[n+head:], alone[head:]) {
 		t.Error("the second stream is not what it decodes to alone from its second frame on")
 	}
-	if _, ws, err := walked(t, damaged, false); err != nil || len(findings(ws, container.Damage)) != 1 {
-		t.Errorf("a walk = %v, damage %v; want the bytes stepped past reported once", err, findings(ws, container.Damage))
+	// The bytes stepped past are reported, and so is the second stream's
+	// metadata frame they hid, which the joined count holds, though it held
+	// no audio: nothing is truncated.
+	d, err := mpaOpen(damaged, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Walk(context.Background()); err != nil || len(findings(d.Warnings(), container.Damage)) != 2 || d.TruncatedSamples(0) != 0 {
+		t.Errorf("a walk = %v, damage %v, %d samples truncated; want the bytes stepped past and the count, none truncated",
+			err, findings(d.Warnings(), container.Damage), d.TruncatedSamples(0))
 	}
 }
 

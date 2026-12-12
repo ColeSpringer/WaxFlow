@@ -254,6 +254,12 @@ func (d *Demuxer) walker(at int64, sink func(int64, string) error) *reader {
 // one landing in two hundred, every one of which a landing an object earlier
 // decodes exactly. The caller's pre-roll discards the run up to the target,
 // and lands earlier still if the decode reports it needs more.
+//
+// A stream with noise coding does not land exact however early: the decoder
+// draws its noise from a running index that a landing restarts at zero (see
+// wma.Decoder.Reset), and a linear decode's index there is the count of every
+// coefficient drawn since the start. Measured, matching that index makes
+// every landing exact on ffmpeg's and Windows' noise-coded encodes.
 func (d *Demuxer) seekCounted(ctx context.Context, sample int64) (int64, error) {
 	fl := int64(d.counter.FrameLen())
 	at, err := d.landCounted(ctx, sample/fl)
@@ -617,7 +623,11 @@ var errProbe = malformed("damage under a restore probe")
 // i and the frames they count, reading the packet into buf off the streaming
 // window. ok is false when none begins there or the packet will not read.
 func (d *Demuxer) headsIn(i int64, buf []byte) (objects, frames int64, ok bool) {
-	if i < 0 || i >= d.packets || container.ReadFull(d.src, buf, d.packetOff(i)) != nil {
+	if i < 0 || i >= d.packets {
+		return 0, 0, false
+	}
+	buf = buf[:d.packetBytes(i)]
+	if container.ReadFull(d.src, buf, d.packetOff(i)) != nil {
 		return 0, 0, false
 	}
 	r := reader{d: d, sink: refuseProbe}

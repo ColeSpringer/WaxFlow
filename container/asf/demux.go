@@ -183,6 +183,10 @@ type Demuxer struct {
 	dataOff   int64
 	packetLen int64
 	packets   int64
+	// tail is how many bytes of the last packet the file holds when its end
+	// cuts that packet, else 0. The cut packet counts in packets, and its
+	// payloads whose bytes are all present are read.
+	tail int64
 
 	// index holds the Simple Index Object's packet numbers, one per
 	// indexInterval of presentation time; empty when the file has none, and
@@ -396,7 +400,11 @@ func (r *reader) fetch(ctx context.Context, dst *object) (bool, error) {
 		if r.cursor >= d.packets {
 			// An object still under assembly here is a file that stops
 			// mid-object, which is the same damage a broken fragment run is
-			// mid-stream and has to read the same way.
+			// mid-stream and has to read the same way. One begun in the packet
+			// the end of the file cuts is past the cut and goes quietly.
+			if r.asmOpen && d.tail > 0 && r.asmHead == d.packets-1 {
+				r.dropAssembly()
+			}
 			if err := r.dropOpenAssembly(d.packetOff(r.cursor - 1)); err != nil {
 				return false, err
 			}
@@ -980,7 +988,7 @@ func (d *Demuxer) checkErrorCorrection(b []byte, off int64, number int, tsLen in
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every track. Bump it for a change that makes the demuxer deliver other
 // samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "asf-demux-5"
+const DemuxerVersion = "asf-demux-6"
 
 // selectStream picks the audio stream to decode and wires the track. A file
 // with no decodable stream is refused by name: the codec table exists so a
@@ -1166,8 +1174,17 @@ func (d *Demuxer) parseData(off int64) error {
 			return err
 		}
 	}
+	whole := int64(0)
 	if avail := end - d.dataOff; avail > 0 {
-		d.packets = avail / d.packetLen
+		whole = avail / d.packetLen
+		d.packets = whole
+		if rem := avail % d.packetLen; rem > 0 && end == d.size {
+			// The file ends inside a packet: an interrupted download. The
+			// 12-byte end chunk ffmpeg writes behind a piped file reads as
+			// such a packet too, and holds no payload its prologue parses.
+			d.packets++
+			d.tail = rem
+		}
 	}
 	want := le.Uint64(b[40:])
 	if d.broadcast {
@@ -1178,7 +1195,7 @@ func (d *Demuxer) parseData(off int64) error {
 		// Properties Object states the same claim independently.
 		want = d.declaredPackets
 	}
-	if got := uint64(d.packets); want != 0 && want != got {
+	if got := uint64(whole); want != 0 && want != got {
 		// The one cross-check the container offers on its own body: a file
 		// truncated after the header still declares its full packet count.
 		if err := d.warn(off+40, "Data Object declares %d packets and holds %d", want, got); err != nil {
@@ -1360,8 +1377,9 @@ func (r *reader) loadPacket(i int64) error {
 	r.payIdx = 0
 	off := d.packetOff(i)
 	r.w.Trim(off)
-	b := r.w.BytesAt(off, int(d.packetLen))
-	if int64(len(b)) < d.packetLen {
+	want := d.packetBytes(i)
+	b := r.w.BytesAt(off, int(want))
+	if int64(len(b)) < want {
 		if err := r.w.Err(); err != nil {
 			return err
 		}
@@ -1370,15 +1388,31 @@ func (r *reader) loadPacket(i int64) error {
 	return r.parsePacket(b, i)
 }
 
-// parsePacket parses the bytes of data packet i into the payload list.
+// packetBytes is how many bytes of data packet i the file holds.
+func (d *Demuxer) packetBytes(i int64) int64 {
+	if d.tail > 0 && i == d.packets-1 {
+		return d.tail
+	}
+	return d.packetLen
+}
+
+// parsePacket parses the bytes of data packet i into the payload list. A
+// packet the end of the file cuts gives the payloads whose bytes are all
+// present and stops quietly at the cut: a partial payload decodes to wrong
+// audio.
 func (r *reader) parsePacket(b []byte, i int64) error {
 	d := r.d
 	off := d.packetOff(i)
-	info, ok := d.parsePrologue(b, len(b))
-	if !ok || info.payEnd > len(b) {
+	cut := int64(len(b)) < d.packetLen
+	info, ok := d.parsePrologue(b, int(d.packetLen))
+	if !ok || (!cut && info.payEnd > len(b)) {
+		if cut {
+			return nil
+		}
 		return r.warn(off, "data packet %d has an unreadable header", i)
 	}
-	pb := br{b: b[:info.payEnd], p: info.payStart, ok: true}
+	// A single payload runs to payEnd, so a cut before it fails the take.
+	pb := br{b: b[:min(info.payEnd, len(b))], p: info.payStart, ok: true}
 	for k := 0; k < info.nPayloads && pb.p < info.payEnd && len(r.pay) < maxPayloads; k++ {
 		sn := pb.u8()
 		objNum := pb.vlen(info.numType)
@@ -1390,6 +1424,9 @@ func (r *reader) parsePacket(b []byte, i int64) error {
 		}
 		data := pb.take(n)
 		if !pb.ok {
+			if cut {
+				return nil
+			}
 			return r.warn(off, "data packet %d payload %d runs past the packet", i, k)
 		}
 		if err := r.addPayload(off, int(sn&0x7f), objNum, objOff, rep, data); err != nil {

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # How each file here was made: real producers' output, read by
-# oracletest/realfiles_test.go. Made with ffmpeg 8.0.1 (Lavf62.3.100,
-# Lavc62.11.100), flac 1.5.0, mutagen 1.47.0, mppenc 1.16 and Monkey's Audio
-# 13.45 (testdata/tools), and, in the Docker images waxflow-sweep:26.04 and
-# waxflow-gpac:24.04, lame 3.101, opus-tools 0.2 (libopus 1.6.1), fdkaac 1.0.0,
-# GStreamer 1.28.2, liquidsoap 2.4.0, MP4Box (GPAC 2.2.1) and, from an
-# ubuntu:24.04 container, mp3splt 2.6.2; the WMA cut needs Windows Media
-# Foundation (scripts/wmfenc). Other versions write other bytes. Run in an
-# empty directory: it rebuilds every file under its name here.
+# oracletest/realfiles_test.go and realasks_test.go. Made with ffmpeg 8.0.1
+# (Lavf62.3.100, Lavc62.11.100), flac 1.5.0, mutagen 1.47.0, mppenc 1.16 and
+# Monkey's Audio 13.45 (testdata/tools), and, in the Docker images
+# waxflow-sweep:26.04 and waxflow-gpac:24.04, lame 3.101, opus-tools 0.2
+# (libopus 1.6.1), fdkaac 1.0.0, GStreamer 1.28.2, liquidsoap 2.4.0, mkvmerge
+# 97.0, Icecast 2.5 with curl, MP4Box (GPAC 2.2.1) and, from an ubuntu:24.04
+# container, mp3splt 2.6.2; the WMA files need Windows' own encoders
+# (scripts/wmfenc). Other versions write other bytes, and a rip other timing.
+# Run in an empty directory: it rebuilds every file under its name here.
 set -euo pipefail
 q="-v error -y"
 mut="uvx --from mutagen==1.47.0"
@@ -254,3 +255,81 @@ cp ez/rips/rip.ogg chained-ezstream-rates.ogg && rm -rf ez
 rm -f yt-*.webm cp-src*.wav cp.mp3 cp.opus gst-src.wav splt-src.* fdk-src.wav he?.aac s48.wav hls.m3u8 ls?.wav ls-*.liq \
 	ls-reopen-*.opus oga-src.wav wmf-src.wav wmf.wma cover-src.m4a cover.jpg cut-src.* tail-src.* pipe-src.*
 rm -rf splt
+
+# Matroska movies whose audio waxlabel measures by its timestamps: Vorbis and
+# PCM beside video (ffmpeg, and a yt-dlp merge), and movies joined with
+# mkvmerge's append (two 1 s movies; a 3 s movie split by mkvmerge and joined
+# back).
+sweep sh -c 'q="-v error -y"; vid="-f lavfi -i testsrc2=s=64x36:r=10:d=1"
+	ffmpeg $q $vid -f lavfi -i sine=f=440:r=44100:d=0.5 -c:v libx264 -preset ultrafast -b:v 20k -c:a pcm_s16le mkv-video-pcm.mkv
+	ffmpeg $q $vid -f lavfi -i sine=f=440:r=44100:d=1.013 -c:v libx264 -preset ultrafast -b:v 20k -c:a libvorbis mkv-video-vorbis.mkv
+	ffmpeg $q $vid -c:v libvpx-vp9 -b:v 20k -deadline realtime -cpu-used 8 mv-v.webm
+	ffmpeg $q -f lavfi -i sine=f=440:r=44100:d=1.013 -c:a libvorbis mv-a.webm
+	ffmpeg $q -i mv-v.webm -i mv-a.webm -map 0:v -map 1:a -c copy webm-video-ytdlp-vorbis.webm
+	ffmpeg $q $vid -f lavfi -i sine=f=440:r=48000:d=1.013 -c:v libx264 -preset ultrafast -b:v 20k -c:a libopus mv-1s.mkv
+	mkvmerge -q -o mkv-append-opus.mkv mv-1s.mkv + mv-1s.mkv
+	ffmpeg $q -f lavfi -i testsrc2=s=64x36:r=10:d=3 -f lavfi -i sine=f=440:r=48000:d=3 -c:v libx264 -preset ultrafast -g 10 -b:v 10k -c:a libopus mv-3s.mkv
+	mkvmerge -q -o mv-split.mkv --split duration:00:00:01 mv-3s.mkv
+	mkvmerge -q -o mkv-append-split-opus.mkv mv-split-001.mkv + mv-split-002.mkv + mv-split-003.mkv'
+
+# GStreamer's mp4mux puts the tags and cover inside the track
+# (moov.trak.udta); a download cut there, in the cover.
+ffmpeg $q -f lavfi -i sine=f=440:r=44100:d=1.0003 -ac 2 -c:a pcm_s16le gstm4a-src.wav
+ffmpeg $q -f lavfi -i testsrc2=s=300x300:d=1 -frames:v 1 -q:v 3 gstm4a-cover.jpg
+sweep flac -s -f --picture=gstm4a-cover.jpg -T TITLE=Song -T ARTIST=Band -o gstm4a.flac gstm4a-src.wav
+sweep gst-launch-1.0 -q filesrc location=gstm4a.flac ! decodebin ! audioconvert ! avenc_aac ! aacparse ! mp4mux ! filesink location=gstm4a.m4a
+head -c 23000 gstm4a.m4a > cut-gst-in-trak-cover.m4a
+
+# WMA Pro, Lossless and Voice from Windows' own encoders, each cut where
+# ffprobe places its third packet.
+ffmpeg $q -f lavfi -i "anoisesrc=seed=3:a=0.3:r=44100:d=2" -af lowpass=f=14700 -ac 2 -c:a pcm_s16le pro-src.wav
+ffmpeg $q -f lavfi -i "aevalsrc=0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1234*t)|0.3*sin(2*PI*523*t)+0.2*sin(2*PI*2345*t):s=44100:d=2" \
+	-f lavfi -i "anoisesrc=seed=5:a=0.05:r=44100:d=2" -filter_complex "[0:a][1:a]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3" \
+	-c:a pcm_s16le ll-src.wav
+ffmpeg $q -f lavfi -i "aevalsrc=0.5*sin(2*PI*(200+150*t)*t)*(0.6+0.4*sin(2*PI*3*t)):s=16000:d=3" -c:a pcm_s16le vo-src.wav
+ps1() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wp "$repo/scripts/wmfenc/$1")" "${@:2}" > /dev/null; }
+ps1 wmfenc.ps1 -In "$(wp "$PWD/pro-src.wav")" -Out "$(wp "$PWD/pro.wma")" -Rate 44100 -Channels 2 -BitRate 128000 -Subtype Wma9
+ps1 wmfll.ps1 -In "$(wp "$PWD/ll-src.wav")" -Out "$(wp "$PWD/ll.wma")"
+ps1 wmfenc.ps1 -In "$(wp "$PWD/vo-src.wav")" -Out "$(wp "$PWD/vo.wma")" -Rate 16000 -Channels 1 -BitRate 12000 \
+	-Subtype '{0000000A-0000-0010-8000-00AA00389B71}'
+third() { ffprobe -v error -select_streams a:0 -show_entries packet=pos -of csv=p=0 "$1" | sort -un | sed -n 3p; }
+head -c "$(third pro.wma)" pro.wma > cut-wmapro.wma
+head -c "$(third ll.wma)" ll.wma > cut-wmalossless.wma
+head -c "$(third vo.wma)" vo.wma > cut-wmavoice.wma
+
+# Radio rips that open mid-frame: curl recording an Icecast MP3, AAC and
+# HE-AAC mount from whatever byte the server sends first, as streamripper's
+# single-file mode (-a) records it too.
+mkdir -p ice/src ice/log ice/rips
+cp "$repo/codec/aac/testdata/fdk_he_v1.aac" ice/src/he1.aac
+cat > ice/icecast.xml <<'XML'
+<icecast>
+  <limits><clients>20</clients><sources>6</sources><burst-size>2048</burst-size><source-timeout>10</source-timeout></limits>
+  <authentication><source-password>pw</source-password><admin-user>admin</admin-user><admin-password>pw</admin-password></authentication>
+  <listen-socket><port>8000</port><bind-address>127.0.0.1</bind-address></listen-socket>
+  <fileserve>0</fileserve>
+  <paths><basedir>/w</basedir><logdir>/w/log</logdir><webroot>/etc/icecast2/web</webroot><adminroot>/etc/icecast2/admin</adminroot><pidfile>/w/log/ice.pid</pidfile></paths>
+  <logging><accesslog>access.log</accesslog><errorlog>error.log</errorlog><loglevel>2</loglevel></logging>
+  <security><chroot>0</chroot></security>
+</icecast>
+XML
+cat > ice/rip.sh <<'SH'
+set -e
+cd /w
+sox -n -b 16 -e signed -r 44100 -c 2 src/s.wav synth 2.0 sine 440 sine 550 gain -6
+icecast2 -c /w/icecast.xml > /dev/null 2>&1 & ice=$!
+sleep 1
+ffmpeg -v error -re -stream_loop 9 -i src/s.wav -c:a aac -b:a 96k -content_type audio/aac -f adts icecast://source:pw@127.0.0.1:8000/aac.aac & s1=$!
+ffmpeg -v error -re -stream_loop 9 -i src/he1.aac -c copy -content_type audio/aac -f adts icecast://source:pw@127.0.0.1:8000/he.aac & s2=$!
+ffmpeg -v error -re -stream_loop 9 -i src/s.wav -c:a libmp3lame -b:a 128k -content_type audio/mpeg -f mp3 icecast://source:pw@127.0.0.1:8000/mp3.mp3 & s3=$!
+sleep 1.7
+curl -s -o rips/aac.aac http://127.0.0.1:8000/aac.aac & c1=$!
+curl -s -o rips/he.aac http://127.0.0.1:8000/he.aac & c2=$!
+curl -s -o rips/mp3.mp3 http://127.0.0.1:8000/mp3.mp3 & c3=$!
+sleep 2
+kill $c1 $c2 $c3; sleep 0.3; kill $s1 $s2 $s3 $ice; wait
+SH
+docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/ice":/w -w /w waxflow-sweep:26.04 bash /w/rip.sh
+cp ice/rips/mp3.mp3 rip-icecast-mp3.mp3 && cp ice/rips/aac.aac rip-icecast-aac.aac && cp ice/rips/he.aac rip-icecast-heaac.aac && rm -rf ice
+
+rm -f mv-*.webm mv-*.mkv gstm4a* pro-src.wav ll-src.wav vo-src.wav pro.wma ll.wma vo.wma

@@ -33,7 +33,7 @@ flac | "ogg" | container=ogg media=audio/ogg muxer=*ogg.Muxer version=ogg-mux-4 
 flac | "adts" | refused invalid-request: waxflow: flac container "adts": want mka or ogg | ext=flac embeds=false
 flac | "progressive" | refused invalid-request: waxflow: flac container "progressive": want mka or ogg | ext=flac embeds=false
 flac | "fragmented" | refused invalid-request: waxflow: flac container "fragmented": want mka or ogg | ext=flac embeds=false
-mp3 | "" | container=mp3 media=audio/mpeg muxer=*mpa.Muxer version=mpa-mux-5 live=true | ext=mp3 embeds=false
+mp3 | "" | container=mp3 media=audio/mpeg muxer=*mpa.Muxer version=mpa-mux-6 live=true | ext=mp3 embeds=false
 mp3 | "mka" | refused invalid-request: waxflow: format mp3 has no alternate container (container=mka) | ext=mp3 embeds=false
 mp3 | "webm" | refused invalid-request: waxflow: format mp3 has no alternate container (container=webm) | ext=mp3 embeds=false
 mp3 | "ogg" | refused invalid-request: waxflow: format mp3 has no alternate container (container=ogg) | ext=mp3 embeds=false

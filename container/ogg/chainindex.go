@@ -9,8 +9,8 @@ import (
 var _ container.Indexer = (*Demuxer)(nil)
 
 // linkIdxMagic heads a chain's link table snapshot, which the page checksum
-// of the rest ends.
-const linkIdxMagic = "WXOGGLNK2"
+// of the rest ends. Its digit moves when a link's stored numbers would.
+const linkIdxMagic = "WXOGGLNK3"
 
 // Bounds on a restored link's numbers: no link's trims or count come near
 // them, and the sums over maxLinks links stay inside an int64.

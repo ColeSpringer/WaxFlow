@@ -44,7 +44,9 @@ func ShortMP3Frames(n int) []byte {
 // both copies. The frame still counts the frames of one copy, so the file
 // holds twice what it declares, inside the bytes it claims. Left at its own
 // value the byte count would end where the second copy begins, which is a
-// joined pair, and a joined pair declares both.
+// joined pair, and a joined pair declares both. The extension's music length
+// moves with the byte count, as LAME and libav write the two alike, so the
+// frame still vouches for its count.
 func UnderDeclaredMP3(tb testing.TB, raw []byte) []byte {
 	tb.Helper()
 	head := raw[:min(len(raw), 4096)]
@@ -57,5 +59,22 @@ func UnderDeclaredMP3(tb testing.TB, raw []byte) []byte {
 	}
 	doubled := append(append([]byte(nil), raw...), raw...)
 	binary.BigEndian.PutUint32(doubled[at+12:], uint32(len(doubled)))
+	// The extension follows the four optional fields its flags name.
+	flags, ext := binary.BigEndian.Uint32(raw[at+4:]), at+16
+	if flags&4 != 0 {
+		ext += 100
+	}
+	if flags&8 != 0 {
+		ext += 4
+	}
+	if ext+32 > len(raw) {
+		tb.Fatal("the fixture's metadata frame has no room for an extension")
+	}
+	switch string(raw[ext : ext+4]) {
+	case "LAME", "Lavc", "Lavf":
+		binary.BigEndian.PutUint32(doubled[ext+28:], uint32(len(doubled)))
+	default:
+		tb.Fatal("the fixture's metadata frame carries no extension to vouch for its count")
+	}
 	return doubled
 }

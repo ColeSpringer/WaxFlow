@@ -46,7 +46,8 @@ type realRead struct {
 	dur       time.Duration
 	strict    int64 // -1 where the strict probe refuses
 	decoded   int64
-	rate, ch  int // the engine's
+	truncated int64 // what the engine counts as cut off, after the read
+	rate, ch  int   // the engine's
 	decodeErr error
 }
 
@@ -77,9 +78,19 @@ func readReal(t *testing.T, raw []byte, hint string) realRead {
 			if !errors.Is(err, io.EOF) {
 				r.decodeErr = err
 			}
+			r.truncated = med.Info().Truncated
 			return r
 		}
 	}
+}
+
+// wlFormat is waxlabel's rate and channel count for r, 0 and 0 on a refusal.
+func (r realRead) wlFormat() (rate, ch int) {
+	if r.wlErr != nil || len(r.doc.Properties().Tracks) == 0 {
+		return 0, 0
+	}
+	tr := r.doc.Properties().Tracks[0]
+	return tr.SampleRate, tr.Channels
 }
 
 // values is ts's values of key, nil for none.
@@ -147,7 +158,12 @@ func TestRealLyricsTerminator(t *testing.T) {
 // the cut ends too; ffmpeg for AAC, FLAC and WavPack; libmpcdec for Musepack,
 // an SV8 block the cut ends included; Monkey's Audio 13.45, which decodes the
 // whole frames and then stops with error 1009), and waxlabel warns
-// truncated-audio.
+// truncated-audio. A stream with no frame count cut inside the header of the
+// frame after its last whole one ends at that frame. flac -c states its
+// input's true total in a header it cannot finish, and flac -d reports the
+// shortfall of a cut. An M4A cut in the boxes behind its sample table plays
+// that table less its edit list, where ffmpeg plays every access unit whole
+// (45056).
 func TestRealCutShortReadsWhatItHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name, hint string
@@ -156,8 +172,12 @@ func TestRealCutShortReadsWhatItHolds(t *testing.T) {
 		{"cut-lame-at-frame.mp3", "mp3", 20783},
 		{"cut-lame-in-frame.mp3", "mp3", 20783},
 		{"cut-vbr-at-frame.mp3", "mp3", 20783},
+		{"cut-mp3-in-last-header.mp3", "mp3", 44928},
+		{"cut-adts-in-last-header.aac", "aac", 45056},
 		{"cut-faststart.m4a", "m4a", 26624},
+		{"cut-in-cover.m4a", "m4a", 44100},
 		{"cut.flac", "flac", 32768},
+		{"cut-flac-pipe-at-frame.flac", "flac", 24576},
 		{"cut.wv", "wv", 64000},
 		{"cut.ape", "ape", 73728},
 		{"cut-sv7.mpc", "mpc", 44447},
@@ -171,6 +191,31 @@ func TestRealCutShortReadsWhatItHolds(t *testing.T) {
 					r.total, r.wlErr, r.warns(waxlabel.WarnTruncatedAudio), r.decoded, r.decodeErr, tc.held)
 			}
 		})
+	}
+}
+
+// TestRealCutOggFLACBeforeAudio: an Ogg FLAC file cut inside its first audio
+// page holds no audio. Both readers read none; waxlabel warns no-audio, and
+// the engine counts STREAMINFO's total as cut off.
+func TestRealCutOggFLACBeforeAudio(t *testing.T) {
+	r := readReal(t, realFile(t, "cut-oga-before-audio.oga"), "oga")
+	if r.wlErr != nil || r.total != 0 || !r.warns(waxlabel.WarnNoAudioFrames) || r.decoded != 0 || r.truncated != 22050 {
+		t.Errorf("waxlabel reads %d (%v), no-audio %v; the engine decodes %d, %d cut off; want 0, no-audio, 0 and 22050",
+			r.total, r.wlErr, r.warns(waxlabel.WarnNoAudioFrames), r.decoded, r.truncated)
+	}
+}
+
+// TestRealCutWMA: WMA as Windows Media Foundation writes it (Windows Media
+// Player rips), cut where its last packet starts. waxlabel reads what ffmpeg
+// decodes from it (61440; Windows plays 59392) and warns truncated-audio. The
+// engine plays one frame more, as on every WMA v1 or v2 file, since it drops
+// one frame of lead-in where ffmpeg drops two (docs/notes/wma-bitstream.md,
+// section 11).
+func TestRealCutWMA(t *testing.T) {
+	r := readReal(t, realFile(t, "cut-wma-wmf.wma"), "wma")
+	if r.wlErr != nil || r.total != 61440 || !r.warns(waxlabel.WarnTruncatedAudio) || r.decoded != 61440+2048 || r.decodeErr != nil {
+		t.Errorf("waxlabel reads %d (%v), truncated-audio %v; the engine decodes %d (%v); want 61440, the warning and %d",
+			r.total, r.wlErr, r.warns(waxlabel.WarnTruncatedAudio), r.decoded, r.decodeErr, 61440+2048)
 	}
 }
 
@@ -234,15 +279,25 @@ func TestRealStrayID3AheadOfAnUntaggedFormat(t *testing.T) {
 // TestRealFLACUnfinishedStreaminfo: an encoder writing FLAC to a pipe cannot
 // go back to STREAMINFO. ffmpeg, and flac from raw input, leave the total at
 // 0; flac from a WAV whose sizes say 0xFFFFFFFF, as ffmpeg's piped WAV does,
-// leaves what that size gave it. Both readers count every frame, as flac -d
-// and ffmpeg play them.
+// leaves what that size gave it, natively and in Ogg. Both readers count
+// every frame, as flac -d and ffmpeg play them, and neither calls the whole
+// file cut.
 func TestRealFLACUnfinishedStreaminfo(t *testing.T) {
-	for _, name := range []string{"flac-pipe-total0.flac", "flac-raw-stdin-total0.flac", "flac-wavpipe-overstated.flac"} {
-		t.Run(name, func(t *testing.T) {
-			r := readReal(t, realFile(t, name), "flac")
-			if r.wlErr != nil || r.total != 22050 || r.strict != 22050 || r.decoded != 22050 || r.decodeErr != nil {
-				t.Errorf("waxlabel reads %d (%v), the engine probes %d and decodes %d (%v); the frames hold 22050",
-					r.total, r.wlErr, r.strict, r.decoded, r.decodeErr)
+	for _, tc := range []struct {
+		name, hint string
+		held       int64
+	}{
+		{"flac-pipe-total0.flac", "flac", 22050},
+		{"flac-raw-stdin-total0.flac", "flac", 22050},
+		{"flac-wavpipe-overstated.flac", "flac", 22050},
+		{"oga-wavpipe-overstated.oga", "oga", 11025},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readReal(t, realFile(t, tc.name), tc.hint)
+			if r.wlErr != nil || int64(r.total) != tc.held || r.warns(waxlabel.WarnTruncatedAudio) ||
+				r.strict != tc.held || r.decoded != tc.held || r.decodeErr != nil || r.truncated != 0 {
+				t.Errorf("waxlabel reads %d (%v), truncated-audio %v; the engine probes %d, decodes %d (%v), %d cut off; the frames hold %d",
+					r.total, r.wlErr, r.warns(waxlabel.WarnTruncatedAudio), r.strict, r.decoded, r.decodeErr, r.truncated, tc.held)
 			}
 		})
 	}
@@ -253,7 +308,8 @@ func TestRealFLACUnfinishedStreaminfo(t *testing.T) {
 // the end, and to a pipe no Duration. Both readers count the blocks' samples
 // less the trims, the presented timeline, as ffmpeg plays Opus and Vorbis
 // (ffmpeg 8.0.1 applies no CodecDelay for MP3 or AAC, which the Matroska
-// specification says to).
+// specification says to). Beside a video track as alone: a yt-dlp merge,
+// whose Opus blocks the merge shifts 7 ms, and ffmpeg's H.264 with AAC.
 func TestRealMatroskaLength(t *testing.T) {
 	for _, tc := range []struct {
 		name, hint string
@@ -265,6 +321,8 @@ func TestRealMatroskaLength(t *testing.T) {
 		{"mka-length-mp3.mka", "mka", 22050},
 		{"mka-length-aac.mka", "mka", 22528},
 		{"mka-length-opus-pipe.webm", "webm", 24000},
+		{"mkv-video-ytdlp.webm", "webm", 48000},
+		{"mkv-video-h264-aac.mkv", "mkv", 45056},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := readReal(t, realFile(t, tc.name), tc.hint)
@@ -277,36 +335,49 @@ func TestRealMatroskaLength(t *testing.T) {
 }
 
 // TestRealMatroskaEncoderStamps: ffmpeg stamps ENCODER at segment scope (Lavf)
-// and at track scope (Lavc) in every Matroska file it writes. waxlabel reads
-// one ENCODER value and warns inherited-encoder of each stamp, its key set,
-// with no conflict; the mapper makes the stamps notes.
+// and at track scope (Lavc) in every Matroska file it writes; a stream copy
+// (`ffmpeg -c copy` of a LAME MP3 or an opusenc Opus) keeps the source's
+// encoder at track scope instead. waxlabel reads one ENCODER value, the
+// copy's own encoder where there is one, and warns inherited-encoder of each
+// stamp, its key set, with no conflict; the mapper makes the stamps notes.
 func TestRealMatroskaEncoderStamps(t *testing.T) {
-	raw := realFile(t, "mka-length-opus.webm")
-	doc, err := waxlabel.Parse(t.Context(), container.BytesSource(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stamps := 0
-	for _, w := range doc.Warnings() {
-		switch w.Code {
-		case waxlabel.WarnConflictingFamilies:
-			t.Errorf("waxlabel warns of a conflict: %v", w)
-		case waxlabel.WarnInheritedEncoder:
-			stamps++
-			if !slices.Equal(w.Keys, []tag.Key{tag.Encoder}) {
-				t.Errorf("an inherited-encoder warning names keys %v", w.Keys)
+	for _, tc := range []struct {
+		name, hint, encoder string
+		stamps              int
+	}{
+		{"mka-length-opus.webm", "webm", "Lavf62.3.100", 2},
+		{"mka-copy-lame.mka", "mka", "LAME3.101", 1},
+		{"webm-copy-opusenc.webm", "webm", "opusenc from opus-tools 0.2", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := realFile(t, tc.name)
+			doc, err := waxlabel.Parse(t.Context(), container.BytesSource(raw))
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if got := values(doc.Tags(), tag.Encoder); stamps != 2 || len(got) != 1 {
-		t.Errorf("waxlabel reads ENCODER %q and warns of %d stamps; want one value and two", got, stamps)
-	}
-	info, err := label.New().Read(t.Context(), container.BytesSource(raw), "webm", meta.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(info.Warnings) != 0 {
-		t.Errorf("the mapper warns: %v", info.Warnings)
+			stamps := 0
+			for _, w := range doc.Warnings() {
+				switch w.Code {
+				case waxlabel.WarnConflictingFamilies:
+					t.Errorf("waxlabel warns of a conflict: %v", w)
+				case waxlabel.WarnInheritedEncoder:
+					stamps++
+					if !slices.Equal(w.Keys, []tag.Key{tag.Encoder}) {
+						t.Errorf("an inherited-encoder warning names keys %v", w.Keys)
+					}
+				}
+			}
+			if got := values(doc.Tags(), tag.Encoder); stamps != tc.stamps || !slices.Equal(got, []string{tc.encoder}) {
+				t.Errorf("waxlabel reads ENCODER %q and warns of %d stamps; want %q and %d", got, stamps, tc.encoder, tc.stamps)
+			}
+			info, err := label.New().Read(t.Context(), container.BytesSource(raw), tc.hint, meta.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(info.Warnings) != 0 {
+				t.Errorf("the mapper warns: %v", info.Warnings)
+			}
+		})
 	}
 }
 
@@ -342,29 +413,112 @@ func TestRealFragmentedMP4Length(t *testing.T) {
 // TestRealChainedOggLength: a chained Ogg file, its logical streams one
 // after another as an Icecast rip is, plays every link in both readers,
 // each as it plays alone. A rip of a station that passes its files through
-// (ezstream) changes rate and channel count where its playlist does: the
-// engine converts those links to the first one's format, and waxlabel counts
-// them at its rate; these links run whole seconds, where the two counts meet
-// (TestRealChainedOggOtherRates has one that does not). waxlabel still reads
-// the first link's tags alone, and says so.
+// (ezstream) changes rate and channel count where its playlist does: both
+// readers count a link of another rate as the samples a conversion to the
+// first link's rate delivers for it, rounded up, and the engine converts it
+// so. waxlabel still reads the first link's tags alone, and says so.
 func TestRealChainedOggLength(t *testing.T) {
+	for _, tc := range []struct {
+		path, hint string // the file, from the repository's root
+		held       int64
+	}{
+		{"container/ogg/testdata/chained-vorbis.ogg", "ogg", 15435},
+		{"container/ogg/testdata/chained-opus.opus", "opus", 33600},
+		{"container/ogg/testdata/chained-flac.oga", "oga", 6400},
+		{"container/ogg/testdata/ezstream-vorbis.ogg", "ogg", 197904},
+		{"container/ogg/testdata/ezstream-opus.opus", "opus", 120000},
+		{"container/ogg/testdata/ezstream-mono-vorbis.ogg", "ogg", 125685},
+		{"container/ogg/testdata/ezstream-mono-opus.opus", "opus", 240000},
+		{"oracletest/testdata/real/chained-ezstream-rates.ogg", "ogg", 132808},
+	} {
+		t.Run(filepath.Base(tc.path), func(t *testing.T) {
+			r := readReal(t, repoFile(t, tc.path), tc.hint)
+			if r.wlErr != nil || int64(r.total) != tc.held || r.decoded != tc.held || r.strict != tc.held ||
+				r.decodeErr != nil || !r.warns(waxlabel.WarnChainedStream) {
+				t.Errorf("waxlabel reads %d (%v), chained %v; the engine probes %d and decodes %d (%v); the links hold %d",
+					r.total, r.wlErr, r.warns(waxlabel.WarnChainedStream), r.strict, r.decoded, r.decodeErr, tc.held)
+			}
+		})
+	}
+}
+
+// TestRealLiquidsoapOgg: liquidsoap's Ogg file outputs. Each link of an Opus
+// file reopened per track ends with a page of no packets one granule past
+// the page before; its Ogg FLAC output ends a link in a page whose body is
+// missing, the next link starting inside it, which fails its CRC; its Opus
+// output over several tracks opens with a link of headers alone. Both readers
+// play what the links hold, as ffmpeg does, and waxlabel takes the file's
+// properties from the first link that holds audio.
+func TestRealLiquidsoapOgg(t *testing.T) {
 	for _, tc := range []struct {
 		name, hint string
 		held       int64
 	}{
-		{"chained-vorbis.ogg", "ogg", 15435},
-		{"chained-opus.opus", "opus", 33600},
-		{"chained-flac.oga", "oga", 6400},
-		{"ezstream-vorbis.ogg", "ogg", 197904},
-		{"ezstream-opus.opus", "opus", 120000},
-		{"ezstream-mono-vorbis.ogg", "ogg", 125685},
-		{"ezstream-mono-opus.opus", "opus", 240000},
+		{"opus-liquidsoap.opus", "opus", 13440},
+		{"oga-liquidsoap.oga", "oga", 55700},
+		{"opus-liquidsoap-file.opus", "opus", 34560},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := readReal(t, repoFile(t, "container", "ogg", "testdata", tc.name), tc.hint)
-			if r.wlErr != nil || int64(r.total) != tc.held || r.decoded != tc.held || r.decodeErr != nil || !r.warns(waxlabel.WarnChainedStream) {
-				t.Errorf("waxlabel reads %d (%v), chained %v; the engine decodes %d (%v); the links hold %d",
-					r.total, r.wlErr, r.warns(waxlabel.WarnChainedStream), r.decoded, r.decodeErr, tc.held)
+			r := readReal(t, realFile(t, tc.name), tc.hint)
+			if r.wlErr != nil || int64(r.total) != tc.held || r.warns(waxlabel.WarnNoAudioFrames) || r.decoded != tc.held || r.decodeErr != nil {
+				t.Errorf("waxlabel reads %d (%v), no-audio %v; the engine decodes %d (%v); the links hold %d",
+					r.total, r.wlErr, r.warns(waxlabel.WarnNoAudioFrames), r.decoded, r.decodeErr, tc.held)
+			}
+		})
+	}
+}
+
+// TestRealXingCountsPastItsFrames: GStreamer's xingmux (the MP3 profile of
+// GNOME's rippers) counts its own Xing frame, and a piece mp3splt 2.6.2 cuts
+// from a LAME file counts a frame past its own, neither vouched for by a
+// LAME or libav extension. Both readers measure the frames, as mpg123 and
+// ffmpeg play them.
+func TestRealXingCountsPastItsFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		held int64
+	}{{"mp3-xingmux.mp3", 46080}, {"mp3-mp3splt.mp3", 42671}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readReal(t, realFile(t, tc.name), "mp3")
+			if r.wlErr != nil || int64(r.total) != tc.held || r.decoded != tc.held || r.strict != tc.held {
+				t.Errorf("waxlabel reads %d (%v), the engine probes %d and decodes %d (%v); the frames hold %d",
+					r.total, r.wlErr, r.strict, r.decoded, r.decodeErr, tc.held)
+			}
+		})
+	}
+}
+
+// TestRealMP4Producers: fdkaac's default (qaac's too) states its gapless
+// trims in iTunSMPB alone, with no edit list, as GStreamer plays it (ffmpeg
+// takes off the delay alone, 45056); MP4Box imports ADTS HE-AAC and HE-AACv2
+// signalling no SBR or PS, as ffmpeg's copy of the same streams reads;
+// GStreamer's fragmented Opus states its first sample short by the pre-skip
+// with no edit list, and ffmpeg's single-file fMP4 HLS has an edit from
+// media time 0, both of the 60408 samples their encoder was given. Both
+// readers read the rate, channels and samples that play.
+func TestRealMP4Producers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rate, ch int
+		held     int64
+	}{
+		{"m4a-itunsmpb-fdkaac.m4a", 44100, 2, 44113},
+		{"m4a-mp4box-hev1.m4a", 44100, 2, 49152},
+		{"m4a-mp4box-hev2.m4a", 48000, 2, 49152},
+		{"m4a-copy-hev1.m4a", 44100, 2, 49152},
+		{"m4a-copy-hev2.m4a", 48000, 2, 49152},
+		{"mp4-opus-gst-frag.mp4", 48000, 2, 60408},
+		{"m4s-opus-hls.m4s", 48000, 2, 60408},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readReal(t, realFile(t, tc.name), "mp4")
+			rate, ch := r.wlFormat()
+			if r.wlErr != nil || rate != tc.rate || ch != tc.ch || int64(r.total) != tc.held {
+				t.Errorf("waxlabel reads %d Hz %d ch, %d samples (%v); want %d Hz %d ch, %d", rate, ch, r.total, r.wlErr, tc.rate, tc.ch, tc.held)
+			}
+			if r.rate != tc.rate || r.ch != tc.ch || r.decoded != tc.held || r.strict != tc.held || r.decodeErr != nil {
+				t.Errorf("the engine reads %d Hz %d ch, probes %d and decodes %d (%v); want %d Hz %d ch, %d",
+					r.rate, r.ch, r.strict, r.decoded, r.decodeErr, tc.rate, tc.ch, tc.held)
 			}
 		})
 	}

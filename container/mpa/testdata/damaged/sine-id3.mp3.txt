@@ -234,7 +234,7 @@ junk-island p18 20736 1152 ff689cff
 junk-island p19 21888 1152 84a6bfd3
 junk-island warnings 2
 junk-island w0 damage at 4684: 16802 unparsable bytes skipped
-junk-island w1 note at 25666: the metadata frame declares 21 frames but the run holds 20
+junk-island w1 damage at 25666: the metadata frame declares 21 frames but the run holds 20
 junk-island seek 6048 landed 0, then 0 1152 1ce258ea
 junk-island seek 12096 landed 5760, then 5760 1152 51246170
 junk-island seek 18144 landed 11520, then 11520 1152 7b6f67e3
@@ -355,7 +355,7 @@ zero-middle p18 20736 1152 ff689cff
 zero-middle p19 21888 1152 84a6bfd3
 zero-middle warnings 2
 zero-middle w0 damage at 4684: 418 unparsable bytes skipped
-zero-middle w1 note at 9282: the metadata frame declares 21 frames but the run holds 20
+zero-middle w1 damage at 9282: the metadata frame declares 21 frames but the run holds 20
 zero-middle seek 6048 landed 0, then 0 1152 1ce258ea
 zero-middle seek 12096 landed 5760, then 5760 1152 51246170
 zero-middle seek 18144 landed 11520, then 11520 1152 7b6f67e3

@@ -74,8 +74,7 @@ type Options struct {
 	Warn func(off int64, msg string) error
 	// Note records a finding Strict must not escalate, at an offset, with
 	// the message already formatted for the same reason Warn's is. A count
-	// that overruns the run, or comes up one frame short of it on an
-	// otherwise clean end, is the file being loose rather than damaged, and
+	// that overruns the run is the file being loose rather than damaged, and
 	// the walk settles the length either way. A nil hook drops findings.
 	Note func(off int64, msg string)
 	// Trailer reports whether the region from off to the end of data is tag
@@ -126,17 +125,15 @@ type Walker struct {
 	grew bool
 
 	// declared is the frame count a metadata frame stated, 0 when there was
-	// none or it was too large for the payload to hold. compared marks the
-	// one comparison of it against the finished index as run, and endFinding
-	// records that the run ended on damage rather than cleanly, which is
-	// what decides whether a one-frame shortfall is a Note or damage. skipped
-	// records a mid-run finding, bytes the walk stepped over between two
-	// indexed frames, which is the one finding a restored index would omit
-	// (see Snapshot).
-	declared int64
-	// summed is how many joined streams' counts declared sums, 1 for a run
-	// that is one stream.
-	summed     int64
+	// none, it was too large for the payload to hold, or it is a bare
+	// stream's that the frame does not vouch for and whose byte count the
+	// data holds (cutShort). compared marks the one comparison of it against
+	// the finished index as run, and endFinding records that the run ended on
+	// damage rather than cleanly, which a snapshot must not mark complete
+	// (see Snapshot). skipped records a mid-run finding, bytes the walk
+	// stepped over between two indexed frames, which is the one finding a
+	// restored index would omit.
+	declared   int64
 	compared   bool
 	endFinding bool
 	skipped    bool
@@ -243,8 +240,9 @@ func (w *Walker) note(off int64, format string, args ...any) {
 // frame: a free-format stream is refused, junk at the head and behind a
 // metadata frame is scanned past and reported, and a Xing, Info, or VBRI
 // metadata frame is consumed rather than delivered. It reports what that
-// frame declared, summed over the joins its byte counts name, and whether
-// there was one; Stated is the track that states.
+// frame declared, summed over the joins its byte counts name where it
+// vouches for its counts (VBRInfo.Vouched), and whether there was one;
+// Stated is the track that states.
 func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 	none := VBRInfo{Delay: -1, Padding: -1}
 
@@ -326,14 +324,34 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 		return none, false, w.w.Err()
 	}
 
+	// A bare stream's count is a claim only where the metadata frame vouches
+	// for it (VBRInfo.Vouched). Where it does not, the walk measures the run,
+	// which is open: the delay still comes off the head, and the end trim
+	// comes off only as far as the frames reach the count (streamTrims). Its
+	// byte count still ends the stream where another is joined on (joined).
+	//
+	// LAME 3.97 and earlier counted the tags it wrote around a file into the
+	// byte count, and the stream alone into the music length: where that
+	// runs from the metadata frame to the tags at the end of the data, the
+	// counts stand, and the stream ends there.
+	if hasTag && w.opts.Joined && !tag.Vouched && tag.Music > 0 && tag.Bytes > tag.Music &&
+		tagOff+tag.Music == w.w.DataEnd() {
+		tag.Bytes, tag.Vouched = tag.Music, true
+	}
+	// A stream holding fewer bytes than its byte count states was cut: its
+	// count is the claim the cut falls short of (cutShort).
+	if hasTag && w.opts.Joined && !tag.Vouched && w.cutShort(tagOff, tag) {
+		tag.Vouched = true
+	}
+	unvouched := hasTag && w.opts.Joined && !tag.Vouched
+
 	// Bound the declared count by what the payload can hold, the way riff
 	// bounds its fact chunk: the smallest compliant frame puts a ceiling on
 	// the run at O(1), and a count above it is one the bytes are not
 	// describing. The padding goes with it, since a stream cut that short
 	// holds none of its end. The delay is still the encoder's, as on a file
 	// cut later, and a bare stream keeps it (statedJoined).
-	lone := tag
-	if hasTag {
+	if hasTag && !unvouched {
 		if room := w.w.DataEnd() - first; tag.Frames > MaxFrames(room) {
 			if err := w.warn(tagOff, "the metadata frame declares %d frames, more than %d bytes can hold; ignored",
 				tag.Frames, room); err != nil {
@@ -341,15 +359,20 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 			}
 			tag.Frames, tag.Padding = 0, -1
 		}
-		lone = tag
-		if w.opts.Joined {
-			var err error
-			if tag, err = w.joined(tagOff, first, h, free, tag); err != nil {
-				return none, false, err
-			}
+	}
+	lone, counted := tag, tag.Frames
+	if unvouched {
+		lone.Frames = 0
+	}
+	if hasTag && w.opts.Joined {
+		var err error
+		if tag, err = w.joined(tagOff, first, h, free, tag); err != nil {
+			return none, false, err
 		}
 	}
-	w.declared = tag.Frames
+	if !unvouched {
+		w.declared = tag.Frames
+	}
 
 	w.hdr = h
 	w.spf = int64(h.SamplesPerFrame())
@@ -358,7 +381,7 @@ func (w *Walker) Begin(off int64) (VBRInfo, bool, error) {
 		w.stated = w.statedJoined(lone, tag)
 		w.open = w.stated.Samples < 0
 		_, back := decodedTrims(lone)
-		w.streams = []joinedStream{{front: w.stated.Delay, back: back}}
+		w.streams = []joinedStream{{front: w.stated.Delay, back: back, counted: counted}}
 	} else {
 		samples, delay, padding := tag.Gapless(w.spf)
 		w.stated = container.Track{Samples: samples, Delay: delay, Padding: padding}
@@ -417,14 +440,15 @@ func (w *Walker) peel(floor int64) error {
 // them (jointtag), ends its stream where a file joined onto it begins: the
 // frame count beside it covers only its own stream.
 //
-// Where every stream states its own counts, the run's count is their sum,
-// each later stream's metadata frame counted as the frame it is delivered
-// as, and the end padding is the last stream's. Where one does not, nothing
-// says where the run ends: the count and the padding are dropped. So it is
-// where a count, or the sum, is more than the bytes behind it can hold,
-// which is reported as it is for a lone stream, and as there the padding goes
-// with that count and the delay stays. A count that ends on no such frame is
-// merely a count, and tag comes back as it was.
+// Where every stream states its own counts and vouches for them
+// (VBRInfo.Vouched), the run's count is their sum, each later stream's
+// metadata frame counted as the frame it is delivered as, and the end
+// padding is the last stream's. Where one does not, nothing says where the
+// run ends: the count and the padding are dropped. So it is where a count, or
+// the sum, is more than the bytes behind it can hold, which is reported as it
+// is for a lone stream, and as there the padding goes with that count and the
+// delay stays. A count that ends on no such frame is merely a count, and tag
+// comes back as it was, less a frame count it does not vouch for.
 //
 // Each join is recorded where the joined stream's first frame begins, with
 // its metadata frame (chain), so the walk opens a stream there and the head
@@ -434,7 +458,10 @@ func (w *Walker) peel(floor int64) error {
 // lands on one is a join only where something says the stream ends there:
 // tags, a metadata frame, or its own frame count (countsAgree).
 func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo) (VBRInfo, error) {
-	out, open, summed := tag, false, int64(1)
+	out, open := tag, false
+	if !tag.Vouched {
+		out.Frames = 0
+	}
 	var refused, failed error
 	_, err := w.w.Try(false, func() bool {
 		for i := 0; tag.Bytes > 0 && at+tag.Bytes < w.w.DataEnd(); i++ {
@@ -453,8 +480,14 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 				return true
 			}
 			out.Joined = true
-			if !meta {
+			var counted int64
+			switch {
+			case !meta:
 				t = VBRInfo{Delay: -1, Padding: -1}
+			case !t.Vouched && !w.cutShort(next, t):
+				// A count the frame does not vouch for is no claim: the run
+				// is open from here, as behind a stream that states none.
+				counted, t.Frames = t.Frames, 0
 			}
 			// What the bytes behind this stream's metadata frame can hold,
 			// and what the whole run's can.
@@ -465,7 +498,10 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 				refused = w.warn(next, "the joined metadata frames declare %d frames, more than %d bytes can hold; ignored", sum, room)
 				t.Frames, t.Padding = 0, -1
 			}
-			w.chain = append(w.chain, chainJoin{off: next, head: meta, info: t})
+			if t.Frames > 0 {
+				counted = t.Frames
+			}
+			w.chain = append(w.chain, chainJoin{off: next, head: meta, info: t, counted: counted})
 			if i == maxJoins || t.Frames <= 0 || t.Bytes <= 0 || out.Frames <= 0 || refused != nil {
 				open = true
 				return true
@@ -479,7 +515,6 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 			if fh, err := mp3.ParseHeader(w.w.Peek(first, mp3.HeaderLen)); err == nil && fh.SizeWith(int(free)) > 0 {
 				ref = fh
 			}
-			summed++
 		}
 		return true
 	})
@@ -492,18 +527,26 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 		return out, refused
 	case open:
 		out.Frames, out.Padding = 0, -1
-	case out.Joined:
-		w.summed = summed
 	}
 	return out, nil
 }
 
+// cutShort reports whether the stream whose metadata frame, tag, begins at
+// at states a byte count the data does not hold: a download cut short of a
+// stream whose count the frame does not vouch for, as waxlabel finds one from
+// the same byte count. Such a count is the claim the cut falls short of, and
+// the walk reports the shortfall against it (compare). A byte count the data
+// holds leaves the count no claim.
+func (w *Walker) cutShort(at int64, tag VBRInfo) bool {
+	return tag.Frames > 0 && tag.Bytes > 0 && at+tag.Bytes > w.w.DataEnd()
+}
+
 // countsAgree reports whether a stream's frame count ends its audio where
 // its byte count does, at end: the bytes from first are what frames frames
-// at unit's bit rate take, or one frame fewer for an encoder that counts its
-// metadata frame. No frame count is nothing to disagree with. A stream of
-// varying frame sizes agrees where its frames, walked, are that many
-// (framesAgree).
+// at unit's bit rate take, or one frame fewer, so frames joined behind a
+// count one past its stream's still play. No frame count is nothing to
+// disagree with. A stream of varying frame sizes agrees where its frames,
+// walked, are that many (framesAgree).
 //
 // An encoder holds a bit rate by padding some frames a byte, so a run of
 // frames is within a byte of their count times the average frame; a window
@@ -576,7 +619,7 @@ func (w *Walker) framesAgree(first, end int64, unit mp3.Header, frames int64) bo
 // free is the free-format length the stream before it hands on. A read that
 // fails is the error.
 func (w *Walker) opensAt(off int64, ref mp3.Header, free int64) (runFrame, bool, error) {
-	r, err := jointtag.Pass[runFrame](context.Background(), &w.joints, off, &runStream{w: w, ref: ref, free: free})
+	r, err := jointtag.Pass(context.Background(), &w.joints, off, &runStream{w: w, ref: ref, free: free})
 	if err != nil || !r.On || r.Tags == 0 && r.At+r.Frame.size+mp3.HeaderLen > w.w.DataEnd() {
 		return runFrame{}, false, err
 	}
@@ -637,12 +680,12 @@ func (w *Walker) latchDone() error {
 
 // compare checks the count a metadata frame declared against the frames the
 // finished index holds, once. A shortfall shrinks the length the walk
-// settles, so it is damage: the file promised audio its bytes do not hold.
-// Two shapes are the file being loose rather than damaged, and are Notes: an
-// overrun, where the tag simply undercounts a run that is all there; and a
-// shortfall of exactly one frame on a run that ended cleanly, which is what
-// an encoder counting its own metadata frame produces on an intact file. A
-// run of joined streams may fall short by one frame for each of them.
+// settles, so it is damage: the file promised audio its bytes do not hold,
+// by however many frames. An overrun, where the tag simply undercounts a run
+// that is all there, is the file being loose rather than damaged, and is a
+// Note. An intact file whose count misses its frames has a metadata frame
+// that does not vouch for the count, and a bare stream's such count is never
+// declared (Begin).
 func (w *Walker) compare() error {
 	if w.compared {
 		return nil
@@ -659,9 +702,6 @@ func (w *Walker) compare() error {
 	switch {
 	case n > w.declared:
 		w.note(end, "the run holds %d frames past the %d the metadata frame declares", n-w.declared, w.declared)
-		return nil
-	case w.declared-n <= max(w.summed, 1) && !w.endFinding:
-		w.note(end, "the metadata frame declares %d frames but the run holds %d", w.declared, n)
 		return nil
 	default:
 		if err := w.warn(end, "the metadata frame declares %d frames but the run holds %d", w.declared, n); err != nil {
@@ -862,7 +902,7 @@ func (w *Walker) extend(ctx context.Context) (bool, error) {
 		// data end the run, frames inside their frames theirs, where what
 		// they hold bears out their sizes: where it does not, the scan below
 		// finds what they may hide.
-		r, err := jointtag.Pass[runFrame](ctx, &w.joints, next, &runStream{w: w, ref: w.hdr, free: w.curFree()})
+		r, err := jointtag.Pass(ctx, &w.joints, next, &runStream{w: w, ref: w.hdr, free: w.curFree()})
 		switch {
 		case err != nil:
 			return false, err

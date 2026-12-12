@@ -17,7 +17,7 @@ var _ container.Muxer = (*Muxer)(nil)
 // MuxerVersion is this muxer's term in the ADR-0004 cache key. Bump it for a
 // change to what gets written around unchanged encoded packets, which no
 // encoder or DSP version can notice.
-const MuxerVersion = "mpa-mux-5"
+const MuxerVersion = "mpa-mux-6"
 
 // Muxer writes one MP3 track as a bare Layer III elementary stream led by a
 // Xing/Info metadata frame with a LAME-format gapless extension. NeedsSeek
@@ -235,7 +235,7 @@ func (m *Muxer) End(trailer codec.Trailer) error {
 		frames:   m.audioFrames,
 		toc:      toc,
 		bytes:    stream,
-		musicLen: stream - int64(m.infoLen),
+		musicLen: stream,
 		musicCRC: m.musicCRC,
 	})
 	if info == nil || len(info) != m.infoLen {
@@ -424,7 +424,7 @@ type infoFields struct {
 	frames         int
 	toc            []byte // measured seek table, nil for the linear guess
 	bytes          int64  // Xing byte count: the whole MPEG stream, 0 unknown
-	musicLen       int64  // LAME music length: the audio frames alone, 0 unknown
+	musicLen       int64  // LAME music length: the whole MPEG stream, like bytes, 0 unknown
 	musicCRC       uint16
 }
 
@@ -514,8 +514,11 @@ func (m *Muxer) buildInfoFrame(f infoFields) []byte {
 	}
 	flags, used := pickFields(avail, lame, canonical)
 	if used+lame > avail {
+		// The prefix stops short of the music length that vouches for a byte
+		// count, so the frame states none, and a reader takes its frame
+		// count as the extension's own rule has it.
 		lame = lamePrefixLen
-		flags, used = pickFields(avail, lame, canonical)
+		flags, used = pickFields(avail, lame, canonical&^xingFlagBytes)
 	}
 	if used+lame > avail {
 		// No room for even the gapless fields. The frame keeps the marker and
@@ -599,10 +602,12 @@ func (m *Muxer) buildInfoFrame(f infoFields) []byte {
 	b[24] = miscByte(m.h)
 	// Bytes 25..27 stay zero: no MP3 gain, no preset, no surround info.
 	//
-	// The music length and CRC cover the audio frames alone. The spec's
-	// extent is the file past its tags and this frame, and it has to be:
-	// a CRC over this frame would have to include the field it is being
-	// written into.
+	// The music length is the byte count's, this frame among it, as LAME
+	// and libav write it: a reader takes a music length unlike the byte
+	// count for counts a tool copied from another stream, and measures the
+	// file instead. The music CRC covers the audio frames alone, since a
+	// CRC over this frame would have to include the field it is written
+	// into.
 	if f.musicLen > 0 && f.musicLen <= int64(^uint32(0)) {
 		binary.BigEndian.PutUint32(b[28:], uint32(f.musicLen))
 	}

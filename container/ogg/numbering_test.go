@@ -256,7 +256,7 @@ func TestEveryOggTrackNamesTheDemuxerRevision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const want = "ogg-demux-5"
+		const want = "ogg-demux-6"
 		if got := d.Tracks()[0].DemuxerVersion; got != want || want != DemuxerVersion {
 			t.Errorf("%s: the %s track names demuxer revision %q, want %q", name, d.Tracks()[0].Codec, got, want)
 		}

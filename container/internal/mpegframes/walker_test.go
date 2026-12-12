@@ -836,10 +836,9 @@ func TestAFailedHeaderReadNeverFinishesTheWalk(t *testing.T) {
 //
 // Which side it lands on is the whole of it. A run that comes up short
 // promised audio its bytes do not hold, so the length shrinks and that is
-// damage. A run that overruns holds everything the tag named and more, and a
-// run one frame short of a count on an otherwise clean end is an encoder
-// counting its own metadata frame; both are Notes, and both settle the same
-// way.
+// damage, one frame short on a clean end as much as more: a file cut on a
+// frame boundary is just that. A run that overruns holds everything the tag
+// named and more, which is a Note.
 func TestDeclaredCountIsCheckedAgainstTheRun(t *testing.T) {
 	const short = "the metadata frame declares 8 frames but the run holds 5"
 	for _, tc := range []struct {
@@ -856,7 +855,7 @@ func TestDeclaredCountIsCheckedAgainstTheRun(t *testing.T) {
 		{
 			"one frame short on a clean end",
 			append(xingFrame(6, false, 0, 0), frames(5)...),
-			"", "the metadata frame declares 6 frames but the run holds 5", 0,
+			"the metadata frame declares 6 frames but the run holds 5", "", 1,
 		},
 		{
 			"the run overruns the count",

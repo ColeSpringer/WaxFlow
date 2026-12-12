@@ -84,16 +84,6 @@ func machineKeyLint(w waxlabel.Warning) bool {
 		!slices.ContainsFunc(w.NativeNames, func(n string) bool { return !strings.HasPrefix(n, "iTun") })
 }
 
-// stampConflict spots a conflicting-families warning over ENCODER alone. A
-// stream copy keeps its source's encoder at track scope beside ffmpeg's Lavf
-// stamp at segment scope (`ffmpeg -c copy` of a LAME MP3 or an opusenc Opus
-// into Matroska), which the library reads as two conflicting values, and a
-// file output drops the stamp anyway (meta.WithoutEncoding).
-func stampConflict(w waxlabel.Warning) bool {
-	return w.Code == waxlabel.WarnConflictingFamilies && len(w.Keys) > 0 &&
-		!slices.ContainsFunc(w.Keys, func(k tag.Key) bool { return k != tag.Encoder })
-}
-
 // Mapper is the waxlabel-backed meta.Mapper.
 type Mapper struct {
 	log *slog.Logger
@@ -161,7 +151,7 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	// start order, and these chapters take a demuxer's place.
 	container.SortChapters(info.Chapters)
 	for _, w := range doc.Warnings() {
-		if sourceLint[w.Code] || machineKeyLint(w) || stampConflict(w) {
+		if sourceLint[w.Code] || machineKeyLint(w) {
 			info.Notes = append(info.Notes, w.String())
 			continue
 		}

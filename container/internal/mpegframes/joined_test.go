@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -28,12 +29,21 @@ func streamCounting(n int, count uint32, delay, padding uint16) []byte {
 	head := xingFrame(count, false, 0, 0)
 	off := 4 + sideInfo
 	binary.BigEndian.PutUint32(head[off+4:], 3) // frames and bytes
-	binary.BigEndian.PutUint32(head[off+12:], uint32((n+1)*frameLen))
 	p := off + 16
 	copy(head[p:], "LAME3.100")
 	b := head[p+9+12:]
 	b[0], b[1], b[2] = byte(delay>>4), byte(delay<<4)|byte(padding>>8), byte(padding)
+	putBytes(head, uint32((n+1)*frameLen))
 	return append(head, frames(n)...)
+}
+
+// putBytes states n as the byte count of the stream that the metadata frame
+// streamCounting lays out opens, and as its music length, which LAME writes
+// alike: the extension vouches for the counts.
+func putBytes(head []byte, n uint32) {
+	off := 4 + sideInfo
+	binary.BigEndian.PutUint32(head[off+12:], n)
+	binary.BigEndian.PutUint32(head[off+16+28:], n)
 }
 
 // id3v2 is a leading tag of n body bytes; id3v1 a trailing one.
@@ -224,7 +234,7 @@ func manyTrims(n int) map[int][2]int64 {
 func TestAByteCountThatIsMerelyWrongDemotesNothing(t *testing.T) {
 	setBytes := func(data []byte, n int) []byte {
 		data = bytes.Clone(data)
-		binary.BigEndian.PutUint32(data[4+sideInfo+12:], uint32(n))
+		putBytes(data, uint32(n))
 		return data
 	}
 	a := stream(5, 576, 1000)
@@ -271,9 +281,8 @@ func paddedStream(n int, delay, padding uint16) (data []byte, lens []int) {
 		data = append(data, f...)
 		lens = append(lens, len(f))
 	}
-	off := 4 + sideInfo
-	binary.BigEndian.PutUint32(data[off+8:], uint32(n))
-	binary.BigEndian.PutUint32(data[off+12:], uint32(len(data)))
+	binary.BigEndian.PutUint32(data[4+sideInfo+8:], uint32(n))
+	putBytes(data, uint32(len(data)))
 	return data, lens
 }
 
@@ -291,7 +300,7 @@ func TestAShortCountOnAPaddedStreamDemotesNothing(t *testing.T) {
 	for k := 1; k <= 24; k++ {
 		short += lens[n-k]
 		data := bytes.Clone(whole)
-		binary.BigEndian.PutUint32(data[4+sideInfo+12:], uint32(len(whole)-short))
+		putBytes(data, uint32(len(whole)-short))
 		var o walkOpts
 		_, tag := beginBare(t, data, &o)
 		if tag.Joined || tag.Frames != n || tag.Padding != 1000 {
@@ -303,12 +312,12 @@ func TestAShortCountOnAPaddedStreamDemotesNothing(t *testing.T) {
 	if !tag.Joined || tag.Frames != 0 {
 		t.Errorf("frames joined on: tag = %+v, want joined with no count", tag)
 	}
-	// An encoder that counts its metadata frame states one frame more.
+	// A count one frame past the stream's frames ends it there too.
 	counted := bytes.Clone(whole)
 	binary.BigEndian.PutUint32(counted[4+sideInfo+8:], n+1)
 	_, tag = beginBare(t, slices.Concat(counted, frames(4)), &o)
 	if !tag.Joined || tag.Frames != 0 {
-		t.Errorf("frames joined on a stream that counts its metadata frame: tag = %+v, want joined", tag)
+		t.Errorf("frames joined on a stream counting a frame past them: tag = %+v, want joined", tag)
 	}
 }
 
@@ -326,19 +335,20 @@ func variedStream(n int, count uint32, delay, padding uint16) []byte {
 		}
 		data = append(data, f...)
 	}
-	binary.BigEndian.PutUint32(data[4+sideInfo+12:], uint32(len(data)))
+	putBytes(data, uint32(len(data)))
 	return data
 }
 
 // TestFramesJoinedOntoAVariedStreamPlay: a byte count that ends on a frame
 // with no metadata frame, behind a stream whose frames vary in size, ends its
 // stream there where the frames up to it are as many as its count says, or
-// one fewer for an encoder that counts its metadata frame, as a walk of them
-// finds. The frames behind play untrimmed and the first stream keeps its
-// trims, as behind a constant bit rate stream. A count those frames do not
-// bear out leaves the tag as it was.
+// one fewer, as a walk of them finds. The frames behind play untrimmed and
+// the first stream keeps its trims, as behind a constant bit rate stream,
+// but for an end trim the frame past them would have held, which a count one
+// past them puts beyond its stream. A count those frames do not bear out
+// leaves the tag as it was.
 func TestFramesJoinedOntoAVariedStreamPlay(t *testing.T) {
-	for _, count := range []uint32{5, 6} {
+	for count, back := range map[uint32]int64{5: 471, 6: 0} {
 		data := slices.Concat(variedStream(5, count, 576, 1000), frames(4))
 		var o walkOpts
 		w, tag := beginBare(t, data, &o)
@@ -349,11 +359,15 @@ func TestFramesJoinedOntoAVariedStreamPlay(t *testing.T) {
 			t.Errorf("count %d: stated %d samples, trims %d/%d, %d inside; want no length, 1105/0, 471",
 				count, st.Samples, st.Delay, st.Padding, st.MidPadding)
 		}
-		if got, want := trimsOf(packets(t, w)), map[int][2]int64{4: {0, 471}}; !maps.Equal(got, want) {
+		want := map[int][2]int64{}
+		if back > 0 {
+			want[4] = [2]int64{0, back}
+		}
+		if got := trimsOf(packets(t, w)); !maps.Equal(got, want) {
 			t.Errorf("count %d: the packets carry trims %v, want %v", count, got, want)
 		}
-		if tr := settled(t, w); tr.Samples != 9*frameSPF-1105-471 {
-			t.Errorf("count %d: a walk settled %d samples, want %d", count, tr.Samples, 9*frameSPF-1105-471)
+		if tr := settled(t, w); tr.Samples != 9*frameSPF-1105-back {
+			t.Errorf("count %d: a walk settled %d samples, want %d", count, tr.Samples, 9*frameSPF-1105-back)
 		}
 		if len(o.msgs) != 0 {
 			t.Errorf("count %d: warnings %v", count, o.msgs)
@@ -362,7 +376,7 @@ func TestFramesJoinedOntoAVariedStreamPlay(t *testing.T) {
 	whole := variedStream(5, 5, 576, 1000)
 	short := slices.Concat(whole, frames(4))
 	// The last two frames are 522 and 417 bytes long.
-	binary.BigEndian.PutUint32(short[4+sideInfo+12:], uint32(len(whole)-522-frameLen))
+	putBytes(short, uint32(len(whole)-522-frameLen))
 	for name, tc := range map[string]struct {
 		data  []byte
 		count int64
@@ -491,30 +505,179 @@ func TestAJoinedCountPastTheBytesIsIgnored(t *testing.T) {
 	}
 }
 
-// TestJoinedStreamsThatCountTheirOwnFrame: an encoder that counts its own
-// metadata frame leaves an intact file one frame short of its count, which is
-// a Note. Files of such an encoder joined are short by one frame each, and
-// that is the same looseness, not damage: nothing is truncated. One frame
-// more than that missing is a shortfall.
-func TestJoinedStreamsThatCountTheirOwnFrame(t *testing.T) {
-	a, b := streamCounting(5, 6, 576, 1000), streamCounting(7, 8, 576, 1200)
+// splitPiece is streamCounting whose extension's music length is music
+// rather than the byte count, as mp3splt leaves a piece's: it rewrites the
+// counts and keeps its source's extension.
+func splitPiece(n int, count uint32, delay, padding uint16, music uint32) []byte {
+	data := streamCounting(n, count, delay, padding)
+	binary.BigEndian.PutUint32(data[4+sideInfo+16+28:], music)
+	return data
+}
+
+// xingmuxStream is a metadata frame stating a frame count and a byte count
+// with no extension behind them, counting itself among the frames, as
+// GStreamer's xingmux writes one, and the n frames behind it.
+func xingmuxStream(n int) []byte {
+	head := xingFrame(uint32(n+1), false, 0, 0)
+	binary.BigEndian.PutUint32(head[4+sideInfo+4:], 3) // frames and bytes
+	binary.BigEndian.PutUint32(head[4+sideInfo+12:], uint32((n+1)*frameLen))
+	return append(head, frames(n)...)
+}
+
+// TestACountNotVouchedForIsNoClaim: a count its metadata frame does not
+// vouch for (VBRInfo.Vouched) states no length, and the walk measures the
+// run. GStreamer's xingmux counts its own frame and writes no extension, so
+// nothing is trimmed; an mp3splt piece counts frames it does not hold and
+// keeps its source's extension, so its delay comes off the head and its end
+// trim only as far as its frames reach its count, which is where a decoder
+// would take it. Neither is damage, alone or joined, and nothing is
+// truncated. A count the extension vouches for one frame past the run is a
+// file cut short.
+func TestACountNotVouchedForIsNoClaim(t *testing.T) {
+	const music = 41147 // the source's stream, which no piece is
 	for _, tc := range []struct {
-		name        string
-		data        []byte
-		notes, msgs int
+		name    string
+		data    []byte
+		samples int64
+		trims   map[int][2]int64
+		damage  bool
 	}{
-		{"one file", a, 1, 0},
-		{"two joined", slices.Concat(a, b), 1, 0},
-		{"two joined, a frame gone", slices.Concat(a, b[:len(b)-frameLen]), 0, 1},
+		{"xingmux", xingmuxStream(5), 5 * frameSPF, map[int][2]int64{}, false},
+		{"xingmux joined", slices.Concat(xingmuxStream(5), xingmuxStream(7)), 12 * frameSPF,
+			map[int][2]int64{5: {0, frameSPF}}, false},
+		{"a piece counting three frames past", splitPiece(5, 8, 576, 1000, music), 5*frameSPF - 1105,
+			map[int][2]int64{}, false},
+		{"a piece counting its frames", splitPiece(5, 5, 576, 1000, music), 5*frameSPF - 1105 - 471,
+			map[int][2]int64{4: {0, 471}}, false},
+		{"pieces joined", slices.Concat(splitPiece(5, 6, 576, 1000, music), splitPiece(7, 8, 576, 1200, music)),
+			5*frameSPF - 1105 + 7*frameSPF - 1105, map[int][2]int64{5: {0, frameSPF}, 6: {1105, 0}}, false},
+		{"a vouched count a frame past", streamCounting(5, 6, 576, 1000), 5*frameSPF - 1105, map[int][2]int64{}, true},
 	} {
-		var o walkOpts
-		w, _ := beginBare(t, tc.data, &o)
-		if err := w.Complete(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if len(o.notes) != tc.notes || len(o.msgs) != tc.msgs || (w.Truncated() != 0) != (tc.msgs != 0) {
-			t.Errorf("%s: notes %v, warnings %v, truncated %d; want %d notes and %d warnings", tc.name, o.notes, o.msgs, w.Truncated(), tc.notes, tc.msgs)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var o walkOpts
+			w, _ := beginBare(t, tc.data, &o)
+			if st := w.Stated(); (st.Samples < 0) == tc.damage {
+				t.Errorf("the open states %d samples", st.Samples)
+			}
+			if got := trimsOf(packets(t, w)); !maps.Equal(got, tc.trims) {
+				t.Errorf("the packets carry trims %v, want %v", got, tc.trims)
+			}
+			if tr := settled(t, w); tr.Samples != tc.samples {
+				t.Errorf("a walk settled %d samples, want %d", tr.Samples, tc.samples)
+			}
+			if len(o.notes) != 0 || (len(o.msgs) != 0) != tc.damage || (w.Truncated() != 0) != tc.damage {
+				t.Errorf("notes %v, warnings %v, %d samples truncated", o.notes, o.msgs, w.Truncated())
+			}
+		})
+	}
+}
+
+// TestALAME397SelfTaggedCountStands: LAME 3.97 and earlier counted the
+// ID3 tags it wrote around a file into the byte count and the stream alone
+// into the music length. Where the music length runs from the metadata frame
+// to the tags at the end of the data, the counts stand: the open states the
+// length, and the walk settles it with nothing to report.
+func TestALAME397SelfTaggedCountStands(t *testing.T) {
+	data := stream(5, 576, 1000)
+	putBytes(data, uint32(len(data)+128))
+	binary.BigEndian.PutUint32(data[4+sideInfo+16+28:], uint32(len(data)))
+	data = append(data, id3v1()...)
+	const want = 5*frameSPF - 1105 - 471
+	var o walkOpts
+	w, _ := beginBare(t, data, &o)
+	if st := w.Stated(); st.Samples != want || st.Padding != 471 {
+		t.Errorf("the open states %d samples, padding %d; want %d, 471", st.Samples, st.Padding, want)
+	}
+	if tr := settled(t, w); tr.Samples != want || len(o.msgs) != 0 || len(o.notes) != 0 {
+		t.Errorf("a walk settled %d samples, findings %v %v; want %d and none", tr.Samples, o.msgs, o.notes, want)
+	}
+}
+
+// TestARestoredIndexOfAPieceSettlesAsItsWalk: a sidecar of a run whose
+// count its frame does not vouch for restores complete, and the restore
+// settles the length and trims a cold walk does, with nothing to report: the
+// count is no claim on either path.
+func TestARestoredIndexOfAPieceSettlesAsItsWalk(t *testing.T) {
+	const n = IdxMinFrames + 50
+	data := splitPiece(n, n+3, 576, 1000, 99999)
+	build, _ := beginBare(t, data, &walkOpts{})
+	cold := settled(t, build)
+	blob := build.Snapshot()
+	if blob == nil {
+		t.Fatal("no snapshot after a full walk")
+	}
+	strict := walkOpts{fail: errors.New("strict")}
+	w, _ := beginBare(t, data, &strict)
+	if !w.Restore(blob) || !w.Done() {
+		t.Fatal("a strict owner declined a complete blob of a whole piece")
+	}
+	tr := w.Stated()
+	if err := w.Reader().SettleLength(&tr); err != nil || tr.Samples != cold.Samples || tr.Padding != cold.Padding ||
+		tr.Samples != n*frameSPF-1105 {
+		t.Errorf("a restore settled %d samples, padding %d (%v); a walk %d, %d; want %d",
+			tr.Samples, tr.Padding, err, cold.Samples, cold.Padding, n*frameSPF-1105)
+	}
+	if len(strict.msgs) != 0 || len(strict.notes) != 0 || w.Truncated() != 0 {
+		t.Errorf("a restore reported %v, notes %v, %d samples truncated", strict.msgs, strict.notes, w.Truncated())
+	}
+}
+
+// TestACutPieceFallsShortOfItsCount: a count its frame does not vouch for is
+// no claim while the data holds the byte count beside it, but a stream that
+// holds fewer bytes than that was cut, and its count is the claim the cut
+// falls short of: a walk reports the shortfall as damage, with the samples
+// it says are gone, alone or joined behind a stream that vouches for its own.
+func TestACutPieceFallsShortOfItsCount(t *testing.T) {
+	const music = 41147
+	piece := splitPiece(7, 8, 576, 1000, music) // a frame past its 7, as mp3splt 2.6.2 counts
+	for _, tc := range []struct {
+		name     string
+		data     []byte
+		declared int64
+		run      int64
+	}{
+		{"alone, cut on a frame", piece[:len(piece)-2*frameLen], 8, 5},
+		{"alone, cut in a frame", piece[:len(piece)-2*frameLen-100], 8, 4},
+		{"joined, cut on a frame", slices.Concat(stream(5, 576, 1000), piece[:len(piece)-2*frameLen]), 5 + 1 + 8, 5 + 1 + 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var o walkOpts
+			w, _ := beginBare(t, tc.data, &o)
+			if err := w.Complete(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("the metadata frame declares %d frames but the run holds %d", tc.declared, tc.run)
+			if !slices.Contains(o.msgs, want) || w.Truncated() <= 0 {
+				t.Errorf("findings %q, %d samples truncated; want %q and samples gone", o.msgs, w.Truncated(), want)
+			}
+		})
+	}
+	// Whole, the piece holds its byte count: nothing to report.
+	var o walkOpts
+	w, _ := beginBare(t, piece, &o)
+	if err := w.Complete(context.Background()); err != nil || len(o.msgs) != 0 || len(o.notes) != 0 || w.Truncated() != 0 {
+		t.Errorf("whole: %v, findings %v %v, %d truncated", err, o.msgs, o.notes, w.Truncated())
+	}
+}
+
+// TestAStreamCutShortOfItsCountKeepsItsEnd: a stream the walk finds inside a
+// run that states no length, cut short of what its metadata frame counts, as
+// the last file of a radio rip is, plays as it plays alone: its end trim
+// lies past its frames, where no decoder reaches, so none of it comes off
+// them.
+func TestAStreamCutShortOfItsCountKeepsItsEnd(t *testing.T) {
+	cut := streamCounting(5, 8, 576, 1000)
+	putBytes(cut, 9*frameLen)
+	var o walkOpts
+	w, _ := beginBare(t, slices.Concat(frames(3), cut), &o)
+	if got, want := trimsOf(packets(t, w)), map[int][2]int64{3: {0, frameSPF}, 4: {1105, 0}}; !maps.Equal(got, want) {
+		t.Errorf("the packets carry trims %v, want %v", got, want)
+	}
+	if tr := settled(t, w); tr.Samples != 8*frameSPF-1105 {
+		t.Errorf("a walk settled %d samples, want %d", tr.Samples, 8*frameSPF-1105)
+	}
+	if len(o.msgs) != 0 || w.Truncated() != 0 {
+		t.Errorf("warnings %v, %d samples truncated", o.msgs, w.Truncated())
 	}
 }
 
@@ -685,7 +848,9 @@ func TestASeekLandsOnThePacketTimeline(t *testing.T) {
 // claims more bytes than it holds, so the hop lands inside that frame and the
 // walk resyncs on the stream's first audio frame. The stream opens there with
 // its metadata frame's trims, and the length the head stated is what the
-// frames the walk keeps hold, so nothing of either stream is capped away.
+// frames the walk keeps hold, so nothing of either stream is capped away. The
+// count the heads sum is a frame past the run, the one the damage took, which
+// held no audio: nothing is truncated.
 func TestAJoinTheWalkStepsPastStillOpens(t *testing.T) {
 	a, b := stream(5, 576, 1000), stream(7, 576, 1200)
 	data := slices.Concat(a, b)
@@ -702,7 +867,8 @@ func TestAJoinTheWalkStepsPastStillOpens(t *testing.T) {
 	if tr := settled(t, w); tr.Samples != lenA+lenB || tr.MidPadding != 471+1105 || tr.Padding != 671 {
 		t.Errorf("a walk settled %d samples, %d inside, padding %d; want %d, %d, 671", tr.Samples, tr.MidPadding, tr.Padding, lenA+lenB, 471+1105)
 	}
-	if len(o.msgs) != 1 || o.msgs[0] != "312 unparsable bytes skipped" {
-		t.Errorf("findings %v, want the bytes stepped past", o.msgs)
+	want := "312 unparsable bytes skipped | the metadata frame declares 13 frames but the run holds 12"
+	if got := joined(o.msgs); got != want || w.Truncated() != 0 {
+		t.Errorf("findings %q, %d samples truncated; want %q and none", got, w.Truncated(), want)
 	}
 }

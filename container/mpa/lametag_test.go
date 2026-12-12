@@ -87,12 +87,16 @@ func TestLAMETagCanonicalLayout(t *testing.T) {
 				t.Errorf("misc stereo mode %d, want 3 (joint stereo)", got)
 			}
 
-			// Music length and CRC cover the audio frames alone: this
-			// frame is excluded, because the tag CRC below is written
-			// into the frame the music CRC would otherwise cover.
+			// The music length is the byte count's, this frame among it, as
+			// LAME and libav write it, so a reader takes the counts as the
+			// stream's own. The music CRC covers the audio frames alone,
+			// because the tag CRC below is written into this frame.
 			audio := out[h.Size():]
-			if got := binary.BigEndian.Uint32(b[28:]); int(got) != len(audio) {
-				t.Errorf("music length %d, want %d (the audio frames)", got, len(audio))
+			if got, bytes := binary.BigEndian.Uint32(b[28:]), binary.BigEndian.Uint32(out[off+12:]); int(got) != len(out) || got != bytes {
+				t.Errorf("music length %d, byte count %d; want both %d (the stream)", got, bytes, len(out))
+			}
+			if tag, ok := mpegframes.ParseBareVBRTag(h, out[:h.Size()]); !ok || !tag.Vouched {
+				t.Errorf("ParseBareVBRTag = %+v, %v; want the counts vouched for", tag, ok)
 			}
 			if got, want := binary.BigEndian.Uint16(b[32:]), updateCRC16(0, audio); got != want {
 				t.Errorf("music CRC %#04x, want %#04x", got, want)
@@ -135,6 +139,12 @@ func TestLAMETagFitRule(t *testing.T) {
 		// window where they compete; see buildInfoFrame.
 		{"prefix-only", [mp3.HeaderLen]byte{0xFF, 0xE3, 0x14, 0xC0},
 			0, lamePrefixLen},
+		// MPEG-2 mono, 16 kbit/s, 22.05 kHz, padded: 53 bytes, 32 past the
+		// flag word. The prefix fits with the frame count and the quality
+		// field; a byte count would fit too, but with no music length behind
+		// it nothing would vouch for it, so the frame states none.
+		{"prefix with the count", [mp3.HeaderLen]byte{0xFF, 0xF3, 0x22, 0xC0},
+			xingFlagFrames | xingFlagQuality, lamePrefixLen},
 		// MPEG-2.5 stereo, 8 kbit/s, 11.025 kHz: 23 bytes, too small for
 		// even the prefix, so the frame keeps its form's own fields.
 		{"marker-only", [mp3.HeaderLen]byte{0xFF, 0xE3, 0x10, 0x00},
@@ -147,7 +157,8 @@ func TestLAMETagFitRule(t *testing.T) {
 			}
 			m := NewMuxer(nil, &MuxerOptions{})
 			m.h, m.hdr, m.rate, m.minKbps = h, tc.hdr, h.Rate, h.Bitrate/1000
-			frame := m.buildInfoFrame(infoFields{delay: mp3.EncoderDelay, padding: 100, frames: 7})
+			stream := int64(8 * h.Size())
+			frame := m.buildInfoFrame(infoFields{delay: mp3.EncoderDelay, padding: 100, frames: 7, bytes: stream, musicLen: stream})
 			if frame == nil {
 				t.Fatalf("no metadata frame for a %d-byte frame", h.Size())
 			}
@@ -181,6 +192,10 @@ func TestLAMETagFitRule(t *testing.T) {
 			tag, ok := mpegframes.ParseVBRTag(h, frame)
 			if !ok || tag.Delay != int64(mp3.EncoderDelay) || tag.Padding != 100 {
 				t.Errorf("ParseVBRTag = %+v, %v; want delay %d padding 100", tag, ok, mp3.EncoderDelay)
+			}
+			// Whatever the frame keeps, a count it states is one a reader takes.
+			if !tag.Vouched || tc.wantFlags&xingFlagFrames != 0 && tag.Frames != 7 {
+				t.Errorf("ParseVBRTag = %+v; want its count vouched for", tag)
 			}
 			// A short frame keeps the prefix and nothing past it, so the
 			// bytes the block's tail would occupy must not be there.

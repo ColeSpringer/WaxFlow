@@ -23,7 +23,7 @@ import (
 
 // Version is the decoder's cache-key version constant (ADR-0004): bump on any
 // change that alters decoded samples.
-const Version = "wmalossless-dec-1"
+const Version = "wmalossless-dec-2"
 
 // tagLossless is the wFormatTag this package decodes. The tags it refuses
 // belong to container/asf's asfCodecID table, which names them before a track

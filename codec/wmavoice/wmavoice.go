@@ -20,7 +20,7 @@ import (
 
 // Version is the decoder's cache-key version constant (ADR-0004): bump on any
 // change that alters decoded samples.
-const Version = "wmavoice-dec-1"
+const Version = "wmavoice-dec-2"
 
 // The wFormatTags this package decodes. 0x000B is the same coded layer under a
 // second registered tag; container/asf declines it, because no reference

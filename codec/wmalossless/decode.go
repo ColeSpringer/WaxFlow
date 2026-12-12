@@ -55,6 +55,9 @@ type Decoder struct {
 	// previous packet, packed from bit 0.
 	carry     bitAppender
 	carryOpen bool
+	// runsOn records that the last frame's length prefix ran past the bits in
+	// hand, which at the end of the data is a frame the file does not finish.
+	runsOn bool
 	// seq is the sequence number expected next, or -1 when unknown.
 	seq int
 
@@ -288,6 +291,11 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 
 // Drain decodes the frames that began in the last packet. Without it they are
 // lost, which is a fifth of a second of real audio at the end of every file.
+//
+// A frame the walk runs out of is one the data never finishes: a file cut
+// short, whose last whole packet begins a frame the missing one completes.
+// It is dropped, as Windows ends such a file, the frames before it having
+// been emitted, and the decode ends cleanly.
 func (d *Decoder) Drain(emit func(*audio.Buffer) error) error {
 	if d.err != nil {
 		return d.err
@@ -302,6 +310,7 @@ func (d *Decoder) Drain(emit func(*audio.Buffer) error) error {
 	d.carry.reset()
 	d.carryOpen = false
 	d.r.resetBits(buf, bits)
+	d.runsOn = false
 	// The same guard Decode uses: a callback failure is the caller's and does
 	// not latch, so a caller that aborts one drain can still use the decoder.
 	var emitErr error
@@ -316,7 +325,7 @@ func (d *Decoder) Drain(emit func(*audio.Buffer) error) error {
 		if emitErr != nil {
 			return emitErr
 		}
-		if errors.Is(err, errNotStarted) {
+		if errors.Is(err, errNotStarted) || d.r.failed() || d.runsOn {
 			return nil
 		}
 		d.err = err
@@ -379,6 +388,7 @@ func (d *Decoder) frame(r *bitReader, emit func(*audio.Buffer) error) (bool, err
 	if prefixed {
 		frameLen = int(r.bits(d.frameSizeBits))
 		if frameLen < 2 || start+frameLen > r.bitLen() {
+			d.runsOn = frameLen >= 2
 			return false, malformed("frame length prefix of %d bits", frameLen)
 		}
 	}

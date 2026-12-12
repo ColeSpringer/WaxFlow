@@ -226,7 +226,7 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 		// a carry never lives on across an empty packet, so what it holds is
 		// emitted if it is complete and refused if it is not, and the next
 		// packet's spillover is skipped either way.
-		return d.Drain(emit)
+		return d.flush(emit, false)
 	}
 	// A container shape rather than a stream failure, but the object is gone
 	// either way, and the carry is the head of a superframe whose tail went
@@ -272,14 +272,6 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 	if d.r.err != nil {
 		return d.r.err
 	}
-	if count == 0 {
-		// The count is one more than the body yields, since the last
-		// superframe always becomes the carry, so zero describes no packet.
-		// Accepted, the whole body would become the carry, one superframe of
-		// it decoded at the top of the next packet and the rest dropped
-		// without a word.
-		return malformed("a superframe count of zero, which no packet has")
-	}
 	if count < 64 {
 		d.paths.SuperframeCounts[count] = true
 	}
@@ -313,6 +305,12 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 	}
 	d.r.seek(payload + spill)
 
+	if count == 0 {
+		// Windows' encoder ends some files with a packet that only finishes
+		// the carried superframe: it starts none, and the rest of it is
+		// padding, not a carry.
+		return nil
+	}
 	for range count - 1 {
 		if err := d.superframe(&d.r, emit); err != nil {
 			return err
@@ -330,7 +328,18 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 // optimisation: the packet layer always leaves one behind, so without this
 // every stream ends one superframe short. An empty packet does the same, which
 // is the reference's own flush.
+//
+// A carry the walk runs out of is the head of a superframe the data never
+// finishes: a file cut short, whose last whole packet starts a superframe the
+// missing one completes. At the end of the stream it is dropped, as ffmpeg
+// and Windows end such a file, and the decode ends cleanly.
 func (d *Decoder) Drain(emit func(*audio.Buffer) error) error {
+	return d.flush(emit, true)
+}
+
+// flush decodes the carry. end says no packet follows, so a carry too short
+// for its superframe is dropped rather than refused.
+func (d *Decoder) flush(emit func(*audio.Buffer) error, end bool) error {
 	if d.carry.bits == 0 {
 		return nil
 	}
@@ -342,7 +351,11 @@ func (d *Decoder) Drain(emit func(*audio.Buffer) error) error {
 	}
 	d.cr.resetBits(d.carry.buf, d.carry.bits)
 	d.carry.reset()
-	return d.superframe(&d.cr, emit)
+	err := d.superframe(&d.cr, emit)
+	if end && err != nil && d.cr.err != nil {
+		return nil
+	}
+	return err
 }
 
 // superframe decodes one 480-sample unit: three frames, and the optional

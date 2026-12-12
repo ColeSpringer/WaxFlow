@@ -50,7 +50,7 @@ var bisectWindow int64 = seekWindow
 // DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
 // by every Ogg track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "ogg-demux-5"
+const DemuxerVersion = "ogg-demux-6"
 
 // mappingCtor pairs a BOS signature with a mapping constructor. A nil make is a
 // codec recognized (so errors can name it) but not yet decodable.
@@ -689,14 +689,18 @@ func (d *Demuxer) parse() error {
 			d.empty = true
 			break
 		}
-		// Past damage among the header pages, a FLAC frame ends them: the
-		// metadata blocks the damage took are none of the audio, and the
-		// frames decode without them. Opus and Vorbis require theirs (RFC
-		// 7845 section 3, Vorbis I section 4.2), so the packet where one is
-		// due is parsed as it and refused, as ffmpeg refuses.
+		// A FLAC frame ends the header run whatever count the identification
+		// packet states: its 0xFF first byte is no metadata block's, and
+		// GStreamer's oggmux states one header more than it writes. Past
+		// damage among the header pages, the metadata blocks the damage took
+		// are none of the audio, and the frames decode without them. Opus
+		// and Vorbis require theirs (RFC 7845 section 3, Vorbis I section
+		// 4.2), so the packet where one is due is parsed as it and refused,
+		// as ffmpeg refuses.
 		_, frames := d.mapping.(*flacMapping)
-		lost := frames && d.log.DamageCount() > headerDamage && d.mapping.isAudio(pkt)
-		if skipped < d.headerPackets && !lost {
+		frame := frames && d.mapping.isAudio(pkt)
+		lost := frame && d.log.DamageCount() > headerDamage
+		if skipped < d.headerPackets && !frame {
 			if err := d.mapping.parseHeader(pkt); err != nil {
 				return err
 			}

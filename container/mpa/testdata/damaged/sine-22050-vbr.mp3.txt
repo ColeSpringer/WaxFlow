@@ -246,7 +246,7 @@ junk-island p19 10944 576 566e8ca4
 junk-island p20 11520 576 1cce032b
 junk-island warnings 2
 junk-island w0 damage at 937: 16410 unparsable bytes skipped
-junk-island w1 note at 17867: the metadata frame declares 22 frames but the run holds 21
+junk-island w1 damage at 17867: the metadata frame declares 22 frames but the run holds 21
 junk-island seek 3168 landed 0, then 0 576 a3e930c1
 junk-island seek 6336 landed 0, then 0 576 a3e930c1
 junk-island seek 9504 landed 5184, then 5184 576 2b5da5e8

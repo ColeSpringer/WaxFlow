@@ -736,24 +736,6 @@ func TestAnEmptyPacketFlushesTheCarry(t *testing.T) {
 	}
 }
 
-// TestSuperframeCountZeroIsRefused: the count is one more than the body
-// yields, since the last superframe always becomes the carry, so zero
-// describes no packet. Accepted, it would put the whole body into the carry
-// and decode one superframe of it at the top of the next packet, dropping the
-// rest without a word.
-func TestSuperframeCountZeroIsRefused(t *testing.T) {
-	s := newStream(t, 16000, 450, noPostfilter, defaultClasses())
-	p := s.packet(0, 2)
-	// The count is the six bits after the four-bit sequence number and the
-	// one-bit LSP flag.
-	p[0] &^= 0x07
-	p[1] &^= 0xE0
-	_, err := decodeStream(t, s.decoder(t), p)
-	if err == nil || !strings.Contains(err.Error(), "count") || waxerr.CodeOf(err) != waxerr.CodeMalformedInput {
-		t.Fatalf("error %v, want the zero count named as malformed input", err)
-	}
-}
-
 // TestTruncationAtASuperframeIsDamage: a count that claims a superframe the
 // packet does not hold makes the walk start one at the end of the payload.
 // The first bit it reads there is an overrun, which is damage, and it must
