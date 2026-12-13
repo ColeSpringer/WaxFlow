@@ -469,11 +469,11 @@ func TestFLACOutputAcceptedByFlacTool(t *testing.T) {
 	}
 }
 
-// TestFLACEncodeSizeGate enforces the size thresholds in
-// docs/quality-gates.md at level 5 against the reference encoder's -5,
-// over the IETF subset suite's audio (the stand-in corpus until the
-// encoder-quality corpus lands with the first lossy encoder): total
-// within 1.05x, no track past 1.08x.
+// TestFLACEncodeSizeGate enforces the size thresholds at level 5
+// against the reference encoder's -5, over the IETF subset suite's
+// audio (the stand-in corpus until the encoder-quality corpus lands
+// with the first lossy encoder): total within 1.05x, no track past
+// 1.08x.
 func TestFLACEncodeSizeGate(t *testing.T) {
 	testutil.FlacTool(t)
 	if testing.Short() {

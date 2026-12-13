@@ -304,7 +304,7 @@ func MediaTypeFor(name string) string {
 // decoders is the codec registry: one table drives both wiring and the
 // Decoders capability list, so the two cannot drift.
 // decoders is the decoder registry. Each row carries its package's cache-key
-// version constant (ADR-0004) beside its constructor, so the two cannot drift:
+// version constant beside its constructor, so the two cannot drift:
 // the engine reads the version from here rather than from a second table of
 // its own, and a codec registered without one fails to compile.
 var decoders = []struct {
@@ -463,8 +463,8 @@ func newDecoder(t container.Track) (codec.Decoder, error) {
 // The layout is checked against the ID the row was chosen for, which is what
 // keeps the two IDs' cache keys honest: without it a track labelled MS ADPCM
 // carrying an IMA config would build an IMA decoder and key its output on the
-// MS revision, which is the drift per-ID versioning exists to prevent
-// (ADR-0004). No in-tree demuxer can produce that pairing; a future one, or a
+// MS revision, which is the drift per-ID versioning exists to prevent.
+// No in-tree demuxer can produce that pairing; a future one, or a
 // track rebuilt from a sidecar, could.
 func newADPCMDecoder(t container.Track) (codec.Decoder, error) {
 	cfg, err := adpcm.ParseConfig(t.CodecConfig)

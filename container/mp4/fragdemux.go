@@ -29,7 +29,7 @@ import (
 // segment, as the tests' HLS client does. A bare segment has no magic to
 // sniff, so it is deliberately not a drivers row.
 
-// Fragmented-input caps (the ADR-0005 hostile-input invariants).
+// Fragmented-input caps (the hostile-input invariants).
 const (
 	// maxMoofBytes bounds an in-memory moof. A moof holds only per-sample
 	// metadata (duration/size/flags), so even a fragment of many thousands of

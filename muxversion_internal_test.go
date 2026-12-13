@@ -39,10 +39,10 @@ var muxerVersionByType = map[string]string{
 	"*mp4.ProgressiveMuxer": mp4.MuxerVersion,
 }
 
-// TestMuxerVersionNamesTheMuxerThatRuns holds ADR-0004's container term to the
-// muxer it is supposed to describe, for every form of every row: a form whose
-// mux gains a branch, or whose version names another muxer, would key two
-// different containers alike.
+// TestMuxerVersionNamesTheMuxerThatRuns holds the cache key's container term
+// to the muxer it is supposed to describe, for every form of every row: a form
+// whose mux gains a branch, or whose version names another muxer, would key
+// two different containers alike.
 func TestMuxerVersionNamesTheMuxerThatRuns(t *testing.T) {
 	pairs := 0
 	for i := range outputs {

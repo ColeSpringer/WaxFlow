@@ -201,8 +201,7 @@ func (d *Demuxer) sv7Walk() error {
 		// The checkpoints past the last frame are no frame's.
 		s.checkpoints = s.checkpoints[:(present+checkpointFrames-1)/checkpointFrames]
 		// libmpcdec plays mppenc's pipe output by its placeholder and loses
-		// the decay frame (docs/notes/musepack-encoder-output.md, facts 2, 3
-		// and 6); this plays the frames and the count behind them.
+		// the decay frame; this plays the frames and the count behind them.
 		switch {
 		case s.placeholder != 0 && trailer && present > 0:
 			d.note(d.base+4, "the header counts %d frames, mppenc's placeholder for an input of unknown length; the %d frames walked to the trailer stand for its count", s.placeholder, present)
@@ -251,8 +250,8 @@ func (d *Demuxer) sv7Walk() error {
 				}
 			} else if inStream != last {
 				// The reference plays the stream's count. A header count of
-				// 1152 against another is mppenc's stdout or pipe output
-				// (facts 2 and 4), no damage; any other difference is.
+				// 1152 against another is mppenc's stdout or pipe output,
+				// no damage; any other difference is.
 				const msg = "the header says the last frame holds %s, the stream says %d"
 				said := fmt.Sprintf("%d samples", d.cfg.LastFrameSamples)
 				if d.cfg.LastFrameSamples == 0 {
@@ -354,9 +353,9 @@ func (d *Demuxer) sv7End(pos int64) bool {
 }
 
 // sv7CutWord warns of a stream whose data ends inside the word its frames
-// and trailer end in, or the zero word behind it: mppenc writes whole words
-// (docs/notes/musepack-encoder-output.md, fact 4), so the stream was cut
-// there, though every frame may be whole. Junk further behind is no cut.
+// and trailer end in, or the zero word behind it: mppenc writes whole words,
+// so the stream was cut there, though every frame may be whole. Junk further
+// behind is no cut.
 func (d *Demuxer) sv7CutWord() error {
 	end := d.w.DataEnd()
 	tail := d.base + (d.sv7.used+31)>>5<<2
@@ -373,8 +372,7 @@ const sv7RawPlaceholder = 75 * 44100
 // sv7Placeholder reports whether a header holds the counts mppenc's pipe
 // output states for an input of unknown length, with a whole last frame:
 // 31250 frames a hertz for a WAV at any of the four rates, or
-// sv7RawPlaceholder for raw PCM (docs/notes/musepack-encoder-output.md, facts
-// 2 and 3).
+// sv7RawPlaceholder for raw PCM.
 func sv7Placeholder(frames uint32, rate, last int) bool {
 	f := int64(frames)
 	return last == musepack.FrameLength && (f == 31250*int64(rate) || rate == 44100 && f == sv7RawPlaceholder)

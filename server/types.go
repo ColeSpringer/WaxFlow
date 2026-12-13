@@ -35,10 +35,10 @@ func probeMetadata(m *meta.Info) *ProbeMetadata {
 	}
 }
 
-// Wire types for the JSON API. These are the contract documented in
-// docs/api.md and pinned by golden fixtures; the client package mirrors
-// them (decoding side) and the CLI probe command shares ProbeInfo so the
-// local and HTTP shapes cannot drift.
+// Wire types for the JSON API. These are the contract, pinned by golden
+// fixtures; the client package mirrors them (decoding side) and the CLI
+// probe command shares ProbeInfo so the local and HTTP shapes cannot
+// drift.
 
 // VersionInfo is the GET /version body.
 type VersionInfo struct {
@@ -151,7 +151,7 @@ func ProbeJSON(info *format.Info, m *ProbeMetadata) ProbeInfo {
 	// HasArt takes no such fallback. It is documented as what /art can serve,
 	// and /art serves only what the mapper hands it, so flipping it true from a
 	// covr atom the container saw would promise a payload the endpoint then
-	// 404s. See docs/api.md.
+	// 404s.
 	// Through TagSummary either way, so the two branches answer the same
 	// shape: it drops LYRICS (a sheet is many KB, served whole by /lyrics and
 	// reported by hasLyrics) and copies the map, which matters because
@@ -185,7 +185,7 @@ func ProbeJSON(info *format.Info, m *ProbeMetadata) ProbeInfo {
 		// and a 64-bit float wav reporting bitDepth 32 describes the decoder.
 		// sampleType is the float discriminator and always has been, so a
 		// consumer testing bitDepth == 32 for "float" was reading the wrong
-		// field; see docs/api.md.
+		// field.
 		depth := t.Fmt.BitDepth
 		if t.SourceBitDepth != 0 {
 			depth = t.SourceBitDepth
@@ -209,7 +209,7 @@ func ProbeJSON(info *format.Info, m *ProbeMetadata) ProbeInfo {
 }
 
 // DurationSeconds converts samples to seconds at the presentation
-// boundary; positions stay integer samples everywhere else (ADR-0006).
+// boundary; positions stay integer samples everywhere else.
 // Unknown lengths (negative samples) yield -1.
 func DurationSeconds(samples int64, rate int) float64 {
 	if samples < 0 || rate <= 0 {
@@ -230,9 +230,8 @@ type Caps struct {
 	// capability rather than by sniffing a version.
 	DSP CapsDSP `json:"dsp"`
 	// Profiles are the named delivery profiles: per client family, the
-	// playback capabilities established by the client matrix
-	// (docs/client-matrix.md), so a UI picks a profile instead of
-	// guessing codecs.
+	// playback capabilities and the evidence behind them, so a UI picks a
+	// profile instead of guessing codecs.
 	Profiles map[string]CapsProfile `json:"profiles"`
 }
 
@@ -281,33 +280,32 @@ type CapsDSP struct {
 	// own 4x detector. Measuring the delivered file can read slightly over:
 	// /analyze uses a different detector (~0.04 dB apart, and BS.1770-4's
 	// rate schedule rather than always 4x), and for lossy formats the bound
-	// is on the encoder's input. See docs/api.md.
+	// is on the encoder's input.
 	TruePeakCeilingDB float64 `json:"truePeakCeilingDb"`
 }
 
-// CapsProfile is one named delivery profile. The format lists are facts
-// from the client-matrix verification, filtered against what this build
-// actually serves, in preference order (first is the default choice).
+// CapsProfile is one named delivery profile. The format lists are the
+// playback facts Basis gives the evidence for, filtered against what this
+// build actually serves, in preference order (first is the default choice).
 type CapsProfile struct {
 	// Delivery is the recommended surface for this client family:
 	// "hls" or "progressive".
 	Delivery string `json:"delivery"`
-	// Progressive lists the output formats verified to play as
+	// Progressive lists the output formats known to play as
 	// progressive streams (including live chunked transcodes).
 	Progressive []string `json:"progressive"`
-	// HLS lists the output formats verified to play as HLS rungs.
+	// HLS lists the output formats known to play as HLS rungs.
 	HLS []string `json:"hls"`
 	// Basis states how these facts were established: the automated
-	// browser run or the documented manual checklist.
+	// browser run, the vendor's documentation, or the ffmpeg differential.
 	Basis string `json:"basis"`
 	// Notes carry client-version caveats a UI may need to surface.
 	Notes []string `json:"notes,omitempty"`
 }
 
-// deliveryProfiles is the client matrix distilled (docs/client-matrix.md
-// owns the per-cell evidence; this table must agree with it). Lists here
-// may name formats a build does not register; buildCaps filters them so
-// /caps never advertises more than the build serves.
+// deliveryProfiles holds the playback facts per client family.
+// Lists here may name formats a build does not register; buildCaps filters
+// them so /caps never advertises more than the build serves.
 var deliveryProfiles = map[string]CapsProfile{
 	// Web players driving hls.js over MSE, and browser <audio> for
 	// progressive. Verified in Chromium by scripts/client-e2e.mjs
@@ -325,17 +323,17 @@ var deliveryProfiles = map[string]CapsProfile{
 	// AVPlayer and Safari. HLS is Apple's own guaranteed-supported
 	// path (fMP4 for FLAC/ALAC/Opus per the HLS authoring spec);
 	// progressive live transcodes are chunked with no Content-Length,
-	// and AVPlayer's tolerance for that is a per-release manual
-	// checklist cell, so the recommendation steers to HLS.
+	// and AVPlayer's tolerance for that is unverified, so the
+	// recommendation steers to HLS.
 	"apple-native": {
 		Delivery:    "hls",
 		Progressive: []string{"aac", "mp3", "flac", "alac", "opus"},
 		HLS:         []string{"aac", "alac", "flac", "opus"},
-		Basis:       "vendor-documented + manual checklist (docs/client-matrix.md)",
+		Basis:       "vendor-documented",
 		Notes: []string{
 			"hls opus needs iOS/tvOS 17 or macOS 14",
 			"progressive opus (Ogg) needs Safari/iOS 18.4",
-			"progressive live transcodes pending checklist verification; prefer hls",
+			"progressive live transcodes are unverified on Apple clients; prefer hls",
 		},
 	},
 	// Android Media3/ExoPlayer. No ALAC decoder exists on Android.
@@ -343,7 +341,7 @@ var deliveryProfiles = map[string]CapsProfile{
 		Delivery:    "hls",
 		Progressive: []string{"opus", "flac", "mp3", "aac", "wav"},
 		HLS:         []string{"opus", "flac", "aac"},
-		Basis:       "vendor-documented + manual checklist (docs/client-matrix.md)",
+		Basis:       "vendor-documented",
 	},
 	// Desktop players on libmpv/ffmpeg (mpv, VLC, media_kit): every
 	// output plays; progressive is preferred on LAN (simpler, full
@@ -352,7 +350,7 @@ var deliveryProfiles = map[string]CapsProfile{
 		Delivery:    "progressive",
 		Progressive: []string{"opus", "flac", "mp3", "aac", "alac", "wav"},
 		HLS:         []string{"opus", "flac", "aac", "alac"},
-		Basis:       "manual checklist (docs/client-matrix.md)",
+		Basis:       "ffmpeg differential: mpv and VLC play through ffmpeg, which CI checks the outputs against",
 	},
 }
 
@@ -448,7 +446,7 @@ type TimelineRequest struct {
 	// one queue at different crossfades share a tl=. A client that mints with a
 	// crossfade must also pass the same crossfadeSeconds on the signed
 	// master.m3u8 it builds, since the boundaries here reflect the value minted
-	// with; see waxflow.MemberBoundary and ADR-0009.
+	// with; see waxflow.MemberBoundary.
 	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 

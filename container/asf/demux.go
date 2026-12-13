@@ -985,7 +985,7 @@ func (d *Demuxer) checkErrorCorrection(b []byte, off int64, number int, tsLen in
 	return nil
 }
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by every track. Bump it for a change that makes the demuxer deliver other
 // samples, tags or chapters for a file that has not changed.
 const DemuxerVersion = "asf-demux-6"

@@ -22,16 +22,15 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// TestOpusEncoderQuality is the CELT/music encoder-quality gate
-// (docs/quality-gates.md): encode the pinned 20-track corpus with
-// our Opus encoder and with libopus at matched CBR targets, decode both with
-// the reference libopus decoder, score each against the original with the
-// reference opus_compare metric, and enforce the weighted-error ratio
-// (ours / libopus): geometric mean <= 1.20 per bitrate, no track > 1.5, at
-// 96/128/160 kbps stereo. (The per-track bound tightened from the original
-// 2.6 once the analyser hooks landed and the encoder's last-band
-// scratch clobber was fixed; measured worst is 1.22 with means at or below
-// parity at 128/160k.)
+// TestOpusEncoderQuality is the CELT/music encoder-quality gate: encode the
+// pinned 20-track corpus with our Opus encoder and with libopus at matched
+// CBR targets, decode both with the reference libopus decoder, score each
+// against the original with the reference opus_compare metric, and enforce
+// the weighted-error ratio (ours / libopus): geometric mean <= 1.20 per
+// bitrate, no track > 1.5, at 96/128/160 kbps stereo. (The per-track bound
+// tightened from the original 2.6 once the analyser hooks landed and the
+// encoder's last-band scratch clobber was fixed; measured worst is 1.22 with
+// means at or below parity at 128/160k.)
 //
 // The harness is deterministic and sample-exact by construction, with no
 // cross-correlation alignment anywhere: our packets go through `opus_demo -d`
@@ -179,7 +178,7 @@ func TestOpusEncoderQuality(t *testing.T) {
 	if report := os.Getenv("WAXFLOW_QUALITY_REPORT"); report != "" {
 		var b strings.Builder
 		fmt.Fprintf(&b, "<h1>Opus (CELT) encoder-quality report</h1>\n")
-		fmt.Fprintf(&b, "<p>opus_compare weighted-error ratio vs libopus at matched CBR, both decoded by the reference decoder, scored against the original (docs/quality-gates.md). Gate: geometric mean &le; %.2f, no track &gt; %.1f. Lower is better; 1.0 is parity.</p>\n", meanGate, trackGate)
+		fmt.Fprintf(&b, "<p>opus_compare weighted-error ratio vs libopus at matched CBR, both decoded by the reference decoder, scored against the original. Gate: geometric mean &le; %.2f, no track &gt; %.1f. Lower is better; 1.0 is parity.</p>\n", meanGate, trackGate)
 		for _, n := range notes {
 			fmt.Fprintf(&b, "<p><b>%s</b></p>\n", html.EscapeString(n))
 		}
@@ -201,15 +200,14 @@ func TestOpusEncoderQuality(t *testing.T) {
 	}
 }
 
-// TestOpusSpeechEncoderQuality is the SILK/hybrid speech encoder-quality gate
-// (docs/quality-gates.md): encode the pinned TSP speech corpus (eight ~15 s
-// mono items, four female and four male speakers) with our Opus encoder and
-// with libopus at matched CBR targets of 24, 32, and 48 kbps, score both with
-// the reference opus_compare through the same reference-decoder harness as
-// the music gate, and enforce the weighted-error ratio: geometric mean
-// <= 1.35 per bitrate, no item > 2.0. The speech/music mode decision is also
-// compared packet-by-packet against libopus's TOC bytes: agreement below 90%
-// blocks, below 95% warns.
+// TestOpusSpeechEncoderQuality is the SILK/hybrid speech encoder-quality gate:
+// encode the pinned TSP speech corpus (eight ~15 s mono items, four female and
+// four male speakers) with our Opus encoder and with libopus at matched CBR
+// targets of 24, 32, and 48 kbps, score both with the reference opus_compare
+// through the same reference-decoder harness as the music gate, and enforce
+// the weighted-error ratio: geometric mean <= 1.35 per bitrate, no item > 2.0.
+// The speech/music mode decision is also compared packet-by-packet against
+// libopus's TOC bytes: agreement below 90% blocks, below 95% warns.
 //
 // Everything else (the parallel sweep, determinism, sample-exactness,
 // complexity 10, self-skip and escalation env vars, report artifact) matches
@@ -318,7 +316,7 @@ func TestOpusSpeechEncoderQuality(t *testing.T) {
 	if report := os.Getenv("WAXFLOW_QUALITY_REPORT"); report != "" {
 		var b strings.Builder
 		fmt.Fprintf(&b, "<h1>Opus (SILK/hybrid) speech encoder-quality report</h1>\n")
-		fmt.Fprintf(&b, "<p>opus_compare weighted-error ratio vs libopus at matched CBR on the TSP speech corpus (docs/quality-gates.md). Gate: geometric mean &le; %.2f, no item &gt; %.1f, mode agreement &ge; %.0f%%.</p>\n", meanGate, itemGate, 100*agreeBlock)
+		fmt.Fprintf(&b, "<p>opus_compare weighted-error ratio vs libopus at matched CBR on the TSP speech corpus. Gate: geometric mean &le; %.2f, no item &gt; %.1f, mode agreement &ge; %.0f%%.</p>\n", meanGate, itemGate, 100*agreeBlock)
 		for _, n := range notes {
 			fmt.Fprintf(&b, "<p><b>%s</b></p>\n", html.EscapeString(n))
 		}

@@ -16,7 +16,7 @@ import (
 
 var _ container.Muxer = (*Muxer)(nil)
 
-// MuxerVersion is the ADR-0004 cache-key term of both stream muxers, NewMuxer
+// MuxerVersion is the cache-key term of both stream muxers, NewMuxer
 // and NewProgressiveMuxer; SegmenterVersion keys the HLS form. Bump it for a
 // change to what gets written around unchanged encoded packets.
 const MuxerVersion = "mp4-mux-2"

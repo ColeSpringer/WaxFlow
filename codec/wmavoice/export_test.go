@@ -5,7 +5,7 @@ package wmavoice
 // Internals the package's black-box tests read. Everything here is a view of
 // something the decoder already computes; nothing exists only for a test.
 
-// Geom mirrors the derived geometry of note 2 so a test can pin the note's
+// Geom mirrors the derived geometry so a test can pin the analysis pass's
 // four-row table field by field.
 type Geom struct {
 	MinPitch, MaxPitch, PitchRange, PitchBits int
@@ -32,7 +32,7 @@ func QuantiserB(c Config) bool   { return c.lspQuantiserB() }
 func DefaultB(c Config) bool     { return c.meanIndex() == 1 }
 
 // TreeClasses inverts the symbol-to-frame-type map back into the seventeen
-// class fields the extradata carries, which is the form the note states.
+// class fields the extradata carries.
 func TreeClasses(c Config) [17]int {
 	var out [17]int
 	for slot, ft := range c.Tree {
@@ -44,13 +44,13 @@ func TreeClasses(c Config) [17]int {
 }
 
 // Paths is the decoder's own count of the bitstream branches it took, which is
-// what pins the corpus note's coverage matrix against this walk rather than
+// what pins the coverage matrix against this walk rather than
 // only against its samples.
 type Paths = pathCounts
 
 func (d *Decoder) Paths() Paths { return d.paths }
 
-// Superframe geometry, so a test can speak in the units the notes do.
+// Superframe geometry, so a test can speak in the codec's units.
 const (
 	SuperframeSamples   = superframeSamples
 	FrameSamples        = frameSamples
@@ -58,7 +58,7 @@ const (
 	ReferenceCarryBits  = referenceCarryBits
 )
 
-// Transform access for the closed-form checks of note 10.5.
+// Transform access for the closed-form checks.
 type Transforms = transforms
 
 func NewTransforms() *Transforms { return newTransforms() }
@@ -76,7 +76,7 @@ const (
 	TrigLen  = trigLen
 )
 
-// LSPToLPC is the expansion of note 5.7, so a test can check it against a
+// LSPToLPC is the LSP-to-LPC expansion, so a test can check it against a
 // known LSF set before anything downstream is trusted.
 func LSPToLPC(lpc []float32, lsp []float64) {
 	pa := make([]float64, len(lsp)/2+1)
@@ -84,7 +84,7 @@ func LSPToLPC(lpc []float32, lsp []float64) {
 	lspToLPC(lpc, lsp, pa, qa)
 }
 
-// Stabilise is note 5.6, with the flags saying which clamp fired.
+// Stabilise is the LSF stabilisation, with the flags saying which clamp fired.
 func Stabilise(lsf []float64) (floored, capped, sorted bool) { return stabilise(lsf) }
 
 // Codebook sizes, so a test can prove every index a bitstream field can carry

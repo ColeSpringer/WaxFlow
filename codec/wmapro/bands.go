@@ -28,9 +28,7 @@ func (l *layout) numBands(k int) int { return len(l.edges[k]) - 1 }
 // overwritten and the cutoff has no effect; no file in reach codes LFE content
 // up there, so a correct cutoff and an ineffective one cannot be told apart.
 // Computing it and not applying it would be dead code, and applying it would
-// diverge from the only thing that can score this decoder. The measurement and
-// the deficit are in docs/quality-gates.md and docs/notes/wma-pro-bitstream.md
-// section 13.2.
+// diverge from the only thing that can score this decoder.
 
 // layoutFor builds the tables for one configuration. It is a few thousand
 // integer operations per decoder, so it is rebuilt per decoder rather than

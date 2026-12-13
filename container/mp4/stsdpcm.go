@@ -124,7 +124,7 @@ func (d *Demuxer) setPCM(t *track, e pcmEntry) error {
 	}
 	if cfg.Bits == 8 {
 		// One byte has no ends to put in an order, and the field is part of
-		// the codec config that keys the cache (ADR-0004). Left as the
+		// the codec config that keys the cache. Left as the
 		// spelling happened to set it, 'NONE' and 'raw ' would describe
 		// identical storage with two different blobs.
 		cfg.BigEndian = false

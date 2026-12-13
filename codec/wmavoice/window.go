@@ -2,15 +2,14 @@
 
 package wmavoice
 
-// The pitch-adaptive window pulse coder (note 8.2), used only by frame type 2,
+// The pitch-adaptive window pulse coder, used only by frame type 2,
 // which is a two-block frame of 80 samples a block. The literal 80s and 160s
-// below are that frame's geometry and the note states them the same way.
+// below are that frame's geometry.
 //
-// This is the least verified part of the notes and so of this decoder. Two
-// cells reach the coder at all and both through one arm: window range 24,
-// positive pulse counts, no extended index, no concealment. The other arms
-// ship implemented from the description and are named as deficits in
-// docs/quality-gates.md.
+// This is the least verified part of this decoder. Two cells reach the coder
+// at all and both through one arm: window range 24, positive pulse counts, no
+// extended index, no concealment. The other arms ship implemented from the
+// description, and coverage_test.go pins them at zero.
 
 // awBlockSize is a type 2 frame's block, and awMaskWords holds the exclusion
 // mask: five words for the 80 positions, two of front padding because the
@@ -229,7 +228,7 @@ func (d *Decoder) awSecondSet(r *bitReader, pulses []float32, block, pitchLag in
 }
 
 // scatter lays one pulse into the block, repeating at the pitch lag when the
-// scheme says so (note 8).
+// scheme says so.
 func scatter(pulses []float32, pos int, sign float32, pitchLag int, repeat bool) {
 	for x := pos; x < len(pulses); x += pitchLag {
 		pulses[x] += sign

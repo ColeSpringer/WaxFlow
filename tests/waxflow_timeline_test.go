@@ -479,8 +479,7 @@ func TestConcatCrossfadeSaturates(t *testing.T) {
 // Four numbers have to be one number: what ConcatTrack promises from the
 // headers, what the formula says, what the built timeline advertises, and what
 // a full drain actually delivers. A disagreement between the first and the
-// last is the tail 404 ADR-0009 exists to prevent, and it is invisible until
-// the last segment of a stream.
+// last is a tail 404, and it is invisible until the last segment of a stream.
 func TestConcatCrossfadeLengthIdentity(t *testing.T) {
 	for _, shape := range []struct {
 		name  string
@@ -1118,7 +1117,7 @@ func TestPlanSegmentsTimelineCrossfadeVersion(t *testing.T) {
 }
 
 // TestPlanSegmentsTimelineVersions pins the two holes a synthetic track
-// opens in the ADR-0004 cache key, both of which are silent.
+// opens in the cache key, both of which are silent.
 //
 // The synthetic track's codec is PCM, so the plan names pcm's decoder and no
 // member's: a FLAC decoder fix would leave every album's cached segments
@@ -1657,7 +1656,7 @@ func TestTimelineRefusesASlicedMemberThatEndsEarly(t *testing.T) {
 }
 
 // TestConcatWidensANarrowerMember is the surround half of "normalized, not
-// refused" (ADR-0009), end to end: a stereo member joining a 5.1 queue is
+// refused", end to end: a stereo member joining a 5.1 queue is
 // placed in the envelope rather than turned away, and placed means placed.
 // Its own two channels come out bit-identical to the source and the four it
 // does not have come out exactly zero, so nothing was scaled, folded, or

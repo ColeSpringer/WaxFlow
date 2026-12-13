@@ -25,7 +25,7 @@ WAXFLOW_REGEN_ASF_FIXTURE=1 go test ./container/asf/ -run TestRegenerateWindowsF
 ```
 
 which synthesizes the source with `chirpNoise` in `windows_fixture_test.go`
-(6 s of 16-bit stereo at 44.1 kHz: the WMA corpus note's chirp plus seeded
+(6 s of 16-bit stereo at 44.1 kHz: the WMA corpus's chirp plus seeded
 noise, the right channel the left delayed a sample at 0.85) and encodes it
 through `testutil.WMFEncode`, that is:
 

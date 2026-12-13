@@ -187,7 +187,7 @@ func FuzzProbe(f *testing.F) {
 			// its frames past the origin (declared length and actual content
 			// disagree), so the start can sit beyond a mid-stream target.
 			// The demuxer then legitimately lands on that start rather than
-			// before the target (ADR-0006, container.Seeker), and Media
+			// before the target (container.Seeker), and Media
 			// reports it verbatim. This bounds the real seek by it, matching
 			// the container-level fuzz tests.
 			start, startErr := med.SeekSample(context.Background(), 0)

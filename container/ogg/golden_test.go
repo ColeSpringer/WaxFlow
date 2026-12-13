@@ -17,7 +17,7 @@ import (
 var update = flag.Bool("update", false, "rewrite golden files (make goldens)")
 
 // TestGoldenMuxOutputs pins the muxer's byte-exact output, which is what the
-// ADR-0004 MuxerVersion stands for: every byte of the page layout, the comment
+// MuxerVersion stands for: every byte of the page layout, the comment
 // headers and the gapless granules. Regenerate with `make goldens` and review
 // the diff. Each case says what it pins; all three are deterministic on every
 // architecture (the Vorbis case re-muxes a committed libvorbis stream rather

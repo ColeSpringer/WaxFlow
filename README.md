@@ -30,9 +30,8 @@ written from scratch and can be imported on their own.
 
 Lossless decoders are bit-exact, lossy ones match the reference decoder or
 ffmpeg within tight error bounds, and Opus passes all the RFC 6716/8251 test
-vectors; [docs/quality-gates.md](docs/quality-gates.md) has the numbers. A
-variant a decoder does not handle (WavPack hybrid, say) is refused by name,
-and `waxflow probe` tells you what a file is.
+vectors. A variant a decoder does not handle (WavPack hybrid, say) is refused
+by name, and `waxflow probe` tells you what a file is.
 
 ## Quick start
 
@@ -95,7 +94,6 @@ Flags beat `WAXFLOW_*` environment variables, which beat a JSON config file
 | `tlsCert`, `tlsKey` | `WAXFLOW_TLS_CERT`, `WAXFLOW_TLS_KEY` | none | serve TLS directly |
 | `cacheDir`, `cacheMaxBytes` | `WAXFLOW_CACHE_DIR`, `WAXFLOW_CACHE_MAX_BYTES` | platform dir, 10 GiB | transcode cache |
 
-Every setting is in [docs/configuration.md](docs/configuration.md).
 `waxflow doctor` checks a configuration before you deploy it.
 
 ## CLI
@@ -171,14 +169,6 @@ On a 12-core x86-64 Linux box over loopback (`make soak`, `make bench`):
 - Per core, Opus encodes at 55-67x realtime, MP3 at 50-69x, AAC at 20-68x
   and FLAC at about 200x; FLAC, MP3, AAC, Opus and Musepack decode at 200
   to 1900x.
-
-## Documentation
-
-- [docs/api.md](docs/api.md): the HTTP API (streaming, HLS, signed URLs, jobs, `pid:` lookup)
-- [docs/configuration.md](docs/configuration.md): every setting
-- [docs/client-matrix.md](docs/client-matrix.md): which players were tested with which formats
-- [docs/quality-gates.md](docs/quality-gates.md): codec quality and speed gates
-- [docs/adr/](docs/adr/README.md): design decisions
 
 ## Development
 

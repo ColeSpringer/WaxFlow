@@ -3,12 +3,11 @@
 //
 // Provenance: WMA Pro has no published bitstream specification, so unlike most
 // codecs here the tables in this package are not a restatement of a normative
-// document. They are the black-box parameter artifact ADR-0001 provides for,
-// extracted mechanically from FFmpeg's data file in the dedicated analysis
-// pass that also produced docs/notes/wma-pro-bitstream.md. The extraction is
+// document. They are a black-box parameter artifact, extracted mechanically
+// from FFmpeg's data file in a dedicated analysis pass. The extraction is
 // tablesgen_test.go, which pins the upstream file by SHA-256. No decoder logic
-// was taken, and the session that writes the decoder consumes the notes and
-// these tables only. Licensing is recorded in THIRD-PARTY-NOTICES.md.
+// was taken, and the session that writes the decoder consumes only that
+// pass's output. Licensing is recorded in THIRD-PARTY-NOTICES.md.
 package wmapro
 
 //go:generate go test -tags wmaprotablesgen -run ^TestGenerateTables$ -count=1

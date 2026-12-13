@@ -46,7 +46,7 @@ func (l Law) Valid() error {
 	return nil
 }
 
-// Versions are the decoders' algorithm revisions for cache keys (ADR-0004),
+// Versions are the decoders' algorithm revisions for cache keys,
 // one per codec ID: the two laws share this package but not their cached
 // decodes, so a fix to one must not serve stale audio for the other.
 const (

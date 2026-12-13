@@ -33,7 +33,7 @@ type sv8Stream struct {
 	ctAt    int64 // offset of the chapter run, -1 when none
 	stHead  int64 // offset of the ST packet's header, -1 when none
 	// soUnset is an SO packet pointing at itself, as mpcenc's pipe output
-	// leaves it (docs/notes/musepack-encoder-output.md, facts 7 and 7b).
+	// leaves it.
 	soUnset bool
 	// cutAt is the offset of an audio block the data's end cuts short, the
 	// last one, -1 when none; cutFrames the frames libmpcdec decodes of it,
@@ -106,8 +106,7 @@ func (d *Demuxer) sv8At(off int64) (sv8Block, bool) {
 
 // strayByte reports whether the byte at off is the zero byte mpcenc's pipe
 // output holds between its last audio block and its seek table, behind an SO
-// packet left at zero, for an input of known length or not
-// (docs/notes/musepack-encoder-output.md, facts 7 and 7b). It belongs to no
+// packet left at zero, for an input of known length or not. It belongs to no
 // packet and nothing is lost, so it is passed over unreported.
 func (d *Demuxer) strayByte(off int64) bool {
 	if !d.sv8.soUnset {
@@ -501,15 +500,14 @@ func (d *Demuxer) sv8UnknownLength() error {
 // mpcenc's pipe output from an input of unknown length (a WAV whose sizes say
 // 0 or 0xFFFFFFFF, or raw PCM) holds a placeholder count in its stream header
 // and, behind the end marker, a second stream header byte-identical to the
-// one its file output has, which states the true count
-// (docs/notes/musepack-encoder-output.md, fact 7).
+// one its file output has, which states the true count.
 //
 // The header behind the end marker is the encoder's own statement of the
 // length, so where the blocks bear it out it is the length. A placeholder
 // the blocks do not bear out states none, and the frames present are counted
 // as for a stream of unknown length. libmpcdec reads neither: it takes the
 // placeholder and decodes until a frame fails, playing every frame less the
-// delay and ending in an error (fact 8). Where no header follows the marker
+// delay and ending in an error. Where no header follows the marker
 // the counted length is exactly that; where one does, the read departs from
 // libmpcdec and stops at the encoder's count, short of its flush. Neither is
 // damage.
@@ -529,7 +527,7 @@ func (d *Demuxer) settleCount() {
 
 // placeholderCount reports whether count is a length mpcenc's pipe output
 // states for an input of unknown length: (rate * 36000000) mod 2^32 for a WAV
-// at any of the four rates, 3810240000 for raw PCM at 44.1 kHz (fact 7).
+// at any of the four rates, 3810240000 for raw PCM at 44.1 kHz.
 func placeholderCount(rate int, count uint64) bool {
 	return count == uint64(uint32(36_000_000*uint64(rate))) || rate == 44100 && count == 86400*44100
 }

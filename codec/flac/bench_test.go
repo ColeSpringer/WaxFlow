@@ -16,11 +16,11 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// The performance floor is 100x realtime per core for FLAC decode
-// (docs/quality-gates.md); `make bench` reports the factor as the
-// "x-realtime" metric. The committed pink-noise fixture is the harder
-// case (dense Rice residuals); the IETF vector, when fetched, adds a
-// full-length real-encoder stream.
+// The performance floor is 300x realtime per core for FLAC decode;
+// `make bench` reports the factor as the "x-realtime" metric. The
+// committed pink-noise fixture is the harder case (dense Rice
+// residuals); the IETF vector, when fetched, adds a full-length
+// real-encoder stream.
 
 func benchDecode(b *testing.B, path string) {
 	raw, err := os.ReadFile(path)
@@ -72,9 +72,9 @@ func benchDecode(b *testing.B, path string) {
 	b.ReportMetric(seconds/b.Elapsed().Seconds(), "x-realtime")
 }
 
-// The encode floor is 60x realtime per core at level 5
-// (docs/quality-gates.md). Noise is the residual-heavy worst case; the
-// sine is the predictor-friendly one, so real music lands between.
+// The encode floor is 150x realtime per core at level 5. Noise is the
+// residual-heavy worst case; the sine is the predictor-friendly one, so
+// real music lands between.
 func benchEncode(b *testing.B, src *audio.Buffer, level int) {
 	defer audio.Put(src)
 	enc, err := flac.NewEncoder(src.Fmt, &flac.EncoderOptions{Level: level})

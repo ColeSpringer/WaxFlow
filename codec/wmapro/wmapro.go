@@ -10,7 +10,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on any
+// Version is the decoder's cache-key version constant: bump on any
 // change that alters decoded samples.
 const Version = "wmapro-dec-2"
 
@@ -47,7 +47,7 @@ const (
 	shiftSubframeDepth  = 3
 )
 
-// Format bounds. Each is a shape for which the notes define no layout, and
+// Format bounds. Each is a shape for which no layout is known, and
 // each has to be checked here because container/asf validates none of them.
 const (
 	// maxSamplesPerFrame bounds the frame-length rule. The rule's rate ladder
@@ -280,8 +280,8 @@ func ParseConfig(b []byte) (Config, error) {
 
 	// The count comes from nChannels and the mask supplies only the layout,
 	// and only when it is positional and covers exactly that count. That is
-	// narrower than the notes describe, which have the mask's population
-	// count override nChannels, and it is the lesson codec/wmalossless
+	// narrower than letting the mask's population count override
+	// nChannels, and it is the lesson codec/wmalossless
 	// learned: Windows also writes SPEAKER_ALL (0x80000000), which names no
 	// position and counts one bit whatever the stream carries, and taking a
 	// count from it turned a stereo file into a mono track that probed

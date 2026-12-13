@@ -1,5 +1,5 @@
 // Package codec defines the compressed-domain types and the Decoder and
-// Encoder interfaces every WaxFlow codec implements (ADR-0005). Everything
+// Encoder interfaces every WaxFlow codec implements. Everything
 // is demuxer -> packets -> packet-decoder, even self-framing formats, so
 // each codec meets each container through one uniform packet model.
 //
@@ -39,13 +39,12 @@ const (
 	// one-ID-per-package rule above covers versions of one codec that a config
 	// field discriminates; this is a different codec with a different
 	// bitstream, different gates and its own revision lifecycle, and a
-	// revision of one must not invalidate cached decodes of the other
-	// (ADR-0004).
+	// revision of one must not invalidate cached decodes of the other.
 	WMALossless ID = "wmalossless"
 	// WMAPro is its own ID for the same reason: a different bitstream with a
 	// different table set, its own gates and its own revision lifecycle, and a
 	// Pro revision must not invalidate cached decodes of a v2 or a lossless
-	// source (ADR-0004).
+	// source.
 	WMAPro ID = "wmapro"
 	// WMAVoice is its own ID for the same reason again. It shares nothing with
 	// the other three but the container: a CELP speech coder rather than a
@@ -64,7 +63,7 @@ const (
 	// IMAADPCM and MSADPCM are the two 4-bit ADPCM families, separate for the
 	// WMALossless reason: different predictors, different block layouts and
 	// their own revision lifecycles, so a fix to one must not invalidate
-	// cached decodes of the other (ADR-0004). The IMA layouts (WAV and
+	// cached decodes of the other. The IMA layouts (WAV and
 	// QuickTime) DO ride in the config, since they are one predictor written
 	// two ways and no name outside the container tells them apart.
 	IMAADPCM ID = "ima-adpcm"
@@ -148,7 +147,7 @@ type Trailer struct {
 // Emitted buffers are borrowed: they are valid only during the emit
 // callback and the decoder may reuse them immediately after it returns.
 // Decoders never stamp Buffer.Pos; position authority belongs to
-// format.Media (ADR-0006).
+// format.Media.
 type Decoder interface {
 	// Decode consumes one packet's payload and emits 0..n buffers (bit
 	// reservoirs and decoder delay make packet-to-buffer non-1:1).

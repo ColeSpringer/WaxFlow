@@ -19,10 +19,10 @@ import (
 // encodes the shared synthesized corpus with our AAC-LC encoder and with
 // ffmpeg's native aac encoder (the gate's reference: a realistic bar, not
 // Apple's), scores both against the source with the ODG-proxy, and enforces
-// the docs/quality-gates.md AAC-LC gate: our corpus mean is at least
-// ffmpeg-aac's minus 0.2, and no track falls more than 0.5 below it. It
-// self-skips without ffmpeg; the nightly job sets WAXFLOW_REQUIRE_FFMPEG=1
-// and WAXFLOW_QUALITY_REPORT to publish the HTML report.
+// the AAC-LC gate: our corpus mean is at least ffmpeg-aac's minus 0.2, and
+// no track falls more than 0.5 below it. It self-skips without ffmpeg; the
+// nightly job sets WAXFLOW_REQUIRE_FFMPEG=1 and WAXFLOW_QUALITY_REPORT to
+// publish the HTML report.
 //
 // Both outputs decode through ffmpeg. Ours travels as ADTS (the elementary
 // stream, so the comparison is codec against codec; the metric's alignment

@@ -628,8 +628,8 @@ func TestJobFieldsCoversEveryField(t *testing.T) {
 }
 
 // TestClientJobsLifecycle drives the whole jobs surface through the client
-// package, which is what makes docs/api.md's reference-consumer claim true
-// for jobs: create an analyze job, poll it to done, fetch the result, read
+// package, which is what makes the client a reference consumer of jobs:
+// create an analyze job, poll it to done, fetch the result, read
 // the event stream to its terminal event (the one pin of SSE framing through
 // the client), delete, and classify an unknown id by its typed code. The
 // typed-error half is the claim a raw-HTTP bridge cannot make: every failure

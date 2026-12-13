@@ -28,7 +28,7 @@ var (
 	_ container.Truncated = (*Demuxer)(nil)
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxJunk bounds the scan for the file header. A tagger can leave an
 	// ID3v2 tag and its padding in front of one; the reference scans a
@@ -53,7 +53,7 @@ const (
 	frameSlack = 4
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
 const DemuxerVersion = "apen-demux-3"

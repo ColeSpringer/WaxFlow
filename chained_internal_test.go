@@ -181,7 +181,7 @@ func TestAChainedOggKeysOnItsConversion(t *testing.T) {
 // TestAChainOfLinksOfOtherWidthsRefusesAnotherWidth: a chained source whose
 // links differ in width plays each converted to its first link's, so every
 // run-side entry point refuses a conversion of its width, as a mixed-width
-// timeline's is refused (ADR-0010), once the walk the refusal owes has met
+// timeline's is refused, once the walk the refusal owes has met
 // those links; at its own width it plays every link. A chain of one width
 // converts after the same walk, and a conversion of nothing walks nothing.
 func TestAChainOfLinksOfOtherWidthsRefusesAnotherWidth(t *testing.T) {

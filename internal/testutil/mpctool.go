@@ -140,7 +140,7 @@ func MPPEncodeFile(t testing.TB, wav, out string, args ...string) {
 
 // MPPEncodeStdout encodes a WAV with mppenc 1.16 (SV7) to its stdout, a
 // pipe, and returns the stream. From a WAV of unknown length its header holds
-// the placeholder counts (docs/notes/musepack-encoder-output.md, fact 2).
+// the placeholder counts.
 func MPPEncodeStdout(t testing.TB, wav string, args ...string) []byte {
 	t.Helper()
 	full := append([]string{"--silent"}, args...)
@@ -150,7 +150,7 @@ func MPPEncodeStdout(t testing.TB, wav string, args ...string) []byte {
 // MPPEncodeStdoutFile encodes a WAV with mppenc 1.16 (SV7) to its stdout,
 // redirected to out opened write-only, as a shell's `> out` opens it. From a
 // WAV of unknown length its header holds the true frame count and a
-// last-frame count of 1152 (docs/notes/musepack-encoder-output.md, fact 2).
+// last-frame count of 1152.
 func MPPEncodeStdoutFile(t testing.TB, wav, out string, args ...string) {
 	t.Helper()
 	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)

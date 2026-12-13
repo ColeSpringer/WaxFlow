@@ -31,8 +31,8 @@ const (
 // participating channel's scale factors.
 func (d *Decoder) quantisation(r *bitReader, part []int, k, length int) error {
 	// Measured NEVER transmitted, on any subframe of any file, so the variant
-	// of the coefficient phase it enables is implemented from the notes and
-	// carried as a deficit rather than verified.
+	// of the coefficient phase it enables is implemented but carried as a
+	// deficit rather than verified.
 	d.explicitLimit = r.bit() != 0
 	if d.explicitLimit {
 		d.paths.ExplicitLimit++

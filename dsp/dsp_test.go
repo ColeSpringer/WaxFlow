@@ -432,7 +432,7 @@ func TestChainTruePeak(t *testing.T) {
 	t.Run("tap without stages", func(t *testing.T) {
 		// A float passthrough builds no stages; the tap lives on ReadChunk,
 		// so it measures anyway and puts nothing on the version list, which
-		// is what keeps cache keys (ADR-0004) unmoved.
+		// is what keeps cache keys unmoved.
 		c, err := NewChain(NewSource(newMemSource(fSrc, 500), fSrc.Fmt), ChainSpec{MeterTruePeak: true})
 		if err != nil {
 			t.Fatal(err)
@@ -523,7 +523,7 @@ func TestChainEndToEnd(t *testing.T) {
 }
 
 // TestPosRescaleAndDiscont: the resample stage rescales Pos into the
-// output timeline (ADR-0006) and re-anchors across a discontinuity;
+// output timeline and re-anchors across a discontinuity;
 // downstream stages pass the mark through.
 func TestPosRescaleAndDiscont(t *testing.T) {
 	in := intFormat(48000, 1, 16)

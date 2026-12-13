@@ -9,11 +9,10 @@ import (
 	"github.com/colespringer/waxflow/dsp/fft"
 )
 
-// The four transforms the denoise filter runs through, to the definitions of
-// note 10.5. These are not "a DFT of the right size": each one's normalisation
-// and sign is what decides whether the postfilter agrees with the reference at
-// all, so each is stated as a closed form there and checked against it here by
-// TestTransformsMatchTheirClosedForms.
+// The four transforms the denoise filter runs through. These are not "a DFT
+// of the right size": each one's normalisation and sign is what decides
+// whether the postfilter agrees with the reference at all, so each is checked
+// against its closed form by TestTransformsMatchTheirClosedForms.
 //
 // The two 128-point transforms ride on dsp/fft; the two 64-point ones are
 // odd-kernel (63 and 65 point) sums that no power-of-two plan covers, so they
@@ -127,20 +126,17 @@ func (t *transforms) dstI(dst, src *[trigLen]float32) {
 	}
 }
 
-// phaseRef65 is the value note 10.5 calls h64: what the reference finds at
-// index 64 of a 64-point DST-I's output.
+// phaseRef65 is h64, the denoise filter's phase reference: what the
+// reference finds at index 64 of a 64-point DST-I's output.
 //
 // It is NOT the 65th phase surviving the transform, which is the reading with
 // a defensible meaning. It is the imaginary part of bin 64 of the unscaled
 // 65-point complex sub-FFT the reference's transform library builds its
 // 130-point real DFT on, written past the 64 outputs the DST-I declares. This
-// decoder reproduces it deliberately: the note measures the choice at max
+// decoder reproduces it deliberately: the analysis measured the choice at max
 // 6.5e-06 against the reference for this reading and max 6.4e-03 for the
 // natural one, and a gate three orders of magnitude looser than the oracle's
 // own floor hides real bugs. Both are audibly identical, at about -65 dB.
-//
-// See docs/notes/wma-voice-bitstream.md section 10.5, which states the closed
-// form below and measures both readings.
 func (t *transforms) phaseRef65(src *[trigLen]float32) float32 {
 	// The antisymmetric 130-point extension of the DST-I's input.
 	e := &t.ext

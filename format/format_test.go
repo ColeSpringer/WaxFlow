@@ -714,7 +714,7 @@ func TestWalkRefreshesTheMediaTrack(t *testing.T) {
 	}
 }
 
-// TestTolerantProbeReadsHeaders is the contract docs/api.md states and the
+// TestTolerantProbeReadsHeaders is the probe contract the
 // Matroska driver used to break: a tolerant probe reads headers, and so does
 // an Open. An Opus track's exact gapless total needs every cluster walked, so
 // opening one read the whole file for a number the caller had not asked for.

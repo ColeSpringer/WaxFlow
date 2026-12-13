@@ -274,8 +274,7 @@ func (d *Decoder) decode(pkt []byte, emit func(*audio.Buffer) error) error {
 			// the carry may not be ours: benign when the previous packet's
 			// frames ended on its boundary, and a lost run of packets when not.
 			// The carry is decoded either way, and a failure here is the
-			// discontinuity rather than drift. The notes disagree with
-			// themselves about this; their 2026-09-10 addendum has the why.
+			// discontinuity rather than drift.
 			d.carry.reset()
 			d.carryOpen = false
 			d.started = false

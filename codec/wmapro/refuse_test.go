@@ -97,7 +97,7 @@ func TestConfigRefusals(t *testing.T) {
 		// 512-sample frames at a depth of 32 leave 16-sample subframes.
 		{"subframe-below-64", config(16000, 2, 16, 0x03, testBlockAlign, 0x00c0|5<<3, 0),
 			"16 samples each", waxerr.CodeMalformedInput},
-		// The low-bit-rate tool, by the exact predicate the notes settle on:
+		// The low-bit-rate tool, by its exact predicate:
 		// any non-zero word, not a bit test.
 		{"low-bit-rate-tool", config(32000, 2, 16, 0x03, 1536, 0x0060, 0x20c6),
 			"low-bit-rate tool", waxerr.CodeUnsupportedFormat},
@@ -129,9 +129,9 @@ func TestConfigRefusals(t *testing.T) {
 }
 
 // TestChannelMaskIsALayoutNotAChannelCount pins the one field this decoder
-// reads more narrowly than the notes describe, and why: the notes have a
-// positional mask's population count override nChannels, and Windows also
-// writes SPEAKER_ALL, whose population count is 1 whatever the stream carries.
+// reads narrowly, and why: a positional mask's population count could
+// override nChannels, but Windows also writes SPEAKER_ALL, whose population
+// count is 1 whatever the stream carries.
 // codec/wmalossless learned it first; the rule is the same here.
 func TestChannelMaskIsALayoutNotAChannelCount(t *testing.T) {
 	for _, tc := range []struct {
@@ -188,7 +188,7 @@ func TestDepthComesFromTheExtraBytes(t *testing.T) {
 // TestDerivedGeometry pins the rules a wrong reading of nBlockAlign, the rate
 // or the flags would break silently: the frame-length ladder with its
 // adjustment, the header field width and the shortest subframe. All measured
-// on the corpus in the oracle note; 32 kHz is the arm the v1/v2 rule has and
+// on the corpus; 32 kHz is the arm the v1/v2 rule has and
 // this one does not.
 func TestDerivedGeometry(t *testing.T) {
 	for _, tc := range []struct {

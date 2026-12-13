@@ -16,7 +16,7 @@ import (
 // as a missing file instead of a new one nobody reviewed.
 //
 // The mismatch message names the version constant as well as the regeneration
-// command, because those bytes are what an ADR-0004 cache key stands for: a
+// command, because those bytes are what a cache key stands for: a
 // deliberate change has to bump the writer's Version in the same commit, and
 // this failure is the only place that gets said out loud.
 func Golden(t testing.TB, path string, got []byte, update bool) {
@@ -24,7 +24,7 @@ func Golden(t testing.TB, path string, got []byte, update bool) {
 	want, ok := goldenWant(t, path, got, update)
 	if ok && !bytes.Equal(got, want) {
 		t.Errorf("output differs from %s (%d vs %d bytes)%s\n"+
-			"if the change is intentional: bump this writer's Version constant (ADR-0004), "+
+			"if the change is intentional: bump this writer's Version constant, "+
 			"then `make goldens` and review the diff",
 			path, len(got), len(want), firstDiff(got, want))
 	}

@@ -255,7 +255,7 @@ func lossyTolerance(id codec.ID) float64 {
 	case codec.AACLC:
 		return 1e-2
 	case codec.MP3:
-		return 1e-4 // the MP3 gate's (docs/quality-gates.md)
+		return 1e-4 // the MP3 gate's
 	default: // Opus
 		return 5e-2
 	}

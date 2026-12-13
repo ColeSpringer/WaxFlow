@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// The decode floor is 150x realtime per core (docs/quality-gates.md). These
+// The decode floor is 150x realtime per core. These
 // benches report the factor for the nightly trend rather than asserting the
 // floor: a shared runner measures its own scheduling noise as much as the
 // decoder, so the floor is triaged from the nightly numbers instead. The

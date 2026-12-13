@@ -1,11 +1,12 @@
 # Third-party notices
 
-Attributions for code studied closely or ported into WaxFlow, per
-[ADR-0001](docs/adr/0001-clean-room-policy.md). Almost every entry below is
-permissively licensed (Tier A) source. The exceptions are **codec/wma**,
-**codec/wmapro** and **codec/wmavoice**, whose parameter tables are extracted
-from a copyleft project under the ADR's provision for data-only artifacts,
-because none of the three formats has a published specification to restate,
+Attributions for code studied closely or ported into WaxFlow, per the
+clean-room procedure in [MAINTENANCE.md](MAINTENANCE.md). Almost every entry
+below is permissively licensed (Tier A) source. The exceptions are
+**codec/wma**, **codec/wmapro** and **codec/wmavoice**, whose parameter tables
+are extracted from a copyleft project under that procedure's provision for
+data-only artifacts, because none of the three formats has a published
+specification to restate,
 and the **scripts/mpcchap**
 stub, which declares a
 copyleft library's API by name so a reference test tool can be built without
@@ -53,7 +54,7 @@ Entries follow this format:
 > are the data of Microsoft's *Multimedia Programming Interface and Data
 > Specifications 1.0* and the *Multimedia Data Standards Update*, which
 > define WAVE format tags 0x0011 and 0x0002. Both documents are
-> published format specifications, so this is spec data under ADR-0001's
+> published format specifications, so this is spec data under the
 > Tier A provision and not an extraction from a copyleft project. The
 > decoders themselves are original code written against those documents
 > and against the QuickTime File Format specification for the `ima4`
@@ -83,7 +84,7 @@ Entries follow this format:
 > ISO/IEC 23001-8 that ISO/IEC 14496-12 names), checked against the text of
 > the amendment that restates both tables (MAINTENANCE.md records the
 > sources and which rows files confirm besides). Both are
-> published format specifications, so this is spec data under ADR-0001's
+> published format specifications, so this is spec data under the
 > Tier A provision and not an extraction from a copyleft project. The
 > readers themselves are original code written against those documents
 > and ISO/IEC 14496-12; ffmpeg is the fixture generator and the layout
@@ -113,11 +114,11 @@ Entries follow this format:
 > and scalefactor decode, dequantization, TNS, M/S and intensity stereo,
 > the IMDCT filterbank) is original code written against ISO/IEC 14496-3
 > and Bosi/Goldberg. AAC is Tier B, so faad/ffmpeg decoders were not
-> opened while implementing it. The file `codec/aac/tables_hcb.go` is the
-> ADR-0001 black-box PARAMETER artifact: the normative Huffman codeword
+> opened while implementing it. The file `codec/aac/tables_hcb.go` is a
+> black-box PARAMETER artifact: the normative Huffman codeword
 > and length tables and scalefactor-band boundaries (facts fixed by ISO
 > 14496-3), extracted as a data-only table from *FFmpeg*'s `aactab.c`
-> (LGPL) in a separate analysis pass per the ADR-0001 provision that
+> (LGPL) in a separate analysis pass per the clean-room provision that
 > permits parameter tables. No decoder logic was taken. Perceptual noise
 > substitution is filled with local noise (non-reproducible by design).
 > The HE-AAC v1 SBR decode stage (`codec/aac/sbr_*.go`) is likewise
@@ -325,7 +326,7 @@ Entries follow this format:
 > packet's own frame header, the muxer's word packer and its seek-table
 > reservation policy, and the codec.Encoder integration.
 
-> **codec/wma parameter tables**: the ADR-0001 black-box PARAMETER
+> **codec/wma parameter tables**: a black-box PARAMETER
 > artifact, and the one in this tree with no normative document behind
 > it. Microsoft never published a WMA bitstream specification, so unlike
 > the AAC and SBR tables, which are ISO data that *FFmpeg* merely
@@ -349,8 +350,7 @@ Entries follow this format:
 > SHA-256 pin and emits the Go tables, so a reviewer can re-run it and
 > diff. It runs under a build tag and needs a checked-out FFmpeg tree, so
 > it is never part of an ordinary build. The behavioural analysis from
-> the same pass is in `docs/notes/wma-bitstream.md` and
-> `docs/notes/wma-oracle-corpus.md`; the stage that implements the
+> the same pass was written up as notes; the stage that implements the
 > decoder consumes those notes and these tables and does not open
 > FFmpeg. The `ffmpeg` binary additionally serves as a test-only fixture
 > generator and differential oracle.
@@ -385,8 +385,7 @@ Entries follow this format:
 > SHA-256 pin and emits the Go tables, so a reviewer can re-run it and
 > diff. It runs under a build tag and needs a checked-out FFmpeg tree,
 > so it is never part of an ordinary build. The behavioural analysis
-> from the same pass is in `docs/notes/wma-pro-bitstream.md` and
-> `docs/notes/wma-pro-oracle-corpus.md`; the stage that implements the
+> from the same pass was written up as notes; the stage that implements the
 > decoder consumes those notes and these tables and does not open
 > FFmpeg. The `ffmpeg` binary additionally serves as a test-only
 > differential oracle, though not a fixture generator: it has no encoder
@@ -417,9 +416,9 @@ Entries follow this format:
 > start offsets from `libavcodec/wmavoice.c`, which is where that one
 > lives upstream and which is the only thing read from that file. Two of
 > the tables are samplings of published closed forms (an exponential
-> magnitude ladder and a power law, both stated in the note) and ship
-> tabulated rather than computed because the values feed integer index
-> lookups; the codebooks and the filters are not published anywhere.
+> magnitude ladder and a power law) and ship tabulated rather than
+> computed because the values feed integer index lookups; the codebooks
+> and the filters are not published anywhere.
 > They are **data only**: codebook entries, gains, filter taps and
 > offsets, with no decoder logic of any kind, and nothing derived from
 > them is tabulated here (the pitch bounds, every derived field width,
@@ -430,8 +429,7 @@ Entries follow this format:
 > SHA-256 pins and emits the Go tables, so a reviewer can re-run it and
 > diff. It runs under a build tag and needs a checked-out FFmpeg tree, so
 > it is never part of an ordinary build. The behavioural analysis from
-> the same pass is in `docs/notes/wma-voice-bitstream.md` and
-> `docs/notes/wma-voice-oracle-corpus.md`; the stage that implements the
+> the same pass was written up as notes; the stage that implements the
 > decoder consumes those notes and these tables and does not open
 > FFmpeg. The `ffmpeg` binary additionally serves as a test-only
 > differential oracle, though not a fixture generator: it has no encoder
@@ -461,22 +459,21 @@ Entries follow this format:
 > the reference's arithmetic order is reproduced exactly and a shipped codec
 > stays untouched. The encoders in the same tarball (mpcenc, libmpcenc,
 > libmpcpsy) and mppenc 1.16 are LGPL. On 2026-12-07 parts of their sources
-> were opened, against ADR-0001: mppenc's mppenc.c, wave_in.c, encode_sv7.c,
-> bitstream.c and tags.c, mpcenc's mpcenc.c and wave_in.c, and libmpcenc's
-> bitstream.c, encode_sv7.c and libmpcenc.h (libmpcpsy was not), by the
-> analysis of what the tools write to a pipe and by the sessions writing and
-> reviewing container/mpc's readers of that output. No code of theirs is in
-> WaxFlow: container/mpc detects what the tools write, and the facts it relies
-> on are recorded from the tools' output alone, by a session that did not
-> open their sources, in docs/notes/musepack-encoder-output.md. mpcchap, the
-> chapter editor beside them, is GPL: `make mpc-tools` builds them as
-> test-time fixture generators only (mpcchap against `scripts/mpcchap`, our
-> stub of the libcuefile API its cue-sheet path links, since the tarball
-> ships no libcuefile), beside the BSD `mpcdec`, `mpc2sv8` and `mpccut` tools
-> and `scripts/mpcdecraw`, which is our own code linking libmpcdec to dump
-> its float output for the differential. What the chapter reader assumes
-> about mpcchap's output is recorded from that output in
-> docs/notes/musepack-chapters.md. None of them enters the runtime pipeline.
+> were opened, against the clean-room policy: mppenc's mppenc.c, wave_in.c,
+> encode_sv7.c, bitstream.c and tags.c, mpcenc's mpcenc.c and wave_in.c, and
+> libmpcenc's bitstream.c, encode_sv7.c and libmpcenc.h (libmpcpsy was not),
+> by the analysis of what the tools write to a pipe and by the sessions
+> writing and reviewing container/mpc's readers of that output. No code of
+> theirs is in WaxFlow: container/mpc detects what the tools write, and the
+> facts it relies on were recorded from the tools' output alone, by a session
+> that did not open their sources. mpcchap, the chapter editor beside them, is
+> GPL: `make mpc-tools` builds them as test-time fixture generators only
+> (mpcchap against `scripts/mpcchap`, our stub of the libcuefile API its
+> cue-sheet path links, since the tarball ships no libcuefile), beside the BSD
+> `mpcdec`, `mpc2sv8` and `mpccut` tools and `scripts/mpcdecraw`, which is our
+> own code linking libmpcdec to dump its float output for the differential.
+> What the chapter reader assumes about mpcchap's output was recorded from
+> that output. None of them enters the runtime pipeline.
 
 > **scripts/mpcchap (test tooling)**: `cuestub.c` and `cuetools/cuefile.h`
 > are our own stub of the API of *libcuefile* (GPL-2), the cue-sheet library

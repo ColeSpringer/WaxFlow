@@ -7,7 +7,7 @@ import (
 )
 
 // GroupVersion is the group accumulator's revision, beside Version, for a
-// caller's cache key that stores a group measurement (ADR-0004). Nothing in
+// caller's cache key that stores a group measurement. Nothing in
 // this tree reads it.
 const GroupVersion = "r128-group-1"
 
@@ -25,7 +25,7 @@ const GroupVersion = "r128-group-1"
 //
 // Measuring per member is the point rather than a convenience. A member is
 // delivered at its own width, and a fold of one width is not a fold of
-// another (ADR-0010): measuring a mono member inside a stereo envelope
+// another: measuring a mono member inside a stereo envelope
 // reads it 3.01 dB hot, because the envelope duplicates it. Add takes the
 // meter the member was actually measured on, so the width question is
 // settled before the group ever sees a number.

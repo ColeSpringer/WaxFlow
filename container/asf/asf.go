@@ -32,7 +32,7 @@
 // name and error prefix are "wma" either way, since that is the driver name
 // the registry advertises.
 //
-// Hostile-input invariants (ADR-0005): the object tree is walked, never
+// Hostile-input invariants: the object tree is walked, never
 // recursed on attacker-chosen depth -- the Header Object's children are
 // dispatched to named parsers, the Header Extension's are walked one level
 // down for encryption and metadata, and every unrecognized object is a leaf

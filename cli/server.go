@@ -385,8 +385,8 @@ func startDebugListener(cfg config.Config, logger *slog.Logger) (func(), error) 
 }
 
 // serve runs the daemon on ln until ctx is canceled, then drains
-// gracefully. TLS engages when both tlsCert and tlsKey are configured
-// (ADR-0007); otherwise document the terminating reverse proxy.
+// gracefully. TLS engages when both tlsCert and tlsKey are configured;
+// otherwise document the terminating reverse proxy.
 func serve(ctx context.Context, ln net.Listener, handler http.Handler, cfg config.Config, logger *slog.Logger, version string) error {
 	srv := &http.Server{
 		Handler:           handler,

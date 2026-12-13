@@ -30,7 +30,7 @@ func streamFormat(t container.Track) (audio.Format, bool) {
 	return audio.Format{}, false
 }
 
-// ConformVersions is the cache-key terms (ADR-0004) of the conversion a read
+// ConformVersions is the cache-key terms of the conversion a read
 // of t may run: a chained Vorbis or Opus track (container.Track.Chained)
 // plays a later link of another rate or channel count converted to its
 // first link's format, by the HQ resampler, the channel matrix and the

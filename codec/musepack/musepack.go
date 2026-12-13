@@ -31,7 +31,7 @@ import (
 //go:generate go test -tags mpcfixtures -run ^TestGenerateFixtures$ -count=1
 //go:generate go test -tags mpcfixtures -run ^TestGenerateSV8Producers$ -count=1
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on any
+// Version is the decoder's cache-key version constant: bump on any
 // change that alters decoded samples.
 const Version = "musepack-dec-1"
 

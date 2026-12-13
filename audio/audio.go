@@ -3,7 +3,7 @@
 // and encoder exchanges.
 //
 // Positions are int64 sample counts at a stated rate; float seconds never
-// appear inside the pipeline (ADR-0006). The package is stdlib-only, like
+// appear inside the pipeline. The package is stdlib-only, like
 // the whole public codec/DSP tree (enforced by `make depcheck`).
 package audio
 

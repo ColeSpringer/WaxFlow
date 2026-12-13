@@ -378,7 +378,7 @@ func TestCatalogUnavailableRetryAfter(t *testing.T) {
 	})
 	resp := env.get(t, "/probe?src=pid:01ARZ3NDEKTSV4RRFFQ69G5FAV", nil)
 	wantEnvelope(t, resp, http.StatusServiceUnavailable, waxerr.CodeCatalogUnavailable)
-	// api.md promises Retry-After on catalog-unavailable, like overloaded:
+	// catalog-unavailable carries Retry-After, like overloaded:
 	// the condition is transient and clients should come back.
 	if got := resp.Header.Get("Retry-After"); got != "2" {
 		t.Fatalf("Retry-After = %q, want 2", got)

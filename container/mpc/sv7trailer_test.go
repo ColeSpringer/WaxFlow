@@ -13,8 +13,7 @@ import (
 // TestTheStdoutHeaderYieldsToTheStreamsCount: mppenc writing to a pipe
 // takes its header's counts from the input's declared length, here a
 // last-frame count of 1152, while the count behind the last frame holds the
-// one the source had, 900 (docs/notes/musepack-encoder-output.md, facts 2
-// and 4). libmpcdec plays the stream's count, and so
+// one the source had, 900. libmpcdec plays the stream's count, and so
 // does the engine: the declared length, the decode and the reference's
 // decode agree, with a note naming both counts, which Strict takes.
 func TestTheStdoutHeaderYieldsToTheStreamsCount(t *testing.T) {

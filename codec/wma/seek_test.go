@@ -139,7 +139,7 @@ func TestSeekLandsWhereThePacketSays(t *testing.T) {
 				t.Errorf("correlation %.4f against the linear decode", corr)
 			}
 			// And the difference must be steady state rather than a settling
-			// transient, which is the shape the notes measured: the head and
+			// transient, which is the measured shape: the head and
 			// the tail of the region read the same. A gate phrased as
 			// "converges after N samples" would pass here by accident.
 			third := n / 3

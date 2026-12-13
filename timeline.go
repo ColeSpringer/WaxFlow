@@ -33,7 +33,7 @@ const ToEnd = -1
 // MeasuredMedia returns med declaring measured's length (the track
 // MeasureLength returned) as its default track's, exact and with measured's
 // SamplesCounted, so a run is held to the length the caller measured rather
-// than the one the headers state (ADR-0002). It returns med itself when
+// than the one the headers state. It returns med itself when
 // measured.Samples is negative, or when med already declares that length
 // exactly with the same SamplesCounted; the same number declared as an
 // estimate is not that. Warnings and Notes stay med's, live, and only what
@@ -106,7 +106,7 @@ func (m measuredMedia) Info() *format.Info {
 // (container.Track.SamplesCounted), and CodeMalformedInput otherwise. A span
 // through a chain with nothing to prime is bit-exact; a resampled one carries
 // a short transient at its sample 0, except in a segmented run, which primes
-// from the audio ahead of from (Headroom, ADR-0002).
+// from the audio ahead of from (Headroom).
 func Slice(med format.Media, from, to int64) (format.Media, error) {
 	s, err := newSlice(context.Background(), med, from, to)
 	if err != nil {
@@ -217,7 +217,7 @@ func SampleTime(n int64, rate int) time.Duration {
 // a plan made from a probed track and the run cannot disagree. to is
 // exclusive; ToEnd means to the end of track. A negative from, a to below
 // ToEnd, a to before from, and a from or to past a known track.Samples,
-// exact or not, are CodeInvalidRequest (ADR-0002). A bounded span's length
+// exact or not, are CodeInvalidRequest. A bounded span's length
 // is exact; a ToEnd span keeps the source's length less from, and its claim
 // about it.
 func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
@@ -236,7 +236,7 @@ func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
 
 	// Past the end is refused, not clamped: a span is content identity, so cut
 	// points past the end describe some other file. The bound is the declared
-	// length whatever SamplesExact says (ADR-0002).
+	// length whatever SamplesExact says.
 	if total >= 0 {
 		if from > total {
 			return container.Track{}, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
@@ -273,12 +273,12 @@ func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
 // it, and what has none is not answered. Chapters are rebased
 // (spanChapters). format.Composite is not forwarded, since no member list
 // describes a window. format.MixedWidth is, since a window onto mixed-width
-// samples is mixed-width (ADR-0010). Warnings and Notes are med's, live.
+// samples is mixed-width. Warnings and Notes are med's, live.
 // container.Indexer needs no forwarding: the engine's sidecar save wraps the
 // Media under this one and fires on Close, which this delegates. It
 // implements format.LengthConfirmer and not format.Walker: a span is not one
 // measurable file, but it can make its declared length good before a header
-// commits to it (ADR-0002).
+// commits to it.
 type slice struct {
 	med  format.Media
 	info *format.Info
@@ -414,7 +414,7 @@ func (s *slice) Close() error {
 // from 0 never seeks, so a pure end trim needs no seekable source. A failed
 // seek leaves the span unstarted and the next read retries it: the seek has
 // one target and a failure writes nothing. A concat latches instead, since
-// its seek moves the state its position depends on (ADR-0009).
+// its seek moves the state its position depends on.
 func (s *slice) ensureStart(ctx context.Context) error {
 	if s.started {
 		return nil
@@ -638,7 +638,7 @@ type ConcatOptions struct {
 	// Crossfade is how many envelope samples of each seam blend the two
 	// members meeting there; N members deliver sum(len) - (N-1)*Crossfade.
 	// Zero, the default, is a butt-join: sample len(a) is b's sample 0. There
-	// is no nonzero default (ADR-0009). The blend is equal-power (cos/sin).
+	// is no nonzero default. The blend is equal-power (cos/sin).
 	// ConcatTrack refuses with CodeInvalidRequest a negative value, a member
 	// shorter than the zones it carries (one on each edge member), and a zone
 	// over maxCrossfadeBytes.
@@ -647,7 +647,7 @@ type ConcatOptions struct {
 	// Channels is the timeline's channel count. Zero keeps the envelope's, the
 	// widest member's. Nonzero makes it the envelope's, and each member of
 	// another count is conformed to it by its own chain before it meets its
-	// siblings, as TranscodeOptions.Channels converts it read alone (ADR-0010).
+	// siblings, as TranscodeOptions.Channels converts it read alone.
 	// Set it from Engine.TimelineChannels. ConcatTrack refuses a negative count
 	// with CodeInvalidRequest, and with CodeUnsupportedFormat a count with no
 	// layout convention, a member whose positions have no place in the target
@@ -658,7 +658,7 @@ type ConcatOptions struct {
 
 // maxCrossfadeBytes bounds one blend buffer at the largest buffer audio.Get
 // pools (its top size class, 4 Mi samples of 4 bytes): one sample more and
-// every seam allocates and drops 16 MiB (ADR-0009).
+// every seam allocates and drops 16 MiB.
 const maxCrossfadeBytes = 16 << 20
 
 // concatLayout is the one walk ConcatTrack, Concat, ConcatBoundaries and
@@ -719,7 +719,7 @@ func concatLayout(tracks []container.Track, opts ConcatOptions) (env audio.Forma
 	env.Layout = audio.DefaultLayout(env.Channels)
 
 	// A member at the envelope's count runs no mix, so its layout must already
-	// be the envelope's; every other must mix into it (ADR-0009).
+	// be the envelope's; every other must mix into it.
 	for i, t := range tracks {
 		// Resolved with dsp.NewChain's zero-mask fallback, so both rules read
 		// the same layout for a member that declares none.
@@ -768,8 +768,8 @@ func concatLayout(tracks []container.Track, opts ConcatOptions) (env audio.Forma
 // PCM in the envelope format (the highest rate, the most channels or
 // opts.Channels, the deepest bit depth, float if any member is float), the
 // summed normalized length less one Crossfade per seam, exact, and no trims.
-// It is a pure function of the headers, so a plan and a run agree
-// (ADR-0009). It refuses an empty list and a member whose length is unknown
+// It is a pure function of the headers, so a plan and a run agree.
+// It refuses an empty list and a member whose length is unknown
 // or advisory (see ConcatSource.Track) with CodeInvalidRequest; an invalid
 // member format, and a member layout the envelope cannot take, with
 // CodeUnsupportedFormat; and what ConcatOptions lists. The track carries no
@@ -824,7 +824,7 @@ func ConcatBoundaries(tracks []container.Track, opts ConcatOptions) ([]MemberBou
 	return bounds, env, nil
 }
 
-// mixedWidthConversion is the width rule (ADR-0010) for members of other
+// mixedWidthConversion is the width rule for members of other
 // declared widths, read by TimelineChannels, the timeline plans and the run
 // alike: channels asks for a count other than env's over members that do not
 // all share env's. A member chain whose links differ in width is refused
@@ -869,7 +869,7 @@ func CrossfadeSamples(tracks []container.Track, seconds float64) (int64, error) 
 // leave that zero. The engine answers because the width is a fact about the
 // output row. It is nonzero only when the delivered count differs from the
 // envelope's and some member's does too (mixedWidthConversion), so a queue
-// without the defect keeps its chain and its cache keys (ADR-0010). A member
+// without the defect keeps its chain and its cache keys. A member
 // chain whose links differ in width that the timeline at that width would
 // convert at all is refused, as its plans and run refuse it
 // (convertedChainMember). It logs nothing; the run announces the fold. A plan
@@ -913,7 +913,7 @@ func (e *Engine) ConcatOptionsFor(tracks []container.Track, crossfade int64, opt
 // refuseMixedWidthConversion refuses with CodeInvalidRequest converting to
 // channels a Media conformed from several widths (format.MixedWidth): a
 // timeline of members of other widths, or a chained source or span of one
-// whose links differ in width (ADR-0010). A timeline that converts such a
+// whose links differ in width. A timeline that converts such a
 // chain member at all is refused too (convertedChain). A chain whose track
 // does not know its widths is walked first (chainWidths).
 func refuseMixedWidthConversion(ctx context.Context, med format.Media, in container.Track, channels int) error {
@@ -1038,7 +1038,7 @@ func chainWidths(ctx context.Context, med format.Media) (bool, error) {
 // channels, and a member shorter than the zones it carries. lens are the
 // members' normalized lengths, at rate. channels is the wider of the
 // envelope's count and the widest member's, so a fold never loosens a bound
-// the members pass at their own width (ADR-0010).
+// the members pass at their own width.
 func checkCrossfade(lens []int64, rate, channels int, x int64) error {
 	if x == 0 {
 		return nil
@@ -1104,7 +1104,7 @@ func concatSpec(env audio.Format, opts ConcatOptions) dsp.ChainSpec {
 }
 
 // Concat sequences members into one gapless format.Media whose sample len(a)
-// is b's sample 0, unless opts.Crossfade blends the seam (ADR-0009). Its track
+// is b's sample 0, unless opts.Crossfade blends the seam. Its track
 // is ConcatTrack's. It returns ConcatTrack's refusals, and
 // CodeInvalidRequest for a member with no Open. Members open on demand and
 // close on advance, so one is open at a time, and a member already in the
@@ -1271,8 +1271,7 @@ func (c *concat) Members() []container.Track {
 // timeline's, after ConcatOptions.Channels, or a chained member's own links
 // differ in width (format.MixedWidth). The declared formats answer before any
 // member opens; a chained member is asked only where they do not
-// (memberDiffers). It cannot see a member that is itself a mixed-width Concat
-// (ADR-0010).
+// (memberDiffers). It cannot see a member that is itself a mixed-width Concat.
 func (c *concat) MixedWidth() bool {
 	if c.declaredMixed() {
 		return true
@@ -1388,7 +1387,7 @@ func (c *concat) ReadChunk(dst *audio.Buffer) error {
 	dst.Pos = c.pos
 	// An override, never an OR with the member's own: a fresh member's first
 	// chunk can carry Discont, which would drain the downstream resampler and
-	// re-create the seam, and a zone's chunks are such chunks (ADR-0009).
+	// re-create the seam, and a zone's chunks are such chunks.
 	dst.Discont = c.discont
 	c.discont = false
 	c.pos += int64(dst.N)
@@ -1396,8 +1395,8 @@ func (c *concat) ReadChunk(dst *audio.Buffer) error {
 }
 
 // fill puts the timeline's next samples in dst, opening members, capturing
-// tails and mixing zones; ReadChunk stamps position and continuity
-// (ADR-0006). io.EOF means the timeline is spent.
+// tails and mixing zones; ReadChunk stamps position and continuity.
+// io.EOF means the timeline is spent.
 func (c *concat) fill(dst *audio.Buffer) error {
 	for c.cur < len(c.members) {
 		if c.med == nil {
@@ -1541,7 +1540,7 @@ func (c *concat) seekBody(ctx context.Context, local int64) (int64, error) {
 // tail as a continuous read does, opens member i, and pre-rolls off frames
 // through fill. The incoming half is bit-identical to a continuous read; the
 // outgoing half is exact only on a uniform timeline, since member i-1's
-// chain starts cold (ADR-0009).
+// chain starts cold.
 func (c *concat) seekIntoBlend(ctx context.Context, i int, off int64) (int64, error) {
 	if err := c.closeMember(); err != nil {
 		return 0, err
@@ -1771,9 +1770,8 @@ func (c *concat) releaseBlend() {
 // dst (the incoming member's head) in place, with an equal-power curve over
 // a zone x wide: cos out, sin in. t runs over [0,1) of the zone, so the
 // zone's first frame is the outgoing member's own sample. It takes no
-// dither, being a mix at the working depth (ADR-0009). Int samples round and
-// clamp at the quantizer's rails; float is left to the output quantizer
-// (ADR-0010).
+// dither, being a mix at the working depth. Int samples round and
+// clamp at the quantizer's rails; float is left to the output quantizer.
 func blendFrames(dst, out *audio.Buffer, off, x int) {
 	n, chans := dst.N, dst.Fmt.Channels
 	// The gains are per frame: they do not depend on the channel.
@@ -1868,7 +1866,7 @@ func (c *concat) dropOutput(n int64) error {
 
 // count advances the open member's position and refuses with
 // CodeMalformedInput a member delivering more than its headers declared:
-// drift in one member desyncs every position after it (ADR-0009).
+// drift in one member desyncs every position after it.
 func (c *concat) count(n int) error {
 	c.local += int64(n)
 	if want := c.lens[c.cur]; c.local > want {

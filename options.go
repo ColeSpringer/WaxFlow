@@ -69,7 +69,7 @@ type TranscodeOptions struct {
 	// has no form for, and its error lists the ones it has.
 	Container string
 	// SpliceTrims asks a multi-span cut for exact interior splices, which
-	// only Matroska carries (ADR-0011). The default snaps every interior edge
+	// only Matroska carries. The default snaps every interior edge
 	// inward onto the packet grid, giving up under one packet of wanted audio
 	// at each. With this set, each interior head is preceded by the codec's
 	// pre-roll packets with a full-duration DiscardPadding (decoded, never
@@ -101,7 +101,7 @@ type TranscodeOptions struct {
 	Dynamics gain.Preset
 	// FromSample starts output at this source-timeline sample, seeking
 	// sample-exact before the first chunk. Seconds convert to samples at
-	// the API boundary (ADR-0006); 0 starts at the beginning.
+	// the API boundary; 0 starts at the beginning.
 	FromSample int64
 	// FLACLevel selects the flac compression level: 1 through 8 literally,
 	// FLACLevelDefault (the zero value) the encoder default, FLACLevelFastest

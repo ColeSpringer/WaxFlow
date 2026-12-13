@@ -149,7 +149,7 @@ func (req *hlsRequest) Close() error {
 // auth, the closed parameter surface, descriptor decode, source identity
 // (410 on mismatch, always: the descriptor embeds identity by
 // construction), probe, the exact-length walk when the headers cannot
-// provide one, and the variant plan plus its ADR-0004 cache key.
+// provide one, and the variant plan plus its cache key.
 //
 // A single-track URL and a timeline URL diverge only at the front door, in
 // what they resolve. Everything past it (the identity checks, the tracks,
@@ -448,7 +448,7 @@ func hlsRef(desc hls.Descriptor) string {
 	return desc.Src.Text()
 }
 
-// hlsIdentity is the ADR-0004 identity a variant's entries key on: the
+// hlsIdentity is the identity a variant's entries key on: the
 // source's own for a single-track stream, the digest for a timeline.
 //
 // The digest is enough by itself, which is the whole point of content-

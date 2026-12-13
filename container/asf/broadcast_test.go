@@ -25,8 +25,7 @@ var pipeFixtures = []string{
 
 // pipeSamples is what each pipe fixture's seekable twin, the same command
 // writing to a file, delivers: the packets are byte for byte the same. ffmpeg
-// and Windows play 65536, a frame fewer, as on every ffmpeg file
-// (docs/notes/wma-bitstream.md).
+// and Windows play 65536, a frame fewer, as on every ffmpeg file.
 const pipeSamples = 67584
 
 // TestABroadcastFileRunsToTheEndOfItsData: a file with the Broadcast flag

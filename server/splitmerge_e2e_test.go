@@ -642,9 +642,6 @@ func TestTimelineWindowOutOfRangeFailsJob(t *testing.T) {
 // it is slow; a cluster walk is slow, so a cold mint answers 202 and the job
 // does the measuring. Once the memo holds that measurement the same body mints
 // inline, which is what makes the 202 a one-time cost rather than the route.
-//
-// docs/api.md lists these members among the slow ones; this is the cell that
-// holds the code to it.
 func TestWebMTimelineMintTakesTheJobRoute(t *testing.T) {
 	env := newTestEnv(t, func(cfg *server.Config) {
 		cfg.JobsDir = filepath.Join(t.TempDir(), "jobs")

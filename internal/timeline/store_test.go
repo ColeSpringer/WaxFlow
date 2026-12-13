@@ -36,8 +36,7 @@ func later() time.Time { return time.Now().Add(time.Hour) }
 // TestDigestIsIdentity pins what makes the digest usable as a cache key: it
 // is a function of the members and of nothing else, and every part of a
 // member is inside it. If a member could change without the digest changing,
-// a stale timeline would keep serving under a key that says it is current,
-// which is exactly what ADR-0004 forbids.
+// a stale timeline would keep serving under a key that says it is current.
 func TestDigestIsIdentity(t *testing.T) {
 	base := []Member{{Src: "a.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4"}}
 	d := Digest(base)

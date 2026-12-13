@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// libvorbis is the Vorbis encoder-quality reference (docs/quality-gates.md).
+// libvorbis is the Vorbis encoder-quality reference.
 // The clean-room policy makes libvorbis a source never opened while
 // implementing our encoder, but invoking its binary as a test oracle is
 // permitted. Availability is separate from plain ffmpeg: some builds omit

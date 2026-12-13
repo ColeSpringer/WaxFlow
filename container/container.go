@@ -1,5 +1,5 @@
 // Package container defines the demuxer, muxer, and seeker interfaces and
-// the track-routed packet model that wrap codec-level packets (ADR-0005).
+// the track-routed packet model that wrap codec-level packets.
 // Import DAG: audio <- codec <- container <- format; codec never imports
 // this package.
 //
@@ -172,7 +172,7 @@ type Track struct {
 	CodecConfig []byte
 	Fmt         audio.Format
 	// DemuxerVersion names the revision of the demuxer's reading of the
-	// file, spelled <name>-demux-<n>. It is a cache-key term (ADR-0004): a
+	// file, spelled <name>-demux-<n>. It is a cache-key term: a
 	// demuxer bumps it when a change makes it deliver other samples for a
 	// file that has not changed (another track, another trim, another
 	// landing). Empty for a demuxer that has not revised since the term

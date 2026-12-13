@@ -36,7 +36,7 @@ import (
 // fixturegen_test.go.
 //go:generate go test -tags apefixtures -run ^TestGenerateFixtures$ -count=1
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on any
+// Version is the decoder's cache-key version constant: bump on any
 // change that alters decoded samples.
 const Version = "ape-dec-1"
 
@@ -95,7 +95,7 @@ const (
 	specialPseudoStereo = 4
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxBlocksPerFrame is the longest frame any encoder writes: the format's
 	// 73728-block frame, times the sixteen the insane level multiplies it by.

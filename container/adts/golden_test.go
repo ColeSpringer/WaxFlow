@@ -17,7 +17,7 @@ import (
 var update = flag.Bool("update", false, "rewrite golden files (make goldens)")
 
 // TestGoldenMuxOutputs pins the muxer's byte-exact output, which is what the
-// ADR-0004 MuxerVersion stands for: every ADTS header field, the per-frame
+// MuxerVersion stands for: every ADTS header field, the per-frame
 // lengths and the payloads behind them. Regenerate with `make goldens` and
 // review the diff. The AAC encoder is already pinned cross-architecture by
 // codec/aac's own golden, so these files are the same on every architecture.

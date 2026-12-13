@@ -172,7 +172,7 @@ func TestCutTrackSamplesAreLanded(t *testing.T) {
 // TestCutTrackReportsWhereItLanded pins the head/tail-exact, interior-snapped
 // split, which is the rung's whole promise about position: nothing outside the
 // request is ever delivered, and each interior edge lands within one packet
-// inside it. See ADR-0011.
+// inside it.
 func TestCutTrackReportsWhereItLanded(t *testing.T) {
 	track := aacTrack(0, 96000)
 	spans := []Span{{100, 20000}, {40000, 60000}}

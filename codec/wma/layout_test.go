@@ -22,10 +22,10 @@ import (
 	"testing"
 )
 
-// ruleBands is the band layout restated from docs/notes/wma-bitstream.md
-// section 6, independently of expBandWidths: v1 places band ends at
-// round(blockLen*2*edge/rate); v2 rounds the same quantity to the NEAREST
-// multiple of four. It returns edges, not widths.
+// ruleBands is the band layout restated as a rule, independently of
+// expBandWidths: v1 places band ends at round(blockLen*2*edge/rate); v2
+// rounds the same quantity to the NEAREST multiple of four. It returns
+// edges, not widths.
 func ruleBands(v2 bool, blockLen, rate int) []int {
 	var out []int
 	prev := 0
@@ -110,8 +110,7 @@ func TestBandLayoutRoundsToNearest(t *testing.T) {
 		c := Config{V2: true, Rate: rate, Channels: 1, BitRate: 64000, Flags2: flagExpVLC}
 		blockLen := c.FrameLen()
 		got := widthsToEdges(c.expBandWidths(0, blockLen))
-		// The round-down spelling, which the notes name as a wrong answer that
-		// gives a wrong band layout on every v2 stream.
+		// The round-down spelling gives a wrong band layout on every v2 stream.
 		var down []int
 		prev := 0
 		for _, edge := range criticalFreqs {
@@ -139,8 +138,8 @@ func TestBandLayoutRoundsToNearest(t *testing.T) {
 	}
 }
 
-// TestBandLayoutTakesTheTabulatedRows: the three v2 tables apply exactly where
-// the notes say and nowhere else, picked from the RAW sample rate, so 48 kHz
+// TestBandLayoutTakesTheTabulatedRows: the three v2 tables apply exactly to
+// their rows and nowhere else, picked from the RAW sample rate, so 48 kHz
 // uses the 44100 one.
 func TestBandLayoutTakesTheTabulatedRows(t *testing.T) {
 	for _, tc := range []struct {

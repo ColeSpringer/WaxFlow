@@ -5,9 +5,8 @@ decodes WMA Pro and has no encoder for it, so a machine with no Windows has
 nothing to encode and these bytes are the only fixtures it gets. The wider
 generated corpus is Windows-only and never lands in the tree.
 
-Provenance and the full measurement set are in
-`docs/notes/wma-pro-oracle-corpus.md`. This file is the command line for each
-cell, so a reviewer can see exactly what produced it.
+This file is the command line for each cell, so a reviewer can see exactly
+what produced it.
 
 ## The cells
 
@@ -36,20 +35,19 @@ here to reach something nothing else does:
   and not as a gate. Its extradata word at offset 16 is non-zero, which selects
   a tool no reference decoder in reach implements, so nothing can say what the
   right samples are. 32 kHz is also the one rate at which Windows offers a
-  single format, so **every** 32 kHz WMA Pro stream is this shape. The corpus
-  note's section on the oracle carries the measurement behind the refusal.
+  single format, so **every** 32 kHz WMA Pro stream is this shape.
 - `pro-44100-2ch-16-128k-tonal` is a different recipe: one pure tone per
   channel, 440 Hz left and 550 Hz right, at a length that is not a multiple of
   the frame. It reaches the two rows the four-segment recipe cannot: the
   channel transform enabled **band by band** (24 times), which only sustained
   tonal stereo provokes, and an **end trim** on the last frame. Its decode is
-  99488 frames, 512 short of the source, and FFmpeg agrees; the corpus note's
-  section 6 says why that number is pinned rather than the source length.
+  99488 frames, 512 short of the source, and FFmpeg agrees; that number is
+  pinned rather than the source length.
 - `pro-44100-6ch-16-128k-long` is the multitone recipe, and it exists for its
   final frame: 50294 bits against a 47560-bit packet, so its length prefix and
   the continuation count of the packet it ends in both saturate at the packet
-  size, and only its walk can find its end. The corpus note's section 6 has
-  the measurement; `TestAFrameLongerThanAPacketDecodes` has the rule.
+  size, and only its walk can find its end. `TestAFrameLongerThanAPacketDecodes`
+  has the rule.
 - `pro-48000-8ch-16-128k` is the only 7.1 cell, so the only groups wider than
   six channels, at 16 kbit/s a channel.
 
@@ -69,8 +67,7 @@ channel, except on the two 5.1 cells encoded before that rule, which keep the
 full-band LFE their bytes were made from. The tonal cell is one integer
 cosine per channel from a fixed-point rotation recurrence whose cosine is a
 literal, and the long cell is twenty such cosines per channel, each started
-at one of four phases drawn from the channel's generator. Section 3 of the
-corpus note has all three recipes in prose.
+at one of four phases drawn from the channel's generator.
 
 ```sh
 # 1. write the source WAV (the corpus test's own synthesis, at these lengths)

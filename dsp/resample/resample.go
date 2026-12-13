@@ -4,8 +4,7 @@
 // rate, decimate by M, evaluated polyphase so only needed outputs are
 // computed.
 //
-// Two profiles trade quality for taps (docs/quality-gates.md pins the
-// numbers):
+// Two profiles trade quality for taps:
 //
 //   - HQ:   passband to 0.91x the narrower Nyquist, ripple <= 0.05 dB,
 //     alias and image rejection >= 110 dB in the passband.
@@ -21,8 +20,8 @@
 // The filter's group delay is fully compensated inside the kernel: output
 // sample n sits at input time n*M/L exactly, the stream is primed with
 // history zeros, and Drain pads the tail so a T-frame input yields exactly
-// ceil(T*L/M) output frames. Positions rescale as out = ceil(in*L/M)
-// (ADR-0006); OffsetFor computes the sub-sample phase that keeps the
+// ceil(T*L/M) output frames. Positions rescale as out = ceil(in*L/M);
+// OffsetFor computes the sub-sample phase that keeps the
 // output grid aligned after a mid-stream anchor.
 //
 // Kernels here follow the DSP slice convention: per-channel []float32

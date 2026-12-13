@@ -19,7 +19,7 @@ var (
 	_ container.Warner  = (*Demuxer)(nil)
 )
 
-// Hostile-input caps (ADR-0005 invariants). The walk's own caps live in
+// Hostile-input caps. The walk's own caps live in
 // container/internal/mpegframes; these are the tag baggage around it.
 const (
 	// maxID3Tags bounds leading tag skipping (tags stack).
@@ -28,7 +28,7 @@ const (
 	trailerScan = 64 << 10
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples for a file that has not changed.
 const DemuxerVersion = "mpa-demux-5"

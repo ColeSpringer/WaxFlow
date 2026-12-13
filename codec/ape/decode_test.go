@@ -90,12 +90,12 @@ func TestFixturesCoverTheCascades(t *testing.T) {
 		levels[h.CompressionLevel] = true
 		depths[h.BitsPerSample] = true
 		channels[h.Channels] = true
-		// The recorded deficit in docs/quality-gates.md says the 3950..3989
-		// bitstream ships unfixtured because nothing can encode it. If that
-		// ever stops being true, the doc is the thing to fix.
+		// The 3950..3989 bitstream ships unfixtured because nothing can encode
+		// it. A fixture that declares one closes that deficit, and this check
+		// goes with it.
 		if h.FileVersion < 3990 {
-			t.Errorf("%s declares version %d: the unfixtured-versions deficit in "+
-				"docs/quality-gates.md has closed, so delete it", filepath.Base(f.path), h.FileVersion)
+			t.Errorf("%s declares version %d: the unfixtured-versions deficit "+
+				"has closed, so delete this check", filepath.Base(f.path), h.FileVersion)
 		}
 	}
 	for _, level := range []int{1000, 2000, 3000, 4000, 5000} {

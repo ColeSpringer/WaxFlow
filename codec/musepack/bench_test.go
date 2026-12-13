@@ -7,12 +7,12 @@ import (
 	"github.com/colespringer/waxflow/codec/musepack"
 )
 
-// The performance floor is 300x realtime per core for Musepack decode
-// (docs/quality-gates.md); `make bench` reports the factor as the "x-realtime"
-// metric. The committed noise fixture is the harder case (every band coded,
-// the widest quantisers); the sine is the sparse one, so real music lands
-// between. Both stream versions are benchmarked because the frame readers
-// differ; the requantisation and synthesis behind them are shared.
+// The performance floor is 300x realtime per core for Musepack decode;
+// `make bench` reports the factor as the "x-realtime" metric. The committed
+// noise fixture is the harder case (every band coded, the widest
+// quantisers); the sine is the sparse one, so real music lands between.
+// Both stream versions are benchmarked because the frame readers differ;
+// the requantisation and synthesis behind them are shared.
 
 func benchDecode(b *testing.B, name string) {
 	cfg, _, packets := demuxAll(b, readFile(b, repoPath("testdata", name)))

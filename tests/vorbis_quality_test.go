@@ -18,7 +18,7 @@ import (
 // TestVorbisEncoderQuality is the Vorbis half of the encoder-quality harness. It
 // encodes the shared synthesized corpus with our Vorbis encoder and with
 // ffmpeg's libvorbis at the same quality point, scores both against the source
-// with the ODG-proxy, and enforces the docs/quality-gates.md Vorbis gate: our
+// with the ODG-proxy, and enforces the Vorbis gate: our
 // corpus mean is at least libvorbis's minus 0.2, and no track falls more than
 // 0.5 below. It self-skips without ffmpeg; the nightly job sets the require and
 // report variables.

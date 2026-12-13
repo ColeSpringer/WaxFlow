@@ -24,7 +24,7 @@ var (
 	_ container.Measurer = (*Demuxer)(nil)
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxPacket caps packet reassembly across pages. No supported codec's
 	// packet approaches it (FLAC frame size is 24-bit; Vorbis/Opus packets are
@@ -47,7 +47,7 @@ const (
 // bisecting (seekWindow). A variable so a test can lower it.
 var bisectWindow int64 = seekWindow
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by every Ogg track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
 const DemuxerVersion = "ogg-demux-6"
@@ -1690,7 +1690,7 @@ func (d *Demuxer) seekAccumulating(ctx context.Context, sample int64) (int64, er
 	// durations to a page granule at or beyond the target. The walk is capped:
 	// a past-end target on an unknown-length stream (no clamp) would otherwise
 	// scan every packet to EOF, and a granule-less span would grow the arrays
-	// without bound (ADR-0005).
+	// without bound.
 	for {
 		d.mapping.resetTiming()
 		d.restartAt(lo)

@@ -14,11 +14,11 @@ import (
 	"github.com/colespringer/waxflow/container/wv"
 )
 
-// The performance floor is 200x realtime per core for WavPack decode
-// (docs/quality-gates.md); `make bench` reports the factor as the
-// "x-realtime" metric. The committed pink-noise fixture is the harder case
-// (dense residuals, the coder's escape paths); the sine is the
-// predictor-friendly one, so real music lands between.
+// The performance floor is 200x realtime per core for WavPack decode;
+// `make bench` reports the factor as the "x-realtime" metric. The
+// committed pink-noise fixture is the harder case (dense residuals, the
+// coder's escape paths); the sine is the predictor-friendly one, so real
+// music lands between.
 
 func benchDecode(b *testing.B, name string) {
 	_, file, _, _ := runtime.Caller(0)
@@ -75,8 +75,9 @@ func BenchmarkDecodeSine(b *testing.B)  { benchDecode(b, "sine-s16.wv") }
 func BenchmarkDecodeNoise(b *testing.B) { benchDecode(b, "noise-s16.wv") }
 
 // Encode is the search's cost: each level tries more cascades per block, so
-// the factor roughly halves per step. The floor in docs/quality-gates.md is
-// for the default level; the deeper ones are the offline-job regime.
+// the factor roughly halves per step. The encode floor, 50x realtime per
+// core, is for the default level; the deeper ones are the offline-job
+// regime.
 func benchEncode(b *testing.B, name string, level int) {
 	_, file, _, _ := runtime.Caller(0)
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "testdata", name))

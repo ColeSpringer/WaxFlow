@@ -27,7 +27,7 @@ var (
 	_ container.Tagger   = (*Demuxer)(nil)
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxResync bounds the scan for a block header after damage.
 	maxResync = 1 << 20
@@ -57,7 +57,7 @@ const (
 	maxTailMends = 2
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
 const DemuxerVersion = "wv-demux-4"

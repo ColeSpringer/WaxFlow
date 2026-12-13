@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 )
 
-// The packet, superframe and frame walk (notes 3 and 4).
+// The packet, superframe and frame walk.
 //
 // Three nested units, and the names do not line up with the other codecs here.
 // A packet is one ASF media object of exactly nBlockAlign bytes. A superframe
@@ -23,15 +23,15 @@ import (
 // packet: Drain is what emits it, and without that flush every file comes out
 // exactly one superframe short.
 //
-// A failure does not latch. Every media object is a decode start point
-// (note 13), so a refused packet costs its own superframes and the next packet
-// resumes; what it does not do is come back exact, because a CELP decoder's
-// adaptive codebook is a copy of its own past output. Note 13 measures the
-// convergence and it is not one frame.
+// A failure does not latch. Every media object is a decode start point, so a
+// refused packet costs its own superframes and the next packet resumes; what
+// it does not do is come back exact, because a CELP decoder's adaptive
+// codebook is a copy of its own past output. The measured convergence is not
+// one frame.
 
 // referenceCarryBits is the size of the reference's superframe cache. A carry
 // longer than this is what makes the reference decode the next superframe out
-// of stale bytes (note 3.3); this decoder has no such limit, and counts the
+// of stale bytes; this decoder has no such limit, and counts the
 // crossings so the differential gate can skip the superframes the reference
 // gets wrong instead of widening its tolerance to cover them.
 const referenceCarryBits = 2048
@@ -39,7 +39,7 @@ const referenceCarryBits = 2048
 // excSlack is how far past the superframe the interpolation filters may read.
 // Every pitch this codec produces is at least minPitch and the forward taps
 // reach eight samples, so nothing actually crosses the boundary; the slack is
-// here because the note says the buffer needs it and an off-by-one in that
+// here because the analysis specifies it and an off-by-one in that
 // reasoning would be an out-of-range panic rather than a wrong sample.
 const excSlack = 16
 
@@ -131,17 +131,17 @@ type Decoder struct {
 }
 
 // pathCounts counts the bitstream paths a decode takes. It is for the tests:
-// the corpus note's coverage matrix was measured with the analysis pass's own
+// the coverage matrix was measured with the analysis pass's own
 // instrumented decoder, and pinning the same counts here says this walk takes
 // the same branches the same number of times, which no sample comparison can
 // say.
 type pathCounts struct {
 	Packets, Superframes, Frames, Blocks int
-	// The LSP layer (note 5).
+	// The LSP layer.
 	ResidualLSP, IndependentLSP   int
 	LSPInterp                     [32]bool
 	StabFirst, StabLast, StabSort int
-	// The superframe and packet layers (notes 3.1 to 3.4).
+	// The superframe and packet layers.
 	SampleCount, LastSampleCount    int
 	Statistics                      int
 	SpilloverZero, SpilloverNonZero int
@@ -150,7 +150,7 @@ type pathCounts struct {
 	// StaleCarry counts the carries that exceed the reference's cache, so the
 	// superframe the NEXT call emits first is one the reference gets wrong.
 	StaleCarry int
-	// The frame layer (note 4) and the two adaptive codebooks (notes 6, 9).
+	// The frame layer and the two adaptive codebooks.
 	FrameType                        [17]int
 	AsymBlocks, AsymRuns             int
 	AsymPhase                        [9]bool
@@ -158,13 +158,13 @@ type pathCounts struct {
 	BlockPitchFirst, BlockPitchDelta int
 	HammingPhase                     [4]int
 	ConvArm                          [4]int
-	// Gains and pulses (notes 7, 8).
+	// Gains and pulses.
 	GainWeight              [9]int
 	SilenceGain             [256]bool
 	AWRange24, AWRange16    int
 	AWExtended, AWZeroCount int
 	AWConceal               int
-	// The postfilter (note 10).
+	// The postfilter.
 	KalmanOK, KalmanFail int
 	DenoiseRuns          int
 	DCRemoval            int
@@ -681,8 +681,8 @@ func (d *Decoder) clearHistory() {
 // Reset discards everything after a seek. There is no fixed lead-in that makes
 // a resumed decode exact: the adaptive codebook is a pitch-lag copy of the
 // decoder's own past output with a gain near 1, so a wrong history decays only
-// as fast as that gain lets it. Note 13 measures the convergence, and a caller
-// that wants a resumed decode to converge at all must also call SetPosition.
+// as fast as that gain lets it. A caller that wants a resumed decode to
+// converge at all must also call SetPosition.
 func (d *Decoder) Reset() {
 	d.carry.reset()
 	d.clearHistory()
@@ -702,7 +702,7 @@ func (d *Decoder) Reset() {
 // decoded sample carries, which for this codec is not bookkeeping.
 //
 // Comfort-noise frames draw from a codebook at an offset that is a function of
-// the frame index since the decoder started (note 11). A resumed decode whose
+// the frame index since the decoder started. A resumed decode whose
 // counter starts at zero therefore draws different noise in every silent
 // passage, for good: measured, 14 to 18 superframes of such a decode differ
 // from a linear one indefinitely, against 2 to 4 with the counter restored.
@@ -725,7 +725,7 @@ func (d *Decoder) Release() {
 	}
 }
 
-// stabilise is note 5.6 with the counters the coverage matrix pins.
+// stabilise is the LSF stabilisation with the counters the coverage matrix pins.
 func (d *Decoder) stabilise(lsf []float64) {
 	floored, capped, sorted := stabilise(lsf)
 	if floored {

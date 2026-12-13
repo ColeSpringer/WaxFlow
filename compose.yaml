@@ -9,9 +9,8 @@
 # transcode cache persist in the named volumes.
 #
 # pid:<id> sources need the host that answers them: set WAXFLOW_PID_LOOKUP_URL
-# (and WAXFLOW_PID_LOOKUP_KEY) in an override file or the environment; the
-# `pid:` lookup host section of docs/api.md is the contract. A build that
-# injects a catalog resolver instead (cli.Flavor) adds its image and
+# (and WAXFLOW_PID_LOOKUP_KEY) in an override file or the environment. A build
+# that injects a catalog resolver instead (cli.Flavor) adds its image and
 # WAXFLOW_CATALOG_DB in that override:
 #
 #   docker compose -f compose.yaml -f your-override.yaml up -d

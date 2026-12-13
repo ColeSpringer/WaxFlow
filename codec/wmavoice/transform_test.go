@@ -9,11 +9,10 @@ import (
 	"github.com/colespringer/waxflow/codec/wmavoice"
 )
 
-// The four transforms the denoise filter runs through, each against the closed
-// form docs/notes/wma-voice-bitstream.md section 10.5 states for it. These are
-// not "a DFT of the right size": each one's normalisation and sign is what
-// decides whether the postfilter agrees with the reference at all, and the note
-// asks for exactly this check before the postfilter is trusted.
+// The four transforms the denoise filter runs through, each against its closed
+// form. These are not "a DFT of the right size": each one's normalisation and
+// sign is what decides whether the postfilter agrees with the reference at
+// all, so this check comes before the postfilter is trusted.
 //
 // The bounds are float32 round-off on values of order one to ten, which is what
 // the reference's own float32 transform library carries.
@@ -135,7 +134,7 @@ func TestTransformsMatchTheirClosedForms(t *testing.T) {
 	})
 }
 
-// TestLSPToLPCExpandsAKnownSet checks the polynomial expansion of note 5.7
+// TestLSPToLPCExpandsAKnownSet checks the LSP-to-LPC polynomial expansion
 // before anything downstream is trusted, against the property that defines it:
 // the LPC denominator's roots are on the unit circle at the LSP angles, so
 // evaluating A(z) at z = exp(i*w) for an even-indexed LSP angle w makes the
@@ -181,9 +180,10 @@ func TestLSPToLPCExpandsAKnownSet(t *testing.T) {
 	}
 }
 
-// TestStabiliseClampsAndSorts covers note 5.6's three arms, none of which any
-// file in this tree reaches: the floor, the ceiling, and the sort the ceiling
-// can provoke by pushing the last value back below the one before it.
+// TestStabiliseClampsAndSorts covers the three arms of stabilise, none of
+// which any file in this tree reaches: the floor, the ceiling, and the sort
+// the ceiling can provoke by pushing the last value back below the one before
+// it.
 func TestStabiliseClampsAndSorts(t *testing.T) {
 	pi := math.Pi
 	t.Run("the floor", func(t *testing.T) {

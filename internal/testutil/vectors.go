@@ -129,8 +129,8 @@ var Vectors = []Vector{
 	{Name: "opus/opus_testvectors-rfc8251.tar.gz", URL: "https://opus-codec.org/static/testvectors/opus_testvectors-rfc8251.tar.gz", SHA256: "6b26a22f9ba87b2b836906a9bb7afec5f8e54d49553b1200382520ee6fedfa55"},
 	// The libopus source release the Opus work was ported from. It is pinned
 	// here so `make opus-tools` can build the reference tools opus_demo and
-	// opus_compare, the encoder-quality oracle (docs/quality-gates.md): a
-	// test-time oracle only, never a runtime dependency, exactly like ffmpeg.
+	// opus_compare, the encoder-quality oracle: a test-time oracle only,
+	// never a runtime dependency, exactly like ffmpeg.
 	{Name: "opus/opus-1.6.1.tar.gz", URL: "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz", SHA256: "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"},
 	// The Opus encoder-quality corpus: the first 20 reference clips (a
 	// bias-free fixed prefix) of the 30-sample Hydrogenaudio 2011 public

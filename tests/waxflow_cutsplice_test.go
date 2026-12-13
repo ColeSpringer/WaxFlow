@@ -3,7 +3,7 @@ package waxflow_test
 // The interior-splice policy, end to end. A cut of more than one span has to
 // keep audio from the spans the caller asked for and none from the ones it
 // asked to remove, and the two policies differ only in what happens within a
-// packet of each join. See ADR-0011.
+// packet of each join.
 
 import (
 	"context"

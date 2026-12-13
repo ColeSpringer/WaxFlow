@@ -1,4 +1,4 @@
-// Package sign implements ADR-0003 signed playback URLs: exp + kid + sig
+// Package sign implements signed playback URLs: exp + kid + sig
 // query parameters carrying a base64url HMAC-SHA256 over the canonical
 // string
 //
@@ -27,11 +27,11 @@ import (
 )
 
 // Scheme is the canonical-string version prefix. Changing the canonical
-// string means a new scheme, never a silent break (ADR-0003).
+// string means a new scheme, never a silent break.
 const Scheme = "waxflow-v1"
 
-// Leeway is the fixed clock-skew allowance on expiry checks, pinned here
-// per ADR-0003. Sixty seconds tolerates unsynchronized self-hosted boxes
+// Leeway is the fixed clock-skew allowance on expiry checks, pinned here.
+// Sixty seconds tolerates unsynchronized self-hosted boxes
 // without meaningfully extending a URL's life.
 const Leeway = 60 * time.Second
 
@@ -43,7 +43,7 @@ const DefaultTTL = 6 * time.Hour
 // bearer-token life and far inside duration-arithmetic overflow.
 const MaxTTL = 10 * 365 * 24 * time.Hour
 
-// DefaultTTLFor is the ADR-0003 default TTL policy, in one place for the
+// DefaultTTLFor is the default TTL policy, in one place for the
 // daemon's /sign and the CLI's offline mint: max(DefaultTTL, 2 x source
 // duration), with non-positive durations (unknown length) getting the
 // floor.
@@ -156,7 +156,7 @@ func (s *Signer) Verify(method, path string, q url.Values) error {
 	return nil
 }
 
-// computeMAC hashes the ADR-0003 canonical string. sig is excluded by
+// computeMAC hashes the canonical string. sig is excluded by
 // CanonicalQuery, so passing the fully signed values back in verifies
 // cleanly.
 func computeMAC(secret []byte, method, path string, q url.Values) []byte {
@@ -171,7 +171,7 @@ func computeMAC(secret []byte, method, path string, q url.Values) []byte {
 	return h.Sum(nil)
 }
 
-// normalizeMethod maps HEAD onto GET (ADR-0003) and uppercases the rest.
+// normalizeMethod maps HEAD onto GET and uppercases the rest.
 func normalizeMethod(method string) string {
 	m := strings.ToUpper(method)
 	if m == "HEAD" {
@@ -180,7 +180,7 @@ func normalizeMethod(method string) string {
 	return m
 }
 
-// CanonicalQuery serializes q per ADR-0003: every parameter except sig as
+// CanonicalQuery serializes q: every parameter except sig as
 // "key=value" pairs, percent-encoded per RFC 3986, sorted by key then
 // value, joined with '&'.
 func CanonicalQuery(q url.Values) string {

@@ -176,10 +176,9 @@ var opusCompareErrRE = regexp.MustCompile(`(?i)internal weighted error is ([0-9.
 // OpusCompare serves the decoder conformance test) and returns the internal
 // weighted error plus the quality score Q derived from it. Both inputs are
 // interleaved 16-bit PCM at 48 kHz and must hold the same sample count.
-// The weighted error is the gate unit (docs/quality-gates.md): Q-point
-// deltas do not compare across error depths, and opus_compare prints Q only
-// when it is positive anyway, while both the pass and fail paths report the
-// error.
+// The weighted error is the gate unit: Q-point deltas do not compare across
+// error depths, and opus_compare prints Q only when it is positive anyway,
+// while both the pass and fail paths report the error.
 func OpusCompareTool(t testing.TB, opusCompare string, ref, test []int16, channels int) (werr, q float64) {
 	t.Helper()
 	if len(ref) != len(test) {

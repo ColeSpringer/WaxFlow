@@ -13,7 +13,7 @@ import (
 )
 
 // SegmenterVersion is the HLS segment and init-header layout's term in the
-// ADR-0004 cache key. Bump it for a box-layout change, so stale segments are
+// cache key. Bump it for a box-layout change, so stale segments are
 // never served beside fresh ones.
 const SegmenterVersion = "mp4-seg-4"
 

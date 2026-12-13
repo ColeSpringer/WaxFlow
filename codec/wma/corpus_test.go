@@ -3,8 +3,7 @@
 package wma_test
 
 // The WMA oracle corpus, generated rather than committed. The cell table is
-// transcribed from docs/notes/wma-oracle-corpus.md section 3, which is its
-// specification: every derived column there was computed in the analysis pass,
+// its specification: every derived column was computed in the analysis pass,
 // so the tests below check the decoder against numbers that were fixed before
 // it existed rather than against what it happens to compute.
 //
@@ -30,7 +29,7 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// cell is one corpus configuration and everything the notes derive from it.
+// cell is one corpus configuration and everything derived from it.
 // The derived columns are asserted, not recomputed: they are the analysis
 // pass's answers, and a decoder that disagrees with them is wrong even if it
 // is self-consistent.
@@ -86,9 +85,9 @@ var corpusCells = []cell{
 	{true, 44100, 2, 128, 2048, 743, false, 1.00, 2, "ordinary v2 stereo", false},
 	{true, 48000, 2, 128, 2048, 682, false, 1.00, 2, "highest rate", false},
 	// The mid/side one-sided cells, and the only two rows here that are NOT in
-	// the notes' table. Everything above codes both channels in every block,
-	// so the two asymmetric cases -- only the mid coded, and only the side
-	// coded -- appear in none of them; these were added while writing the
+	// the pre-registered table. Everything above codes both channels in every
+	// block, so the two asymmetric cases -- only the mid coded, and only the
+	// side coded -- appear in none of them; these were added while writing the
 	// decoder, once that gap was measured.
 	//
 	// Their derived columns therefore do not carry the pre-registration the
@@ -101,9 +100,8 @@ var corpusCells = []cell{
 	{false, 44100, 2, 64, 2048, 371, false, 1.00, 2, "near-mono stereo, v1", true},
 }
 
-// corpusPreRegistered is how many leading cells come from
-// docs/notes/wma-oracle-corpus.md section 3, which is the table this one is
-// transcribed from.
+// corpusPreRegistered is how many leading cells were pre-registered: fixed,
+// with their derived columns, before the decoder existed.
 const corpusPreRegistered = 18
 
 // corpusSeconds is how long each cell runs. Two seconds is several hundred
@@ -202,16 +200,16 @@ func corpusFile(t testing.TB, c cell) string {
 // as the table grows.
 func TestCorpusMatchesItsSpecification(t *testing.T) {
 	if len(corpusCells) < corpusPreRegistered {
-		t.Fatalf("%d cells, fewer than the %d in the notes", len(corpusCells), corpusPreRegistered)
+		t.Fatalf("%d cells, fewer than the %d pre-registered", len(corpusCells), corpusPreRegistered)
 	}
 	for i, c := range corpusCells[:corpusPreRegistered] {
 		if c.nearMono {
-			t.Errorf("cell %d (%s) is near-mono; the notes' table has no such row", i, c.name())
+			t.Errorf("cell %d (%s) is near-mono; the pre-registered table has no such row", i, c.name())
 		}
 	}
 	for i, c := range corpusCells[corpusPreRegistered:] {
 		if !c.nearMono {
-			t.Errorf("cell %d (%s) sits past the notes' table without being one of the two named additions",
+			t.Errorf("cell %d (%s) sits past the pre-registered table without being one of the two named additions",
 				corpusPreRegistered+i, c.name())
 		}
 	}

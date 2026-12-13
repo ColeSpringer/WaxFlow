@@ -13,8 +13,8 @@ import (
 
 var _ codec.Encoder = (*Encoder)(nil)
 
-// EncoderVersion identifies the encode algorithm revision for cache keys
-// (ADR-0004). It composes the psychoacoustic model's revision: retuning
+// EncoderVersion identifies the encode algorithm revision for cache keys.
+// It composes the psychoacoustic model's revision: retuning
 // dsp/psy changes these streams too.
 const EncoderVersion = "aac-enc-3+" + psy.Version
 

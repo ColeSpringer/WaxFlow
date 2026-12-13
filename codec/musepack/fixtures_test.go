@@ -31,14 +31,13 @@ type mpcFixture struct {
 	// stdoutDeclares, where set, makes the fixture mppenc's encode to stdout,
 	// a pipe, of a WAV whose data chunk declares that many frames: the header
 	// holds the counts the declared length gives, and the count behind the
-	// last frame is the one the source held
-	// (docs/notes/musepack-encoder-output.md, facts 2 and 4).
+	// last frame is the one the source held.
 	stdoutDeclares int
 	// unsized makes the WAV declare no length (0xFFFFFFFF bytes, what ffmpeg
 	// writes to a pipe), encoded to stdout: a pipe, whose header holds
 	// mppenc's placeholder counts, or with stdoutFile a file opened
 	// write-only (a shell's redirection), whose frame count is patched and
-	// last-frame count is not (fact 2).
+	// last-frame count is not.
 	unsized    bool
 	stdoutFile bool
 	// seed built the cell's source noise and is frozen: the committed stream

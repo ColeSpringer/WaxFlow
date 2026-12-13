@@ -272,8 +272,8 @@ func TestTimelineCrossfadeReshapesResponse(t *testing.T) {
 	}
 }
 
-// TestTimelineCrossfadeKeepsOneDigest pins the identity decision A16 records in
-// ADR-0009: a crossfade is a render option, not part of the timeline's identity.
+// TestTimelineCrossfadeKeepsOneDigest pins the identity decision: a crossfade
+// is a render option, not part of the timeline's identity.
 // The same members minted with and without a crossfade name one tl=; only the
 // response the mint shapes differs.
 func TestTimelineCrossfadeKeepsOneDigest(t *testing.T) {
@@ -777,8 +777,8 @@ func TestTimelineWindowedMembersTileOneFile(t *testing.T) {
 
 // TestTimelineWindowDigestIsDistinct pins the identity decision: a window says
 // which samples are this member, so it joins the digest, the opposite call
-// from crossfade by the same doctrine (ADR-0009's A23 amendment). Re-minting
-// the same windowed body is idempotent, exactly as for whole files.
+// from crossfade by the same doctrine. Re-minting the same windowed body is
+// idempotent, exactly as for whole files.
 func TestTimelineWindowDigestIsDistinct(t *testing.T) {
 	env, refs := timelineEnv(t)
 	whole := mintTimeline(t, env, refs[:1])

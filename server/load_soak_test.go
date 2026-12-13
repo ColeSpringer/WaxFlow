@@ -2,8 +2,7 @@ package server_test
 
 // The v1.0 hardening harnesses: a mixed-traffic load test, a long
 // streaming soak with a goroutine/heap leak watch, and the TTFA/seek
-// latency percentiles recorded under Service targets in
-// docs/quality-gates.md.
+// latency percentiles.
 //
 // All three run short in the default suite (seconds, a smoke that the
 // harness itself works) and escalate through the environment for the
@@ -396,8 +395,7 @@ func percentile(ds []time.Duration, p float64) time.Duration {
 // TestTTFAPercentiles measures time-to-first-audio on the three paths
 // the latency targets name: cold (a fresh transcode, which is also what a
 // t= seek costs, since every seek offset is its own cache entry) and
-// warm (a completed cache entry served with ranges). Results are
-// logged; docs/quality-gates.md records them per release.
+// warm (a completed cache entry served with ranges). Results are logged.
 // WAXFLOW_PERF=1 turns the targets (p95 warm <300 ms, cold <800 ms) into
 // hard assertions for a dedicated perf run.
 func TestTTFAPercentiles(t *testing.T) {

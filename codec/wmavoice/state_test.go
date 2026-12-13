@@ -42,7 +42,7 @@ const noPostfilter uint32 = 1<<12 | 1<<15
 
 // TestInnovationPulseSignIsPositive: in the innovation scheme a SET sign bit is
 // +1. In both pitch-adaptive window schemes it is -1. The two are opposite and
-// the note calls it the easiest thing in this codec to get backwards, so each
+// it is the easiest thing in this codec to get backwards, so each
 // gets a test that would fail on a negated pulse train.
 //
 // The first output sample is the first excitation sample exactly: at a decode

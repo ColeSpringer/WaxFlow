@@ -27,7 +27,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the meter algorithm's revision (ADR-0004). WaxFlow measures
+// Version is the meter algorithm's revision. WaxFlow measures
 // fresh per job; a caller that persists measurements stores it beside them so
 // a meter revision invalidates them.
 const Version = "r128-1"
@@ -313,7 +313,7 @@ func integratedOf(blocks []float64) float64 {
 	// than tidied because it cannot change a reading: it takes a block
 	// power exactly equal to a mean divided by ten, in float64, to
 	// separate the two, and unifying them would still spend a Version
-	// bump (ADR-0004) invalidating every stored measurement to move
+	// bump invalidating every stored measurement to move
 	// nothing.
 	thresh := sum / float64(len(blocks)) / 10
 	var gated float64

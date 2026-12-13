@@ -102,7 +102,7 @@ func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
-// Wire types mirror the server's (docs/api.md); the golden fixtures and
+// Wire types mirror the server's; the golden fixtures and
 // the server suite's mirror round trips pin both sides against drift.
 
 // VersionInfo is the GET /version body.
@@ -213,8 +213,8 @@ type CapsDSP struct {
 }
 
 // CapsProfile is one named delivery profile: the playback capabilities
-// of a client family per the server's client matrix, in preference
-// order. Pick the profile matching the player stack instead of guessing
+// of a client family in preference order, and in Basis the evidence for
+// them. Pick the profile matching the player stack instead of guessing
 // codecs.
 type CapsProfile struct {
 	Delivery    string   `json:"delivery"`
@@ -1066,7 +1066,7 @@ func checkJobID(id string) error {
 }
 
 // MintURL mints a signed playback URL offline: the same canonical scheme
-// the daemon verifies (ADR-0003), for holders of the signing secret who
+// the daemon verifies, for holders of the signing secret who
 // do not want a round trip. secretSpec uses the signingSecret config
 // syntax; params must already include the id identity parameter, and
 // their src is the reference's own bytes.

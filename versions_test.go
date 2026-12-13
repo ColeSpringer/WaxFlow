@@ -8,8 +8,8 @@ import (
 	"github.com/colespringer/waxflow/format"
 )
 
-// TestDecodeVersionCoversEveryDecoder is the stale-cache ratchet ADR-0004
-// needs. decodeVersion rides in the cached plan's version tuple, and a codec
+// TestDecodeVersionCoversEveryDecoder is the stale-cache ratchet.
+// decodeVersion rides in the cached plan's version tuple, and a codec
 // whose registry row states no version falls to a default keyed only on the
 // codec ID. That ID is stable across decoder revisions, and would therefore
 // serve audio decoded by the old one after a fix. The default is deliberate

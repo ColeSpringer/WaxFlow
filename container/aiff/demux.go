@@ -27,12 +27,12 @@ var (
 	_ container.Tagger  = (*Demuxer)(nil)
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by every track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
 const DemuxerVersion = "aiff-demux-2"
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	maxChunks      = 1024
 	maxCommPayload = 512

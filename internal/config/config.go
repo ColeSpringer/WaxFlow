@@ -65,9 +65,8 @@ type Root struct {
 	Path string `json:"path"`
 }
 
-// Config holds the daemon/CLI configuration. Every field is documented in
-// docs/configuration.md. JSON keys are camelCase; the matching
-// environment variable is WAXFLOW_ plus the upper-snake key (addr ->
+// Config holds the daemon/CLI configuration. JSON keys are camelCase; the
+// matching environment variable is WAXFLOW_ plus the upper-snake key (addr ->
 // WAXFLOW_ADDR, logLevel -> WAXFLOW_LOG_LEVEL).
 type Config struct {
 	// Addr is the listen address for `waxflow server` and the target for
@@ -179,7 +178,7 @@ type Config struct {
 	// hq.
 	ResampleProfile string `json:"resampleProfile"`
 
-	// TLSCert and TLSKey enable native TLS when both are set (ADR-0007).
+	// TLSCert and TLSKey enable native TLS when both are set.
 	TLSCert string `json:"tlsCert"`
 	TLSKey  string `json:"tlsKey"`
 

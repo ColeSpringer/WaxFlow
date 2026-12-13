@@ -332,12 +332,11 @@ func ctPayloadTag(sample uint64, tag []byte) []byte {
 	return append(out, tag...)
 }
 
-// ctTag renders items as the chapter tag the editor writes (see
-// docs/notes/musepack-chapters.md): the APEv2 header record without its
-// preamble (version 2000, the items' byte size, their count, the has-header
-// and is-header flags, a reserved word), then the items, no footer. The
-// editor orders items by ascending value length; callers pass that order when
-// it matters.
+// ctTag renders items as the chapter tag the editor writes: the APEv2 header
+// record without its preamble (version 2000, the items' byte size, their
+// count, the has-header and is-header flags, a reserved word), then the items,
+// no footer. The editor orders items by ascending value length; callers pass
+// that order when it matters.
 func ctTag(items ...[2]string) []byte {
 	if len(items) == 0 {
 		return nil

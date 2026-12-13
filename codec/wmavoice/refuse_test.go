@@ -14,8 +14,7 @@ import (
 
 // Every shape this build refuses, each by name, and beside it every shape it
 // must NOT refuse. The second list is the one that costs a user a playable
-// file if it goes wrong, so it is as long as the first
-// (docs/notes/wma-voice-bitstream.md sections 14.8 and 14.9).
+// file if it goes wrong, so it is as long as the first.
 
 // TestConfigRefusals covers what is refused before a bit of bitstream is read.
 func TestConfigRefusals(t *testing.T) {

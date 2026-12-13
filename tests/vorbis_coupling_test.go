@@ -151,7 +151,7 @@ func TestVorbisCoupledStereo(t *testing.T) {
 				// ffmpeg's native decoder is the one the field actually runs: it is
 				// what Chromium-family browsers, mpv, VLC and every other
 				// libavcodec-based player decode Vorbis with, and two of the four
-				// client families in docs/client-matrix.md are on it. It carries no
+				// client families /caps names are on it. It carries no
 				// authority on spec conformance, but it decides what a listener on
 				// those clients actually hears.
 				legs = append(legs,

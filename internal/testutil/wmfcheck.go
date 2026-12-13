@@ -21,8 +21,7 @@ import (
 // durationCheck compares a transcode's output duration against its input's
 // and reports whether the output is long enough to be the whole thing.
 // Only a shortfall matters: a decode that runs past the declared duration
-// is the WMA delivery policy (docs/notes/wma-bitstream.md section 11), not
-// damage.
+// is the WMA delivery policy, not damage.
 func durationCheck(t testing.TB, in, out string) (ok bool, got, want float64) {
 	t.Helper()
 	want = mediaDuration(t, in)

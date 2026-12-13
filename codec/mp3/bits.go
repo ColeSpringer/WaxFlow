@@ -5,7 +5,7 @@ package mp3
 // delimits each granule's scalefactor and Huffman data, so decode loops
 // are bounded by positions, not by data exhaustion. Reads past the end
 // set err and return zeros; the caller checks once per granule and
-// treats the frame as damaged (ADR-0005: errors instead of garbage, and
+// treats the frame as damaged (errors instead of garbage, and
 // for a lossy stream the honest error unit is a silent frame).
 type bitReader struct {
 	data []byte

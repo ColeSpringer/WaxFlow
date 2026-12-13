@@ -11,12 +11,11 @@ package musepack_test
 //     whole blocks, so the last one holds frames past the new count.
 //   - sv8-pipe-knownlen.mpc: mpcenc writing a WAV file to a pipe: a zero
 //     byte that belongs to no packet sits in front of the ST packet, and the
-//     SO packet's offset is zero (docs/notes/musepack-encoder-output.md,
-//     facts 7 and 7b).
+//     SO packet's offset is zero.
 //   - sv8-pipe-unknownlen.mpc: mpcenc reading a WAV whose sizes say
 //     0xFFFFFFFF (a pipe's) from a pipe and writing to one. The leading SH
 //     holds the placeholder count, and an SH stating the true count lands
-//     behind SE (fact 7).
+//     behind SE.
 //   - sv8-trunc50.mpc, sv8-trunc93.mpc: the 2 s encode cut at 50% (inside its
 //     first audio block, the only one left) and 93% (inside its last).
 //   - sv8-cut-overrun.mpc: mpcenc --quality 5 --num_frames 2 of the pipe

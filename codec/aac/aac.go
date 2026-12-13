@@ -60,7 +60,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on
+// Version is the decoder's cache-key version constant: bump on
 // any change that alters decoded samples.
 const Version = "aac-dec-3"
 

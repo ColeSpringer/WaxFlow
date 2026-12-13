@@ -50,7 +50,7 @@ func TestConfigMarshalRoundTrip(t *testing.T) {
 }
 
 // TestConfigMarshalsToFiveBytesWithoutAnOrder is the cache-key pin. The blob
-// keys cached outputs (ADR-0004), so a config with no channel order, which is
+// keys cached outputs, so a config with no channel order, which is
 // every config any container built before the order existed, must marshal to
 // exactly the five bytes it always did, and an order spelled out as the
 // identity must marshal the same way.

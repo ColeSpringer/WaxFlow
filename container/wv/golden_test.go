@@ -14,7 +14,7 @@ import (
 var update = flag.Bool("update", false, "rewrite golden files (make goldens)")
 
 // TestGoldenMuxOutputs pins the muxer's byte-exact output, which is what the
-// ADR-0004 MuxerVersion stands for: the encoder's blocks, the total-samples
+// MuxerVersion stands for: the encoder's blocks, the total-samples
 // field in each of its three states, and the APEv2 block after the audio.
 // Regenerate with `make goldens` and review the diff. The encoder is
 // integer-only, so the bytes are the same on every architecture.

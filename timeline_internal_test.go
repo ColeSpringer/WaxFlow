@@ -564,8 +564,7 @@ func TestConcatSeekPreRollRefusesAStalledMember(t *testing.T) {
 // where a crossfade is checked, and Concat resolves through it, so a request
 // that cannot be planned must be one that cannot be run: if the two ever
 // disagree, a plan promises a length no run delivers, which is the prefix-sum
-// desync ADR-0009 exists to prevent. Asserting both is what makes that
-// structural rather than a comment.
+// desync. Asserting both is what makes that structural rather than a comment.
 func TestConcatTrackCrossfadeRefusals(t *testing.T) {
 	// The memory cap in the envelope's own terms: X*ch <= 4 Mi, which for
 	// stereo is 2 Mi frames.

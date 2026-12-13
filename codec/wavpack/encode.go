@@ -67,8 +67,7 @@ const maxCodedMagnitude = 24
 //
 // Ordered, not monotone to the byte. The choice is greedy per block over an
 // entropy state the blocks share (see switchMargin), so a deeper level can
-// still land a hair above a shallower one; docs/quality-gates.md states the
-// tolerance that holds.
+// still land a hair above a shallower one.
 //
 // The lists are ours, not the reference's, since nothing in the bitstream
 // fixes which terms an encoder picks. Mono has its own because the
@@ -139,8 +138,8 @@ func (l levelSets) list(mono bool) [][]int {
 	return l.stereo
 }
 
-// EncoderVersion is the encoder's algorithm revision for cache keys
-// (ADR-0004): compressed bytes for the same input must never change without a
+// EncoderVersion is the encoder's algorithm revision for cache keys:
+// compressed bytes for the same input must never change without a
 // bump. The level is part of it because it changes the bytes while leaving the
 // decoded samples untouched.
 func EncoderVersion(level int) string { return fmt.Sprintf("wvenc-4-l%d", level) }

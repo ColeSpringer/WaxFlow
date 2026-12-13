@@ -413,7 +413,7 @@ func TestPlanRemuxDeclinesCodecMismatch(t *testing.T) {
 // fixes that cannot reach them; the trailer synthesis is the one thing here that
 // can go wrong in a way that is wrong playback rather than merely older bytes.
 // The packets copied are the ones the source's demuxer delivers, so its
-// revision leads the plan as it leads a transcode's (ADR-0004).
+// revision leads the plan as it leads a transcode's.
 func TestRemuxPlanNamesNoCodecVersion(t *testing.T) {
 	src := remuxFixture(t, waxflow.TranscodeOptions{Format: "opus"}, 4800)
 	track := probeTrack(t, src, "opus")

@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// LimiterVersion is the limiter node's revision for cache keys (ADR-0004):
+// LimiterVersion is the limiter node's revision for cache keys:
 // bump on any change to detection, smoothing constants, the settle horizon,
 // or the clamp.
 const LimiterVersion = "limiter-3"
@@ -38,7 +38,7 @@ const DefaultCeilingDB = -1.0
 // h is non-negative, sums to 1, and its support fits inside L (two cascaded
 // box averages), so every tap was already constrained by the peak at n:
 // g[n] <= r[n] = ceil/peak[n], at every sample. The sample clamp below is a
-// float-rounding backstop and is inert. See docs/quality-gates.md.
+// float-rounding backstop and is inert.
 //
 // Latency is fully compensated, and an under-ceiling signal passes through
 // bit-exactly. Deterministic, not safe for concurrent use.
@@ -89,7 +89,7 @@ type boxAvg struct {
 // [0, 1], five orders below float32 output resolution.
 const boxScale = 1 << 40
 
-// maxLimiterRate bounds the accepted rate (ADR-0005). audio.Format.Valid
+// maxLimiterRate bounds the accepted rate. audio.Format.Valid
 // rejects only a non-positive one and RIFF carries 32 bits, but past ~3.28 MHz
 // the len(ring)*boxScale divisor wraps negative and silently inverts the gain.
 const maxLimiterRate = 1 << 20

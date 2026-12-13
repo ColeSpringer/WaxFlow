@@ -54,7 +54,7 @@ func heQualityCorpus(rate, frames int) []qualityItem {
 }
 
 // TestHEAACEncoderQuality is the HE-AAC leg of the encoder-quality
-// harness (docs/quality-gates.md). Two references, by availability:
+// harness. Two references, by availability:
 //
 //   - libfdk_aac (best-in-class, a harder bar than the LC gate's
 //     ffmpeg-native reference): our corpus mean must be at least fdk's

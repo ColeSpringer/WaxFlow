@@ -19,8 +19,8 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil/wmacount"
 )
 
-// wmaCorpusCells is docs/notes/wma-oracle-corpus.md section 3: the eighteen
-// ffmpeg cells, by version, rate, channels and bit rate.
+// wmaCorpusCells are the eighteen ffmpeg corpus cells, by version, rate,
+// channels and bit rate.
 var wmaCorpusCells = []struct {
 	v2                   bool
 	rate, channels, kbps int
@@ -38,7 +38,7 @@ var wmaWindowsCells = []struct{ rate, channels, bitRate int }{
 	{44100, 2, 128000}, {48000, 2, 128000}, {22050, 1, 32000}, {16000, 2, 24000},
 }
 
-// corpusSource is the corpus note's chirp plus seeded noise, decorrelated into
+// corpusSource is the corpus's chirp plus seeded noise, decorrelated into
 // real stereo for a two-channel cell.
 func corpusSource(rate, channels int, seconds float64) []string {
 	args := []string{"-f", "lavfi", "-i",

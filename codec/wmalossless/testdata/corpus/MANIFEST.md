@@ -4,9 +4,8 @@ Six cells, 400 KiB, committed because **nothing but Windows can write this
 format**: FFmpeg decodes WMA Lossless and has no encoder for it, so without
 these files a machine with no Windows has nothing to decode.
 
-Provenance and the full measurement set are in
-`docs/notes/wma-lossless-oracle-corpus.md`. This file is the command line for
-each cell, so a reviewer can see exactly what produced it.
+This file is the command line for each cell, so a reviewer can see exactly
+what produced it.
 
 ## The cells
 
@@ -38,7 +37,7 @@ the five that are not committed are never written to the tree.
 
 The source PCM is synthesized by the same integer recipe the corpus test
 uses, with no floating point, so it regenerates identically anywhere. The
-recipe is in section 3 of the corpus note and in `corpus_test.go`.
+recipe is in `corpus_test.go`.
 
 ```sh
 # 1. write the source WAV (the corpus test's own synthesis, at these lengths)

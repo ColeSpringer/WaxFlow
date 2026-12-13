@@ -413,9 +413,9 @@ func TestPCMInMP4PermutedOrderMatchesTheCanonicalFile(t *testing.T) {
 // the back-pair mask and so does the WAV mask container/riff writes.
 // Apple's own header argues both ways (WAVE_5_1_B names the back-pair mask
 // separately, which within that family makes the lone pair the side one),
-// so this is a choice made for the pipeline, recorded in
-// docs/quality-gates.md. Description labels 5 and 6 are not folded: ffprobe
-// already reads those as the back pair, so pcm-51-perm.mov agrees as it is.
+// so this is a choice made for the pipeline. Description labels 5 and 6 are
+// not folded: ffprobe already reads those as the back pair, so
+// pcm-51-perm.mov agrees as it is.
 func TestPCMInMP4LayoutAgreesWithFFprobe(t *testing.T) {
 	for _, f := range pcmLayoutFixtures {
 		t.Run(f.name, func(t *testing.T) {

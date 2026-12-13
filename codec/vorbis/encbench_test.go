@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// The Vorbis encode floor is 40x realtime per core (docs/quality-gates.md), a
+// The Vorbis encode floor is 40x realtime per core, a
 // long-block-plus-psy pipeline. Noise is the bit-hungry worst case (fewer
 // partitions mask, so more residue is coded), the sine the sparse best case.
 func benchEncode(b *testing.B, src *audio.Buffer) {

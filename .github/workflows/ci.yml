@@ -168,7 +168,7 @@ jobs:
   #
   # Pinned to ubuntu-26.04 rather than ubuntu-latest: apt's ffmpeg is the
   # oracle and its version is part of every measured bound. 26.04 ships
-  # 8.0.1, the build the figures in docs/notes were measured on. The nightly
+  # 8.0.1, the build the bounds were measured on. The nightly
   # differential job runs 24.04's 6.1.1, the older oracle the version-keyed
   # skips in the codec tests (testutil.FFmpegAtLeast) exist for, so those stay
   # checked too. Moving a label is an oracle change, not a runner upgrade.

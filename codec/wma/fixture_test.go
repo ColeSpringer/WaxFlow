@@ -8,10 +8,10 @@ package wma_test
 // skips without it, so on a machine with no ffmpeg the only WMA decoding that
 // ran was over hand-built streams that have no oracle -- while a real
 // ffmpeg-written file sat committed in testdata, used by nothing but a
-// FuzzProbe seed. That is the gap docs/quality-gates.md describes the
-// committed fixtures as closing: a regression in a band row, a coefficient
-// book pair, coefsEnd, the noise ladder or the frame-length rule moves these
-// numbers, and nothing else here would catch it toolless.
+// FuzzProbe seed. The committed fixtures close that gap: a regression in a
+// band row, a coefficient book pair, coefsEnd, the noise ladder or the
+// frame-length rule moves these numbers, and nothing else here would catch it
+// toolless.
 
 import (
 	"crypto/sha256"

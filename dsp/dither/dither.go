@@ -29,7 +29,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is this node's algorithm revision for cache keys (ADR-0004): bump
+// Version is this node's algorithm revision for cache keys: bump
 // on any change to the dither, shaping coefficients, or rounding.
 const Version = "dither-2"
 

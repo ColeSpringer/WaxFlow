@@ -39,7 +39,7 @@ import (
 
 var _ codec.Encoder = (*Encoder)(nil)
 
-// EncoderVersion is the encoder's cache-key version constant (ADR-0004):
+// EncoderVersion is the encoder's cache-key version constant:
 // bump on any change that alters the encoded bitstream. It composes the
 // psychoacoustic model's revision: retuning dsp/psy changes these streams.
 const EncoderVersion = "mp3-enc-3+" + psy.Version

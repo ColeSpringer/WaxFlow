@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/codec/wmapro"
 )
 
-// BenchmarkDecode records the realtime floor docs/quality-gates.md carries.
+// BenchmarkDecode records the realtime factor; the floor is 100x per core.
 //
 // Two cells, chosen by what they cost: the 16-bit stereo cell, which is what
 // anyone ships, and the 48 kHz 5.1 cell at 24 bits and 384 kbit/s, which is

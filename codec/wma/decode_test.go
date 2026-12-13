@@ -217,8 +217,7 @@ func TestDecodeMatchesFFmpeg(t *testing.T) {
 func TestRealWorldFixture(t *testing.T) {
 	dir := os.Getenv("WAXFLOW_WMA_REALWORLD")
 	if dir == "" {
-		t.Skip("set WAXFLOW_WMA_REALWORLD to a directory of non-ffmpeg .wma files; " +
-			"see the WMA row in docs/quality-gates.md for what this covers that the corpus cannot")
+		t.Skip("set WAXFLOW_WMA_REALWORLD to a directory of non-ffmpeg .wma files")
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

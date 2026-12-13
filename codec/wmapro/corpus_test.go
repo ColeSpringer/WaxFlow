@@ -15,9 +15,6 @@ package wmapro_test
 // alignment, which is the one thing a decode against another decoder cannot
 // check: two decoders that both lead or both lag by a frame agree with each
 // other and disagree with the music.
-//
-// docs/notes/wma-pro-oracle-corpus.md records the measurements, the envelope
-// Windows' encoder offers, and which cells are committed and why.
 
 import (
 	"encoding/binary"
@@ -58,7 +55,7 @@ type cell struct {
 	word16   uint16
 	frameLen int
 	// bands is the band count at each subframe size index, 0 to 4, which the
-	// notes measured and which a decoder derives rather than reads.
+	// analysis pass measured and which a decoder derives rather than reads.
 	bands [5]int
 	// tonal selects the two-tone recipe below instead of the four-segment one:
 	// one pure tone per channel, which is what makes the encoder enable the
@@ -69,11 +66,11 @@ type cell struct {
 	multitone bool
 	// fullBandLFE marks a 5.1 cell built before the LFE rule in synth: its
 	// LFE channel carries the same two triangles as any other channel, and
-	// the encoder, which band-limits that channel at about 220 Hz (measured
-	// in section 3 of the corpus note), keeps the lower one's fundamental at
-	// 44.1 and 48 kHz and nothing at all at 96 kHz. The two committed 5.1
-	// cells were encoded from that recipe and their fixtures pin them to it;
-	// every cell built since puts the LFE's triangles under the cutoff.
+	// the encoder, which band-limits that channel at about 220 Hz, keeps the
+	// lower one's fundamental at 44.1 and 48 kHz and nothing at all at
+	// 96 kHz. The two committed 5.1 cells were encoded from that recipe and
+	// their fixtures pin them to it; every cell built since puts the LFE's
+	// triangles under the cutoff.
 	fullBandLFE bool
 	// outFrames is the sample count the encoder's output actually carries
 	// when it is not frames: the one odd-length cell comes back 512 samples
@@ -780,7 +777,7 @@ func demuxOrRefusal(t *testing.T, c cell) (container.Track, [][]byte) {
 	return container.Track{}, nil
 }
 
-// TestDecodeIsNotGloballyNegated is the test the notes ask for by name. Every
+// TestDecodeIsNotGloballyNegated guards the sign convention. Every
 // sign bit in this codec means the opposite of the usual convention, and a
 // decoder that has it backwards is bitstream-valid, sample-count exact,
 // aligned at lag zero, and wrong in every sample. The differential would
@@ -864,18 +861,18 @@ func correlation(src, got []float32, channels, ch int) float64 {
 	return xy / math.Sqrt(xx*yy)
 }
 
-// TestCorpusReachesWhatTheNotesMeasured pins every count in the corpus note's
-// coverage matrix, which the analysis pass measured with an instrumented
-// decoder of its own written from the same notes. Agreeing on the samples
-// says the arithmetic is right; agreeing on how many times each branch was
-// taken says the WALK is the same walk, which a tolerance on the samples
-// cannot say, and it is what makes the matrix's claims about what the corpus
-// reaches claims about this decoder rather than about that one.
+// TestCorpusReachesWhatTheAnalysisMeasured pins every count in the coverage
+// matrix the analysis pass measured with an instrumented decoder of its own.
+// Agreeing on the samples says the arithmetic is right; agreeing on how many
+// times each branch was taken says the WALK is the same walk, which a
+// tolerance on the samples cannot say, and it is what makes the matrix's
+// claims about what the corpus reaches claims about this decoder rather than
+// about that one.
 //
 // The tonal cell was not in that matrix. Its row is what this decoder
 // measured on it, pinned so that the two rows it exists to reach (the
 // per-band enables and the end trim) cannot silently stop being reached.
-func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
+func TestCorpusReachesWhatTheAnalysisMeasured(t *testing.T) {
 	type counts struct {
 		frames, subframes                                                       int
 		stereo, scaled, noTransform, explicit, perBand                          int
@@ -888,7 +885,7 @@ func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
 		"pro-44100-6ch-16-128k": {33, 65, 0, 4, 2, 6, 0, 156, 70, 66, 15, 1370, 339, 15, 239, 219, 239, 0, 167, 1, 0, 1, 0, 0},
 		"pro-48000-6ch-24-384k": {33, 64, 0, 4, 0, 7, 0, 156, 84, 152, 0, 30049, 20442, 429, 240, 605, 240, 1, 155, 1, 0, 1, 0, 0},
 		"pro-96000-2ch-24-384k": {33, 55, 42, 0, 13, 0, 0, 52, 32, 53, 0, 29695, 19309, 99, 84, 399, 84, 0, 12, 1, 0, 1, 0, 0},
-		// Measured here, not in the note.
+		// Measured here, not by the analysis pass.
 		"pro-44100-2ch-16-128k-tonal": {50, 58, 55, 0, 3, 0, 24, 100, 10, 16, 0, 2236, 2882, 483, 110, 32, 110, 2, 6, 1, 1, 6, 0, 0},
 		// The two cells the long-frame round added, measured here: the long
 		// cell's final frame is the one long frame, and the eight-channel
@@ -926,9 +923,9 @@ func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
 			if got != want[c.name] {
 				t.Errorf("path counts\n got  %+v\n want %+v", got, want[c.name])
 			}
-			// The rows nothing in the note's corpus reached and no cell here
+			// The rows nothing in the analysis corpus reached and no cell here
 			// reaches either, pinned at zero so that a fixture which starts
-			// reaching one is noticed and promoted out of the deficit list.
+			// reaching one is noticed and gets a measured count instead.
 			if p.BuiltinMatrix != 0 || p.ExplicitLimit != 0 || p.VectorCovers != 0 || p.ZeroScale != 0 {
 				t.Errorf("a cell reaches a path recorded as unreached: builtin=%d limit=%d covers=%d zeroScale=%d",
 					p.BuiltinMatrix, p.ExplicitLimit, p.VectorCovers, p.ZeroScale)
@@ -1025,10 +1022,10 @@ func TestMicrosoftCorpus(t *testing.T) {
 
 // The bound for the frames Windows' decoder alone can score. Windows' decoder
 // and this one differ by about 5e-5 RMS and up to 5e-3 max over a whole 5.1
-// or 7.1 file (the channel decorrelation's arithmetic, the corpus note's
-// section 7), and by 3.6e-7 RMS and 2.3e-6 max on the one frame this scores;
-// the bound is twice the whole-file figure, so a wrong frame, negated or of
-// the wrong material, fails by orders of magnitude.
+// or 7.1 file (the channel decorrelation's arithmetic), and by 3.6e-7 RMS and
+// 2.3e-6 max on the one frame this scores; the bound is twice the whole-file
+// figure, so a wrong frame, negated or of the wrong material, fails by orders
+// of magnitude.
 const (
 	windowsTailRMS = 2e-4
 	windowsTailMax = 1e-2
@@ -1052,7 +1049,7 @@ func windowsDecode(t testing.TB, wma, out string) []float32 {
 }
 
 // clipped is a float decode at the full scale an integer one is bound to,
-// which is what makes the two comparable (the corpus note's section 6).
+// which is what makes the two comparable.
 func clipped(x []float32) []float32 {
 	out := make([]float32, len(x))
 	for i, v := range x {

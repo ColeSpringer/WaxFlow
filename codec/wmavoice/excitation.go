@@ -4,15 +4,15 @@ package wmavoice
 
 import "math"
 
-// Pitch, gains, pulses, the adaptive codebook and the synthesis filter: notes
-// 6 through 9 and 11. Everything on this path is float32, and it is recursive,
+// Pitch, gains, pulses, the adaptive codebook and the synthesis filter.
+// Everything on this path is float32, and it is recursive,
 // so a rounding difference does not stay local.
 
 // stdCodebookLen is the comfort-noise and hardcoded codebook's length, which
 // the comfort-noise generator's modulus is taken against.
 const stdCodebookLen = 1000
 
-// The fixed codebook gain predictor (note 7.3), an AMR-style log-domain
+// The fixed codebook gain predictor, an AMR-style log-domain
 // moving average.
 var gainCoeff = [6]float32{0.8169, -0.06545, 0.1726, 0.0185, -0.0359, 0.0458}
 
@@ -25,7 +25,7 @@ const (
 )
 
 // framePitch reads the one pitch field an asymmetric frame carries and lays
-// out the per-block pitches and the per-sample slope (note 6.1).
+// out the per-block pitches and the per-sample slope.
 func (d *Decoder) framePitch(r *bitReader, desc frameDesc) {
 	cur := d.g.minPitch + int(r.bits(d.g.pitchBits))
 	if cur >= d.g.maxPitch {
@@ -58,7 +58,7 @@ func (d *Decoder) framePitch(r *bitReader, desc frameDesc) {
 }
 
 // blockPitch reads one block's pitch field and converts it off the piecewise
-// scale it is coded on (note 6.2). The return is a quarter-sample pitch: the
+// scale it is coded on. The return is a quarter-sample pitch: the
 // integer lag is the top and the fractional phase the low two bits.
 //
 // The four arms of the ladder are quarter-, half- and whole-sample resolution
@@ -99,7 +99,7 @@ func (d *Decoder) blockPitch(r *bitReader, first bool) int {
 }
 
 // blockGains reads the one 7-bit index that carries both of a block's gains
-// and pushes the block's contribution into the predictor history (note 7.3).
+// and pushes the block's contribution into the predictor history.
 func (d *Decoder) blockGains(r *bitReader, log2Blocks int) (acb, fcb float32) {
 	idx := int(r.bits(7))
 	acb = gainACB[idx]
@@ -126,7 +126,7 @@ func (d *Decoder) blockGains(r *bitReader, log2Blocks int) (acb, fcb float32) {
 	return acb, fcb
 }
 
-// innovationPulses reads the five-plus-five pulse set of note 8.1 into pulses,
+// innovationPulses reads the five-plus-five pulse set into pulses,
 // which the caller has already zeroed.
 //
 // A SET sign bit is +1 here. In both pitch-adaptive window schemes it is -1.
@@ -155,7 +155,7 @@ func (d *Decoder) innovationPulses(r *bitReader, pulses []float32, desc frameDes
 }
 
 // comfortNoise fills a block from the fixed codebook at an offset a generator
-// picks, which is what a silence frame has instead of pulses (note 11).
+// picks, which is what a silence frame has instead of pulses.
 //
 // The generator is not random and is not seeded from anything the encoder
 // controls: it is a deterministic function of the frame index since the
@@ -183,7 +183,7 @@ func (d *Decoder) comfortNoise(out []float32, blockIndex int, gain float32) {
 
 // acbAsymmetric fills a block's excitation from the history at a pitch that
 // varies within the block, covering the block in runs of constant fractional
-// phase (note 9).
+// phase.
 //
 // base is the absolute index of the frame's first sample in the excitation
 // buffer, so the run arithmetic's frame-relative position and the buffer's
@@ -250,8 +250,8 @@ func (d *Decoder) acbHammingBlock(at, size, pitchQ int) {
 }
 
 // synthesise runs the all-pole filter whose denominator is lpc over one block
-// of excitation, into the synthesis buffer at the same position (note 9, step
-// 4). at is superframe-relative; both buffers carry their own history in front
+// of excitation, into the synthesis buffer at the same position.
+// at is superframe-relative; both buffers carry their own history in front
 // of the superframe and the bases differ.
 func (d *Decoder) synthesise(at, size int, lpc []float32) {
 	sAt := d.synthBase + at
@@ -266,7 +266,7 @@ func (d *Decoder) synthesise(at, size int, lpc []float32) {
 }
 
 // allPole is the same recursion over an arbitrary buffer, which the
-// postfilter's re-synthesis stage needs (note 10.4).
+// postfilter's re-synthesis stage needs.
 func allPole(dst []float32, at, size int, lpc []float32) {
 	for m := range size {
 		acc := dst[at+m]
@@ -278,7 +278,7 @@ func allPole(dst []float32, at, size int, lpc []float32) {
 }
 
 // allZero is the FIR of the same denominator, which the postfilter's zero
-// synthesis needs (note 10.2). It reads src history rather than its own
+// synthesis needs. It reads src history rather than its own
 // output, so it is not recursive.
 func allZero(dst, src []float32, dstAt, srcAt, size int, lpc []float32) {
 	for m := range size {

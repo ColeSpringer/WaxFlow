@@ -29,7 +29,7 @@ func newSignCmd(flavor Flavor) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sign",
 		Short: "Mint a signed playback URL offline",
-		Long: `Sign mints a short-lived signed /stream URL (ADR-0003) using the same
+		Long: `Sign mints a short-lived signed /stream URL using the same
 signing secret the daemon holds: signingSecret from configuration, or the
 secret persisted under dataDir on the daemon's first run. The source is
 resolved against the configured roots to embed its identity, so a URL

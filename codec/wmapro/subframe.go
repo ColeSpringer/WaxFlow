@@ -342,7 +342,7 @@ func (d *Decoder) channelGroups(r *bitReader, part []int, k int) error {
 		// The band enables follow each group's own transform, before the
 		// next group is formed. No corpus subframe has two groups with
 		// transforms on, so nothing here can tell this order from a second
-		// pass over the groups; the notes' structure is the authority.
+		// pass over the groups; the analysis pass's structure is the authority.
 		if err := d.groupBands(r, g, k); err != nil {
 			return err
 		}

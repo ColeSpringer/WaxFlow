@@ -23,7 +23,7 @@ var (
 	_ container.Tagger  = (*Demuxer)(nil)
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
 const DemuxerVersion = "adts-demux-3"

@@ -13,7 +13,7 @@ import (
 )
 
 // MPCEncodePipe encodes a WAV with mpcenc (SV8) to its stdout, a pipe, and
-// returns the stream (docs/notes/musepack-encoder-output.md, fact 7). With fromStdin the WAV is fed
+// returns the stream. With fromStdin the WAV is fed
 // through a pipe too ("mpcenc - -"), as a pipeline does.
 func MPCEncodePipe(t testing.TB, wav string, fromStdin bool, args ...string) []byte {
 	t.Helper()

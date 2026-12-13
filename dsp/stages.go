@@ -32,7 +32,7 @@ func (b *scratchBox) release() {
 
 // pull1to1 services the frame-aligned stages (convert, mix, quantize,
 // widen): read one upstream chunk sized exactly to dst and mirror its
-// metadata, so Pos and Discont pass through untouched per ADR-0006.
+// metadata, so Pos and Discont pass through untouched.
 func pull1to1(up Stage, box *scratchBox, dst *audio.Buffer) (*audio.Buffer, error) {
 	dst.N = 0
 	in := box.get(up.Format(), dst.Cap())

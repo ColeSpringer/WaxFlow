@@ -104,7 +104,7 @@ func TestJobRequestHasNoShadowedKeys(t *testing.T) {
 // that distinction is the point. The two types are not field-for-field
 // duplicates: jobs.Request carries SourceID and jobRequest must not, because
 // its absence from the wire type is exactly what stops a client forging the
-// identity pin that ADR-0003 rests on. A bijection test would fail on day one,
+// identity pin that signed URLs rest on. A bijection test would fail on day one,
 // and the obvious way to make it pass is to add SourceID to jobRequest, which
 // silently converts that guarantee into a client-settable field. So the
 // exemption is explicit and carries its reason.

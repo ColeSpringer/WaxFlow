@@ -7,7 +7,7 @@ import (
 	"github.com/colespringer/waxflow/codec/wmalossless"
 )
 
-// BenchmarkDecode records the realtime floor docs/quality-gates.md carries.
+// BenchmarkDecode records the realtime factor; the floor is 100x per core.
 //
 // Two cells, chosen by what they cost rather than by index: the 16-bit stereo
 // cell, whose CDLMS order is 16 and so does twice the filter work per sample

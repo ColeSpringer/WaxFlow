@@ -23,7 +23,7 @@ import (
 // the plan and the run must be handed the same one. crossfade is in envelope
 // samples, already converted from the wire's seconds (waxflow.CrossfadeSamples).
 //
-// A crossfade is a rendering option, not a timeline-identity input (ADR-0009).
+// A crossfade is a rendering option, not a timeline-identity input.
 // It rides the signed HLS descriptor and the mint request beside from/to/format,
 // and the tl= digest and the timeline store are untouched: the digest covers the
 // members alone, so two renders of one timeline that differ only by crossfade

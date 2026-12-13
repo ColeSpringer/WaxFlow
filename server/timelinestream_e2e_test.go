@@ -607,7 +607,7 @@ func storedExpiry(t *testing.T, env *testEnv, digest string) time.Time {
 	return doc.Expires
 }
 
-// TestStreamTimelineReadExtendsTheTimeline pins ADR-0009's lifetime rule on
+// TestStreamTimelineReadExtendsTheTimeline pins the timeline lifetime rule on
 // /stream: a read extends the stored timeline to the expiry of the URL it came
 // in on, so no URL that verifies outlives its timeline. The URL is minted
 // offline rather than through /sign, which would extend the timeline itself.

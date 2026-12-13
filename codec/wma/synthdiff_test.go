@@ -220,11 +220,11 @@ func TestLSPDifferential(t *testing.T) {
 // an exponent curve decoded at another block length AND noise coding fills
 // bands, ffmpeg reads the resampled curve one source bin behind inside the
 // noise regions (both the per-bin fill and the band powers behind the gains),
-// while this decoder indexes the reused curve the same way everywhere, which
-// is what docs/notes/wma-bitstream.md describes. Everywhere else the two
-// decoders agree to float rounding, measured on this same stream: the twelve
-// noise-off reuse probes run while landing this matched exactly at every
-// ratio, so the divergence is confined to the noise path.
+// while this decoder indexes the reused curve the same way everywhere.
+// Everywhere else the two decoders agree to float rounding, measured on this
+// same stream: the twelve noise-off reuse probes run while landing this
+// matched exactly at every ratio, so the divergence is confined to the noise
+// path.
 //
 // The stream replicates the corpus cell's shape: 22.05 kHz mono, noise on,
 // a 128-sample transmit followed by a 256-sample reuse whose noise bands

@@ -23,12 +23,11 @@ import (
 // from a WAV declaring no length (stdout-file-*, stdout-pipe-*), streams
 // whose trailer ends a word (aligned-*), a quiet tail coded in three bands
 // (quiet-tail-sv7.mpc), and a header an APEv2 tag overwrote
-// (tag-over-header-sv7.mpc). What mppenc writes in each is recorded in
-// docs/notes/musepack-encoder-output.md.
+// (tag-over-header-sv7.mpc).
 
 // withHeader is raw, an SV7 stream at its start, with its header's frame
 // count and last-frame count rewritten: what mppenc writes to a file for the
-// same input (fact 2).
+// same input.
 func withHeader(raw []byte, frames uint32, last int) []byte {
 	out := bytes.Clone(raw)
 	binary.LittleEndian.PutUint32(out[4:], frames)
@@ -87,7 +86,7 @@ func trimmedDecode(t *testing.T, d *mpc.Demuxer) []float32 {
 // TestAnUnfinishedStdoutHeaderIsNoDamage: from a WAV declaring no length,
 // mppenc's stdout output to a file a shell opened write-only holds the true
 // frame count and a last-frame count of 1152; to a pipe it holds the
-// placeholder frame count, 31250 frames a hertz, and 1152 (fact 2). The
+// placeholder frame count, 31250 frames a hertz, and 1152. The
 // stream after the header is the file output's in both. Both are read as the
 // header mppenc writes to a file, the frames and the count behind the last
 // one: the length the source had, a note Strict takes, nothing truncated,
@@ -128,7 +127,7 @@ func TestAnUnfinishedStdoutHeaderIsNoDamage(t *testing.T) {
 // TestEverySV7RatesPlaceholder: mppenc's pipe output from an input of
 // unknown length counts 31250 frames a hertz for a WAV, at each of the four
 // rates, or 75 times 44100 for raw PCM, which it reads at 44.1 kHz only, and
-// a whole last frame (docs/notes/musepack-encoder-output.md, facts 2 and 3).
+// a whole last frame.
 // Ahead of fewer frames and a trailer, each reads as a header that counts
 // none. A count one off them, 75 frames a hertz at another rate, or a last
 // frame counted short, is a header's own count, which the stream does not
@@ -166,7 +165,7 @@ func TestEverySV7RatesPlaceholder(t *testing.T) {
 
 // TestAWordAlignedTrailerEnd: where the last-frame count, or the decay frame
 // behind it, ends on a word's end, mppenc writes one more zero word, so the
-// zeros run a whole word (fact 4). The stream is whole there, its header
+// zeros run a whole word. The stream is whole there, its header
 // uncounted or mppenc's placeholder, and plays its count, which the header's
 // does not match.
 func TestAWordAlignedTrailerEnd(t *testing.T) {
@@ -259,7 +258,7 @@ func TestACutQuietTailReadsItsFrames(t *testing.T) {
 // TestATagOverTheHeaderIsRefused: mppenc run with a tag option to stdout
 // redirected to a file writes its APEv2 tag at offset 22, over the header's
 // last two bytes and the stream's first, so the header's last-frame count
-// reads 1284, more than a frame holds (fact 5). libmpcdec refuses the stream
+// reads 1284, more than a frame holds. libmpcdec refuses the stream
 // (streaminfo.c), and so does the engine, Strict or not.
 func TestATagOverTheHeaderIsRefused(t *testing.T) {
 	raw := fixture(t, "tag-over-header-sv7.mpc")
@@ -350,10 +349,10 @@ func TestACountNeedsElevenBits(t *testing.T) {
 }
 
 // TestACountPastTheThresholdNeedsItsDecayFrame: a count above 671 has a
-// decay frame behind it (docs/notes/musepack-encoder-output.md, fact 4), so a
-// stream cut where only the high zero bits of that frame's length follow the
-// count, to the end of its word, is cut short: Whole and the demuxer agree,
-// whether the header counts no frames or holds the placeholder.
+// decay frame behind it, so a stream cut where only the high zero bits of
+// that frame's length follow the count, to the end of its word, is cut
+// short: Whole and the demuxer agree, whether the header counts no frames or
+// holds the placeholder.
 func TestACountPastTheThresholdNeedsItsDecayFrame(t *testing.T) {
 	// The last frame ends at bit 496, the count 5 bits short of a word's end.
 	frames := []sv7Frame{randomFrame(1, 100), randomFrame(2, 100), randomFrame(3, 36)}
@@ -372,7 +371,7 @@ func TestACountPastTheThresholdNeedsItsDecayFrame(t *testing.T) {
 }
 
 // TestWholeAgreesWithTheDemuxerAcrossTheTrailer: mppenc's pipe output in each
-// class of fact 4, a count of up to 671, one past it with its decay frame, a
+// trailer class, a count of up to 671, one past it with its decay frame, a
 // count ending on a word's end and a decay frame ending on one, cut at every
 // byte of its last 64 and at every word back across the decay frame, is
 // whole exactly where the demuxer reads it with no damage, and cut short the
@@ -563,7 +562,7 @@ func TestWholeAgreesWithTheDemuxerOnCountedStreams(t *testing.T) {
 }
 
 // TestATaggedPipeOutputIsWhole: mppenc's pipe output with a tag carries it
-// behind the stream (fact 5). Whole peels it as the demuxer does, so the
+// behind the stream. Whole peels it as the demuxer does, so the
 // stream is whole, and the demuxer reads it with no damage, its tag with it.
 func TestATaggedPipeOutputIsWhole(t *testing.T) {
 	tag := apeTag(t, "Piped")

@@ -134,7 +134,7 @@ func TestTileHeaderAtEverySubframeDepth(t *testing.T) {
 // Nothing in the corpus reaches this: every cell codes both channels at every
 // seekable tile, or leaves one uncoded for its whole length. The assertion is
 // on the state rather than on decoded samples because reaching it from the
-// bitstream needs an encoder, and the invariant is what the notes state.
+// bitstream needs an encoder.
 func TestSeekableTileClearsTheGolombState(t *testing.T) {
 	cfg, err := wmalossless.ParseConfig(stereoConfig())
 	if err != nil {
@@ -348,8 +348,7 @@ func cascadeStream(t *testing.T, cfg wmalossless.Config, filters []filterSpec) [
 //
 // The digest pins THIS decoder's arithmetic, not the format's: no stream
 // exists that declares more than one filter, so nothing says which order is
-// right and docs/quality-gates.md carries that as a named deficit. What it
-// does buy is that the order cannot change by accident.
+// right. What it does buy is that the order cannot change by accident.
 func TestCDLMSCascadeIsApplied(t *testing.T) {
 	cfg, err := wmalossless.ParseConfig(config(16000, 2, 16, 0x03, 4096, testFlags))
 	if err != nil {

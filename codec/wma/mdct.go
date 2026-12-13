@@ -55,7 +55,7 @@ import (
 // a decode) would have left the noise alone and scored short of -1.
 //
 // The sum is left unnormalised: the 4/N that makes it the inverse of the
-// unnormalised forward transform is 1/n4, which section 9 of the format folds
+// unnormalised forward transform is 1/n4, which the format folds
 // into the coefficient scale along with the 1/32768 and v1's extra sqrt(n4),
 // so the whole normalisation arrives in one multiply before the transform
 // rather than in three places around it.

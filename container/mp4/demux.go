@@ -29,7 +29,7 @@ var (
 	_ container.Damaged   = (*Demuxer)(nil)
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by every MP4 track. Bump it for a change that makes the demuxer deliver
 // other samples, tags or chapters for a file that has not changed.
 const DemuxerVersion = "mp4-demux-6"

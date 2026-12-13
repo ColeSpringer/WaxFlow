@@ -6,16 +6,15 @@
 // it is today whatever the queue's length. Content-addressing does the rest
 // of the work: the write is idempotent, it survives a restart, and there is
 // no separate list digest to get wrong. Because the digest covers the
-// members' own ADR-0003 identities, changing any member (or replacing its
+// members' own identities, changing any member (or replacing its
 // file) yields new identities, a new digest, and a new cache key, which is
-// exactly what ADR-0004 asks of an identity.
+// exactly what the cache asks of an identity.
 //
 // Lifetime is bounded by the signatures issued against a timeline rather
 // than by an arbitrary TTL. A stored timeline expires no sooner than the
 // longest-lived URL minted against it, so no still-valid signed URL can
 // outlive the timeline it names, and "signed URLs pin bytes" stays true by
-// construction instead of becoming a documented weakening. See
-// docs/adr/0009-multi-source-timelines.md.
+// construction instead of becoming a documented weakening.
 package timeline
 
 import (
@@ -68,7 +67,7 @@ type Member struct {
 	// Src is the source reference. It is stored, and digested, in its
 	// text form.
 	Src source.Ref `json:"src"`
-	// ID is the member's ADR-0003 source identity (size-mtimeNS). It is
+	// ID is the member's source identity (size-mtimeNS). It is
 	// inside the digest, which is what makes the digest an identity rather
 	// than a name: a member that changes on disk cannot keep its timeline.
 	ID string `json:"id"`

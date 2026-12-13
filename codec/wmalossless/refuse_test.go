@@ -100,10 +100,10 @@ func TestConfigRefusals(t *testing.T) {
 }
 
 // TestChannelMaskIsALayoutNotAChannelCount pins the one field this decoder
-// reads more narrowly than the notes describe, and why.
+// reads narrowly, and why.
 //
-// The notes say a non-zero mask overrides nChannels, its population count being
-// the channel count. On every stream any encoder writes the two agree, so the
+// A non-zero mask could override nChannels, its population count being the
+// channel count. On every stream any encoder writes the two agree, so the
 // narrowing is invisible there. They do not always agree: Windows also writes
 // SPEAKER_ALL (0x80000000), which names no speaker position and whose
 // population count is 1 whatever the stream carries. Overriding from it turns a
@@ -168,7 +168,7 @@ func TestDepthComesFromTheExtraBytes(t *testing.T) {
 
 // TestDerivedGeometry pins the rules a wrong reading of nBlockAlign or the
 // rate would break silently: the frame length ladder and the header field
-// width. Both are measured on the corpus in the oracle note.
+// width. Both are measured on the corpus.
 func TestDerivedGeometry(t *testing.T) {
 	for _, tc := range []struct {
 		rate, align                     int

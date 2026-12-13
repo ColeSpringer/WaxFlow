@@ -30,7 +30,7 @@ const maxSegmentSeconds = 60.0
 
 // primeSeconds is the pre-target audio a mid-stream segmented run feeds the
 // encoder, rounded up to whole frames and discarded on a frame boundary, and
-// the floor on the chain's pre-roll (ADR-0014).
+// the floor on the chain's pre-roll.
 const primeSeconds = 0.1
 
 // snapSegmentSamples resolves a requested segment duration to a whole number
@@ -176,8 +176,7 @@ func (p *SegmentPlan) MasterVariant(uri string) m3u8.MasterVariant {
 // header makes such a track playable. Widening is lossless (FLAC's
 // wasted-bits coding takes the padding back out); it costs the remux rung,
 // which declines a depth that is not the source's. Other codecs carry a
-// clamped entry depth instead, and progressive output is untouched
-// (docs/hls-validation.md).
+// clamped entry depth instead, and progressive output is untouched.
 func segmentBitDepth(opts TranscodeOptions, src audio.Format) TranscodeOptions {
 	if opts.Format != "flac" || opts.BitDepth != 0 || src.Type != audio.Int {
 		return opts
@@ -282,7 +281,7 @@ func (e *Engine) PlanSegmentsTimeline(tracks []container.Track, copts ConcatOpti
 // finishTimelinePlan is the tail both timeline plans share, so they refuse and
 // key alike: plan is PlanTranscode's or PlanSegments' over the synthetic track
 // ConcatTrack built from tracks and copts, env its format. It refuses what a
-// run would refuse under the width rule (ADR-0010), on the count the row
+// run would refuse under the width rule, on the count the row
 // delivers: a member chain whose links differ in width that the timeline
 // converts at all (convertedChainMember), naming it, and a conversion across
 // members of other declared widths, naming the remedy. Then it prepends
@@ -308,7 +307,7 @@ func finishTimelinePlan(tracks []container.Track, env audio.Format, copts Concat
 }
 
 // timelineVersions lists the cache-key terms a timeline's synthetic PCM track
-// cannot name (ADR-0009): the crossfade and width terms, every member's
+// cannot name: the crossfade and width terms, every member's
 // demuxer and decoder revision and behind it the conversion a chained
 // member's read may run (format.ConformVersions), and the revisions of the
 // chain each member format normalizes to the envelope through. The caller
@@ -377,7 +376,6 @@ func timelineWidthVersion(ch int) string { return fmt.Sprintf("tlwidth-%d-1", ch
 // uncapped, and stops at floor (0 for a file, negative for a span, see
 // format.Headroomer). Given a p0 of whole frames, both are whole frames, so
 // the packet discard is exact; a run from the top of a file primes neither.
-// See ADR-0014.
 func primeStarts(p0 int64, rate, frame int, horizon time.Duration, floor int64) (pChain, pEnc int64) {
 	roundUp := func(n int64) int64 { return (n + int64(frame) - 1) / int64(frame) * int64(frame) }
 	encPrime := roundUp(int64(float64(rate) * primeSeconds))
@@ -498,7 +496,7 @@ type SegmentedResult struct {
 // TranscodeSegments decodes src and emits numbered CMAF media segments in
 // order from StartSegment: the variant-worker back end of HLS delivery. A
 // run from StartSegment > 0 seeks the source sample-exact and primes the
-// chain and the encoder (ADR-0014), discarding the priming packets on a
+// chain and the encoder, discarding the priming packets on a
 // frame boundary, so the kept packets sit where a continuous run puts them.
 // ctx is checked between chunks.
 func (e *Engine) TranscodeSegments(ctx context.Context, src container.Source, hint string, opts TranscodeOptions,

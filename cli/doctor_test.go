@@ -611,7 +611,7 @@ func TestDoctorFailsOnAnUnloadableTLSPair(t *testing.T) {
 }
 
 // TestDoctorWarnsOnPlainNonLoopback: an address other machines reach,
-// served without TLS, is a warning (ADR-0007): a proxy may terminate TLS
+// served without TLS, is a warning: a proxy may terminate TLS
 // in front, which doctor cannot see.
 func TestDoctorWarnsOnPlainNonLoopback(t *testing.T) {
 	for _, tc := range []struct {

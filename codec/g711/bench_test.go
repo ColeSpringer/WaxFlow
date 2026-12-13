@@ -7,7 +7,7 @@ import (
 	"github.com/colespringer/waxflow/codec/g711"
 )
 
-// BenchmarkDecode records the realtime floor docs/quality-gates.md carries.
+// BenchmarkDecode records the realtime factor; the floor is 50000x per core.
 // One cell per law at the rate the codecs exist for: G.711 is telephony, so
 // 8 kHz mono is the shape every real stream has, and the two laws differ only
 // in which 256-entry table the loop reads.

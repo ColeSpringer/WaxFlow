@@ -475,7 +475,7 @@ func BenchmarkFast96to44(b *testing.B) {
 }
 
 // benchResample reports x-realtime for a stereo stream, the unit the
-// quality-gates floors use (resampler HQ >= 200x per core).
+// speed floors use (resampler HQ >= 200x per core).
 func benchResample(b *testing.B, inRate, outRate int, p Profile) {
 	r, err := New(inRate, outRate, 2, p)
 	if err != nil {

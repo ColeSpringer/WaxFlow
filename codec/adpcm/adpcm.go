@@ -52,7 +52,7 @@ func (l Layout) String() string {
 	}
 }
 
-// Versions are the decoders' algorithm revisions for cache keys (ADR-0004),
+// Versions are the decoders' algorithm revisions for cache keys,
 // one per codec ID. The two IMA layouts share a constant because they share
 // an ID: a fix to either invalidates cached decodes of both, which is the
 // conservative direction.

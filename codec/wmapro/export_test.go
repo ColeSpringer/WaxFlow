@@ -35,7 +35,7 @@ func ResampleForTest(c Config, k, j int) []int {
 }
 
 // IMDCTForTest runs the inverse transform alone, which is what lets the three
-// statements of it in the notes be scored against each other.
+// statements of it be scored against each other.
 func IMDCTForTest(spec []float32, scale float64) []float32 {
 	out := make([]float32, len(spec))
 	planFor(len(spec)).imdct(spec, out, scale, newIMDCTScratch(len(spec)))

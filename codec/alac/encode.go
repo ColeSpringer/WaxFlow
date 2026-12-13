@@ -34,8 +34,8 @@ const (
 	defMaxRun = 255 // maximum zero-run seed
 )
 
-// EncoderVersion is the encoder's algorithm revision for cache keys
-// (ADR-0004): the compressed bytes for a given input must not change
+// EncoderVersion is the encoder's algorithm revision for cache keys:
+// the compressed bytes for a given input must not change
 // without a bump.
 const EncoderVersion = "alacenc-2"
 

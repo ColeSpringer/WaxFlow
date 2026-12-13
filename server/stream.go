@@ -561,7 +561,7 @@ func (s *Server) pace(ctx context.Context, sent, burstBytes int64, byteRate floa
 }
 
 // idxCache adapts the sidecar store to waxflow.IndexCache: blobs key by
-// source identity (ADR-0003: ref plus size plus mtimeNS), so an edited
+// source identity (ref plus size plus mtimeNS), so an edited
 // file misses and its stale index ages out of the store.
 type idxCache struct {
 	store *cache.IdxStore
@@ -718,7 +718,7 @@ func playableAsIs(id codec.ID, containerName string) bool {
 	return true
 }
 
-// checkIdentity enforces ADR-0003 source identity: a signed URL must
+// checkIdentity enforces source identity: a signed URL must
 // carry id and it must match the resolved file; a key-authed request may
 // pin identity voluntarily. Identity pinning is orthogonal to auth: it
 // guards which bytes are served, not who may ask, so a keyed request
@@ -748,7 +748,7 @@ func checkIdentity(p *streamParams, sigAuthed bool, f *source.File) error {
 }
 
 // directETag derives the strong ETag for original bytes from the source
-// identity (ADR-0003: identity is what pins bytes). surface names the caller
+// identity (identity is what pins bytes). surface names the caller
 // to a test watching keys.
 func (s *Server) directETag(surface string, f *source.File) string {
 	// "direct" twice: the rung, which has no member in rung because no

@@ -15,9 +15,9 @@ import (
 )
 
 // Engine-level decode throughput: demux (including flacn's checksum-
-// confirmed frame boundary scan) plus decode plus chunk delivery. The
-// quality-gates floor (FLAC >= 100x realtime per core) is judged on this
-// number, not the bare codec loop.
+// confirmed frame boundary scan) plus decode plus chunk delivery. These
+// are the numbers the decode floors are judged on, not the bare codec
+// loop: FLAC 300x realtime per core, MP3, AAC and HE-AAC 150x, ALAC 100x.
 func benchOpenAndDecode(b *testing.B, path, hint string) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -95,11 +95,11 @@ func BenchmarkEngineDecodeFLACVector01(b *testing.B) {
 	benchOpenAndDecode(b, path, "flac")
 }
 
-// BenchmarkEngineDecodeVorbis. The Vorbis decode floor in docs/quality-gates.md
-// had no benchmark behind it at all, so it was a number nothing measured. No
-// Ogg Vorbis fixture is committed (the two .oga files here are Ogg FLAC), so
-// the input is encoded once with this tree's own encoder and then decoded
-// repeatedly, which is what the floor is about.
+// BenchmarkEngineDecodeVorbis. The Vorbis decode floor, 80x realtime per
+// core, had no benchmark behind it at all, so it was a number nothing
+// measured. No Ogg Vorbis fixture is committed (the two .oga files here are
+// Ogg FLAC), so the input is encoded once with this tree's own encoder and
+// then decoded repeatedly, which is what the floor is about.
 func BenchmarkEngineDecodeVorbis(b *testing.B) {
 	src, err := os.ReadFile(repoPath("testdata", "noise-s16.flac"))
 	if err != nil {

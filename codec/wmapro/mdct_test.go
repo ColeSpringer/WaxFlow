@@ -8,9 +8,8 @@ import (
 	"testing"
 )
 
-// dct4 is the definition in section 13.3 of docs/notes/wma-pro-bitstream.md,
-// written out with no factorization, so the fast path has something to be
-// right against.
+// dct4 is the DCT-IV by its definition, written out with no factorization,
+// so the fast path has something to be right against.
 func dct4(x []float64) []float64 {
 	n := len(x)
 	out := make([]float64, n)
@@ -24,7 +23,7 @@ func dct4(x []float64) []float64 {
 	return out
 }
 
-// textbookIMDCT is the 2L-point inverse MDCT the notes state the half-output
+// textbookIMDCT is the 2L-point inverse MDCT the half-output is stated
 // against.
 func textbookIMDCT(x []float64) []float64 {
 	n := len(x)
@@ -40,9 +39,9 @@ func textbookIMDCT(x []float64) []float64 {
 }
 
 // TestIMDCTMatchesAllThreeStatements scores the fast transform against every
-// form the notes give it in, rather than against any one of them. A sign error
-// or a factor of two cannot survive all three, and the notes say so precisely
-// because those are the two failures that hide.
+// form it can be stated in, rather than against any one of them. A sign error
+// or a factor of two cannot survive all three, and those are the two failures
+// that hide.
 func TestIMDCTMatchesAllThreeStatements(t *testing.T) {
 	for _, length := range []int{64, 128, 256, 1024, 2048} {
 		rng := rand.New(rand.NewPCG(1, uint64(length)))
@@ -87,7 +86,7 @@ func forwardButterfly(region []float32, w []float32) {
 	}
 }
 
-// forwardMDCT inverts the transform of section 13.3: with h the folded half
+// forwardMDCT inverts the half-output transform: with h the folded half
 // and X the coefficients, h = scale * reverse(DCT-IV(X)) inverts to
 // X = DCT-IV(reverse(h)) / scale, because DCT-IV is its own inverse up to L/2.
 func forwardMDCT(h []float32, scale float64) []float32 {

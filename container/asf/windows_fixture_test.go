@@ -34,10 +34,10 @@ func TestRegenerateWindowsFixture(t *testing.T) {
 	testutil.WMFEncode(t, wav, filepath.Join("testdata", windowsFixture), rate, channels, 128000)
 }
 
-// chirpNoise is the WMA corpus source (docs/notes/wma-oracle-corpus.md section
-// 2) as 16-bit samples: a chirp from 200 Hz rising 2400 Hz a second at 0.28,
-// plus seeded uniform noise at 0.22. The right channel of a stereo pair is the
-// left delayed a sample and scaled by 0.85, so the side channel is not zero.
+// chirpNoise is the WMA corpus source as 16-bit samples: a chirp from 200 Hz
+// rising 2400 Hz a second at 0.28, plus seeded uniform noise at 0.22. The right
+// channel of a stereo pair is the left delayed a sample and scaled by 0.85, so
+// the side channel is not zero.
 func chirpNoise(rate, channels, frames int) []int32 {
 	seed := uint64(0x5eed)
 	left := make([]float64, frames)

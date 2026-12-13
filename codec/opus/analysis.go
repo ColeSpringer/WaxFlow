@@ -29,7 +29,7 @@ const (
 
 // quietSwing is the peak-to-peak swing under which 20 ms is silence to a
 // listener: four steps of 16 bits, between flat dither and the quietest
-// sound (docs/quality-gates.md has the measure).
+// sound.
 const quietSwing = 4.0 / 32768
 
 // quiet reports whether x[from:from+n] swings under quietSwing on every one

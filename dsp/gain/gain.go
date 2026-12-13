@@ -10,7 +10,7 @@ import (
 	"math"
 )
 
-// Version is the scalar gain node's revision for cache keys (ADR-0004).
+// Version is the scalar gain node's revision for cache keys.
 const Version = "gain-1"
 
 // FromDB converts decibels to a linear amplitude factor.

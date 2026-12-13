@@ -4,7 +4,7 @@ package wmavoice
 
 import "math"
 
-// The postfilter (note 10). It runs twice per frame, over 80 samples each
+// The postfilter. It runs twice per frame, over 80 samples each
 // time, and each half uses its own LPC set: the frame-centre set for the first
 // and the frame-end set for the second.
 //
@@ -37,7 +37,7 @@ const (
 	specFloor = 1e-30
 )
 
-// The DC removal section (note 10.7), a high-pass with its zero pair
+// The DC removal section, a high-pass with its zero pair
 // essentially on the unit circle at DC.
 const (
 	dcZero0 = float32(-1.99997)
@@ -120,7 +120,7 @@ func (d *Decoder) postfilter(out []float32, at int, lpc []float32, fcb fcbKind, 
 }
 
 // smooth searches the zero-synthesis history for the best-matching earlier
-// segment and blends toward it, at most 37.5 percent of the way (note 10.3).
+// segment and blends toward it, at most 37.5 percent of the way.
 // It reports false when no lag beats a zero correlation, which happens in
 // near-silent passages where the history is all zeros.
 func (d *Decoder) smooth(dst []float32, at, size, pitch int) bool {
@@ -178,7 +178,7 @@ func (d *Decoder) denoise(work *[pfWindow]float32, in, lpc []float32, hardcoded 
 	// they span. Index 64 reads bin 32's real part where the Nyquist bin would
 	// sit under a packed layout the reference no longer uses; nothing in reach
 	// can say what Microsoft's decoder reads there, and matching the reference
-	// is what the gate is written against (note 10.5).
+	// is what the gate is written against.
 	spec := &d.pfLPCSpec
 	t.forwardDFT(spec, v)
 	g := &d.pfGain
@@ -304,7 +304,7 @@ func (d *Decoder) denoise(work *[pfWindow]float32, in, lpc []float32, hardcoded 
 	t.inverseDFT(work, sigSpec)
 }
 
-// mergeCache is the overlap-add of note 10.5's step 8: what the previous
+// mergeCache is the denoise filter's overlap-add: what the previous
 // half-frame's impulse response left hanging past its own 80 samples is added
 // here, and this one's tail is kept for the next.
 func (d *Decoder) mergeCache(work *[pfWindow]float32, size int, silence bool) {
@@ -331,7 +331,7 @@ func (d *Decoder) mergeCache(work *[pfWindow]float32, size int, silence bool) {
 	}
 }
 
-// removeDC is the second-order section of note 10.7, applied in place with
+// removeDC is the DC removal's second-order section, applied in place with
 // memory that persists.
 //
 // DEFICIT: the DC noise level is 1 to 4 on all seven formats Windows' encoder
@@ -345,8 +345,8 @@ func (d *Decoder) removeDC(v []float32) {
 	}
 }
 
-// tiltFactor is note 10.5's tilt: the first-order correlation of a coefficient
-// run against its own energy.
+// tiltFactor is the postfilter's tilt: the first-order correlation of a
+// coefficient run against its own energy.
 func tiltFactor(a []float32) float32 {
 	num := a[0]
 	for i := 0; i < len(a)-1; i++ {

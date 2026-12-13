@@ -9,10 +9,6 @@ package wmalossless_test
 // would say only that nothing changed, not that anything is right. Everything
 // in synth() is integer arithmetic, so the sample at frame i is the same on
 // every platform, Go version and architecture.
-//
-// docs/notes/wma-lossless-oracle-corpus.md records the measurements, the
-// eight-format envelope Windows' encoder offers, and which cells are
-// committed and why.
 
 import (
 	"errors"
@@ -38,9 +34,8 @@ type cell struct {
 	channels int
 	bits     int
 	frames   int
-	// frameLen is what the decoder codes at this rate, measured on the corpus
-	// (docs/notes/wma-lossless-oracle-corpus.md section 6). It is here only so
-	// a mismatch can name the coded frame it landed in.
+	// frameLen is what the decoder codes at this rate, measured on the corpus.
+	// It is here only so a mismatch can name the coded frame it landed in.
 	frameLen int
 	// dup duplicates channel 0 into every other channel. It is the only cell
 	// shape that reaches the one-sided case of the two-channel lifting: the
@@ -52,7 +47,7 @@ type cell struct {
 	// encoder set a non-zero padding-zeroes field: the samples are known to
 	// have eight low zero bits and the format says so per subframe rather than
 	// coding them. It is the only cell that exercises the output stage's
-	// shift, and the note calls the case the format rather than a misreading.
+	// shift, and the case is the format rather than a misreading.
 	pad16     bool
 	committed bool
 }

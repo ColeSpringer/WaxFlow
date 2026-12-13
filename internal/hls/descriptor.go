@@ -49,7 +49,7 @@ type Descriptor struct {
 	// single-track stream, carried in its text form. Exactly one of Src and
 	// Tl is set.
 	Src source.Ref `json:"src,omitempty"`
-	// ID is Src's ADR-0003 source identity (size-mtimeNS). Embedded so a
+	// ID is Src's source identity (size-mtimeNS). Embedded so a
 	// stale URL can never serve surprise bytes: mismatch means 410. A
 	// timeline needs no counterpart, because its members' identities are
 	// inside the digest that names it.
@@ -110,7 +110,7 @@ type Descriptor struct {
 	// measured (waxflow.CrossfadeSamples).
 	//
 	// It rides the descriptor as a rendering option, not a timeline-identity
-	// input (ADR-0009): the tl= digest covers the members alone, so two renders
+	// input: the tl= digest covers the members alone, so two renders
 	// of one timeline that differ only by crossfade share a digest and are kept
 	// apart downstream by the cache key (crossfadeVersion). A crossfade is
 	// meaningless on a single source, which has no seam, so it is exclusive with

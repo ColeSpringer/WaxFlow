@@ -1,8 +1,8 @@
 package wmalossless
 
-// The predictors. Everything here is integer and every shift is stated in the
-// notes with its signedness, because the two kinds disagree on negative values
-// and two shifts that differ only in rounding are two different codecs.
+// The predictors. Everything here is integer and every shift has a stated
+// signedness, because the two kinds disagree on negative values and two shifts
+// that differ only in rounding are two different codecs.
 //
 // Three stages run after the residual layer, in this order and no other:
 // the per-channel CDLMS cascade, then MCLMS across all channels, then the
@@ -93,7 +93,7 @@ func (f *cdlms) run(x []int32, updateSpeed int32, clipLo, clipHi int32) {
 	// read the same two windows and the update's direction is known before
 	// either starts, so fusing them halves the memory traffic through the
 	// hottest loop in the decoder; the dot still uses each coefficient as it
-	// stood before this sample's update, which is what the notes require, by
+	// stood before this sample's update, as the format requires, by
 	// taking the value the range gives and writing the new one after.
 	//
 	// The windows are sliced to the coefficient count rather than to the
@@ -155,11 +155,9 @@ func (f *cdlms) rescaleUpdates(faster, liveWindow bool) {
 //
 // NOTHING TESTS THIS. No encoder that exists sets its flag, on stereo or on
 // 5.1, with correlated channels or without, so every line below is structural:
-// recovered from the analysis pass and never run against a real file.
-// docs/quality-gates.md records it as a named coverage gap rather than
-// pretending otherwise. It is implemented rather than refused because the
-// description is complete, and a stream that uses it would otherwise be a
-// valid file this build cannot play.
+// recovered from the analysis pass and never run against a real file. It is
+// implemented rather than refused because the description is complete, and a
+// stream that uses it would otherwise be a valid file this build cannot play.
 type mclms struct {
 	order    int
 	scaling  int

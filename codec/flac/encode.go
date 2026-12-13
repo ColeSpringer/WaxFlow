@@ -59,8 +59,8 @@ var levels = [9]levelParams{
 	{block: 4096, maxLPC: 12, search: true, maxPart: 6, apod: []float64{0.5, 0.25, 0.75}},
 }
 
-// EncoderVersion is the encoder's algorithm revision for cache keys
-// (ADR-0004): compressed bytes for the same input must never change
+// EncoderVersion is the encoder's algorithm revision for cache keys:
+// compressed bytes for the same input must never change
 // without a bump. The level is part of the version because it changes
 // the bytes while leaving the decoded samples untouched.
 func EncoderVersion(level int) string {

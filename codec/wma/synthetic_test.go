@@ -11,7 +11,7 @@ package wma
 // no corpus can contain. The differential says nothing about any of it.
 //
 // What a hand-built stream can establish without an oracle is that the reader
-// walks the layout the notes describe: it consumes EXACTLY the bits that were
+// walks the layout it implements: it consumes EXACTLY the bits that were
 // written, which pins every field width and every conditional field, and it
 // produces finite audio that goes to silence when the stream does. Whether
 // the layout is the RIGHT one is what the real-world fixture in decode_test.go
@@ -509,9 +509,9 @@ func TestVariableBlockLengths(t *testing.T) {
 	}
 }
 
-// TestUncodedBlockIsAZeroSpectrum states the notes' claim as an equivalence a
-// test can check: a block with no coded channel "stops the bitstream reading
-// and nothing else", and still runs the transform stage with an all-zero
+// TestUncodedBlockIsAZeroSpectrum states a layout claim as an equivalence a
+// test can check: a block with no coded channel stops the bitstream reading
+// and nothing else, and still runs the transform stage with an all-zero
 // spectrum, because that is what completes the previous block's overlap tail.
 //
 // So it must decode identically to a coded block whose coefficients are all
@@ -624,7 +624,7 @@ func splitChannels(s []float32) (l, r []float32) {
 // never occurs in anything it writes.
 //
 // They are worth reaching anyway, because each has an exact relationship a
-// test can demand and because the notes flag them as easy to get backwards.
+// test can demand and because they are easy to get backwards.
 // With only the mid coded the side is absent, the butterfly does NOT run, and
 // both outputs are the mid -- a decoder that clears every uncoded channel's
 // buffer silences the right channel on exactly the near-mono material where a
@@ -835,9 +835,8 @@ func TestExponentIndexRefusal(t *testing.T) {
 }
 
 // TestMidStreamRefusals covers the malformed shapes that need a stream built
-// to produce them. Each is a named refusal the implementability checklist in
-// docs/notes/wma-bitstream.md asks for, and none is reachable from a corpus
-// file, which is by construction well formed.
+// to produce them. Each is a named refusal, and none is reachable from a
+// corpus file, which is by construction well formed.
 func TestMidStreamRefusals(t *testing.T) {
 	t.Run("exponents reused before any were transmitted", func(t *testing.T) {
 		cfg := synthConfig(t, flagExpVLC|flagVarBlkLen)
@@ -989,7 +988,7 @@ func TestMidOnlyBlockEqualsAZeroSideChannel(t *testing.T) {
 //
 // It matters because the LSP curve costs one transcendental per BIN per coded
 // channel, which is one per output sample per channel, where the VLC path
-// costs one table lookup per band. The realtime floor in docs/quality-gates.md
+// costs one table lookup per band. The realtime floor
 // is a per-stream number, so the worst shape it has to hold for is the one
 // below: the highest rate, stereo, LSP.
 func BenchmarkLSPExponentCurve(b *testing.B) {

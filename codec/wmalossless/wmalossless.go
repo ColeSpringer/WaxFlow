@@ -8,8 +8,7 @@
 // against source PCM with no tolerance anywhere.
 //
 // This is a different codec from codec/wma, sharing only the container and the
-// WAVEFORMATEX. It is built from docs/notes/wma-lossless-bitstream.md and
-// docs/notes/wma-lossless-oracle-corpus.md, the ADR-0001 analysis artifacts,
+// WAVEFORMATEX. It is built from a dedicated clean-room analysis pass's output
 // and from nothing else.
 package wmalossless
 
@@ -21,7 +20,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on any
+// Version is the decoder's cache-key version constant: bump on any
 // change that alters decoded samples.
 const Version = "wmalossless-dec-2"
 
@@ -59,7 +58,7 @@ const (
 	shiftSubframeDepth  = 3
 )
 
-// Format bounds. Each is a shape for which the notes define no layout, and
+// Format bounds. Each is a shape for which no layout is known, and
 // each has to be checked here because container/asf validates none of them.
 const (
 	// maxBlockAlign is the largest packet this decoder accepts. The format
@@ -251,7 +250,7 @@ func ParseConfig(b []byte) (Config, error) {
 	c.DecodeFlags = le.Uint16(extra[extraDecodeFlags:])
 
 	// The count comes from nChannels and only the ORDER from the mask, which is
-	// narrower than the notes describe: Windows also writes SPEAKER_ALL
+	// narrower than letting the mask override it: Windows also writes SPEAKER_ALL
 	// (0x80000000), which names no position and counts one bit whatever the
 	// stream carries, and overriding from it made a stereo file a mono track
 	// that probed playable. A mask that is not positional or does not cover

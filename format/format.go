@@ -128,7 +128,7 @@ func (i *Info) Default() container.Track {
 //
 // ReadChunk fills dst (whose format must equal the default track's) to
 // capacity, stamps dst.Pos with the first frame's position in the source
-// timeline and dst.Discont on the first chunk after a seek (ADR-0006),
+// timeline and dst.Discont on the first chunk after a seek,
 // and returns io.EOF at end of stream. Seeks land sample-exact: the
 // demuxer positions on a sync point at or before the target and Media
 // pre-rolls the remainder internally, decoding and discarding.
@@ -196,8 +196,8 @@ type Walker interface {
 // timeline does not implement it at all, and that is a contract rather than an
 // omission: waxflow.ConcatSource.Track makes the caller's declared length the
 // timeline's own, and the run holds each member to it, so confirming members
-// behind the caller's back would contradict what the timeline promises (see
-// ADR-0009). Measure the members first.
+// behind the caller's back would contradict what the timeline promises.
+// Measure the members first.
 type LengthConfirmer interface {
 	ConfirmLength(ctx context.Context) error
 }

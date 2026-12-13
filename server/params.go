@@ -44,8 +44,7 @@ const (
 //
 // The higher ceiling is safe by construction rather than by judgement,
 // because a dynamics preset always engages the limiter (see dsp.NewChain).
-// That makes this a deliberate coupling of two parameters, which docs/api.md
-// states plainly rather than leaving a reader to discover that gain=16 means
+// That makes this a deliberate coupling of two parameters: gain=16 means
 // 12 or 16 depending on a neighbouring parameter.
 func gainCeilingFor(d gain.Preset) float64 {
 	if d == gain.PresetOff {
@@ -220,7 +219,7 @@ var probeParamNames = map[string]bool{"src": true, "strict": true}
 // its own right.
 //
 // It is expressed in samples, not seconds, and that is load-bearing rather
-// than a taste. ADR-0006's "seconds convert at the API boundary" is the
+// than a taste. "Seconds convert at the API boundary" is the
 // right convention for a seek, where a sample either way is meaningless. A
 // span is not a seek: it declares which samples are this track, so it is
 // content identity. A CUE boundary at 245.32 s is not exactly representable
@@ -441,14 +440,14 @@ func intParam(q url.Values, name string, dflt int) (int, error) {
 	return n, nil
 }
 
-// identityString is the ADR-0004 source identity: reference plus
+// identityString is the source identity: reference plus
 // size-mtimeNS, exactly what signed URLs pin.
 func identityString(ref string, id source.Identity) string {
 	return ref + "|" + id.String()
 }
 
 // canonicalCore serializes every output-shaping parameter both cache keys
-// share, in one fixed order (ADR-0004). Values are the resolved plan, not
+// share, in one fixed order. Values are the resolved plan, not
 // the raw request: "rate=48000" and an absent rate on a 48 kHz source are
 // the same output and must share an entry. The plan's BitRate stands in for
 // a bit rate request (bitrate, or q on a format that takes a bit rate) so two

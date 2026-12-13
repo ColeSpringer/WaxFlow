@@ -4,11 +4,10 @@
 # only other WMA implementation this tree can reach, so a measurement made
 # against it alone cannot tell "we decode WMA" from "we agree with FFmpeg".
 #
-# It is what settled the head-alignment question in docs/notes/
-# wma-bitstream.md section 11: Windows' decoder drops one frame from an
-# FFmpeg-encoded file and two from a Media Foundation one, and its output is
-# otherwise bit-identical to this decoder's. Re-running that measurement needs
-# this script.
+# It is what settled the head-alignment question: Windows' decoder drops one
+# frame from an FFmpeg-encoded file and two from a Media Foundation one, and
+# its output is otherwise bit-identical to this decoder's. Re-running that
+# measurement needs this script.
 #
 # Run under Windows PowerShell 5.1 (powershell.exe), not pwsh: the WinRT type
 # projections this needs are 5.1 only. Windows only, by construction; from WSL

@@ -29,13 +29,13 @@ var (
 	_ container.Tagger  = (*Demuxer)(nil)
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by every track. Bump it for a change that makes the demuxer deliver other
 // samples or tags for a file that has not changed.
 const DemuxerVersion = "riff-demux-2"
 
-// Hostile-input caps (ADR-0005 invariants). A legitimate WAV holds a
-// handful of chunks; parsing stops long before any pathological count.
+// Hostile-input caps. A legitimate WAV holds a handful of chunks; parsing
+// stops long before any pathological count.
 const (
 	maxChunks     = 1024
 	maxFmtPayload = 4096

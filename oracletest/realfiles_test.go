@@ -209,8 +209,7 @@ func TestRealCutOggFLACBeforeAudio(t *testing.T) {
 // Player rips), cut where its last packet starts. waxlabel reads what ffmpeg
 // decodes from it (61440; Windows plays 59392) and warns truncated-audio. The
 // engine plays one frame more, as on every WMA v1 or v2 file, since it drops
-// one frame of lead-in where ffmpeg drops two (docs/notes/wma-bitstream.md,
-// section 11).
+// one frame of lead-in where ffmpeg drops two.
 func TestRealCutWMA(t *testing.T) {
 	r := readReal(t, realFile(t, "cut-wma-wmf.wma"), "wma")
 	if r.wlErr != nil || r.total != 61440 || !r.warns(waxlabel.WarnTruncatedAudio) || r.decoded != 61440+2048 || r.decodeErr != nil {

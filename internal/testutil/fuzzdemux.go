@@ -74,8 +74,8 @@ type DemuxFuzz struct {
 	After  func(t testing.TB, raw []byte, d container.Demuxer, strict bool)
 }
 
-// demuxerVersionSpelling is how a track names its demuxer's revision, the
-// cache-key term of ADR-0004.
+// demuxerVersionSpelling is how a track names its demuxer's revision, its
+// cache-key term.
 var demuxerVersionSpelling = regexp.MustCompile(`^[a-z0-9]+-demux-[1-9][0-9]*$`)
 
 // Run holds the demuxer f opens over raw to f.

@@ -2,7 +2,7 @@
 // over a one-file library, mint one signed HLS URL, and play it twice, with
 // and without the ATS exception.
 //
-// This is deliberately not the harness the client matrix's Apple cells will
+// This is deliberately not the harness Apple playback cells will
 // run on. It is the spike that decides whether that harness can exist and
 // what it has to declare, so it keeps its own fixture writer and daemon spawn
 // rather than sharing client-e2e.mjs's: the sharing is worth doing once the
@@ -128,7 +128,7 @@ try {
   const base = `http://127.0.0.1:${PORT}`;
   await waitForPing(base, 60000);
 
-  // The client-matrix recipe: POST /sign returns a URL carrying its own
+  // The signed-URL recipe: POST /sign returns a URL carrying its own
   // signature, so the probe needs no API key and no header support.
   const resp = await fetch(`${base}/sign`, {
     method: "POST",

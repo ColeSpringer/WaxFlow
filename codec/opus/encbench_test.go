@@ -10,7 +10,7 @@ import (
 )
 
 // perfEnforced reports whether the realtime floors below are hard assertions.
-// They are measured against the CI baseline machine class (docs/quality-gates.md),
+// They are measured against the CI baseline machine class,
 // so a shared runner measures its own scheduling noise as much as the encoder.
 // The default suite reports the numbers and the nightly bench job triages them
 // against the floors; WAXFLOW_PERF=1 turns them into gates for a dedicated perf
@@ -52,8 +52,8 @@ func bestOf(reps int, pass func()) time.Duration {
 // TestEncodeRealtimeFactor reports the CELT encoder's realtime factor (audio
 // seconds encoded per wall-clock second, per core) at the default complexity
 // and at complexity 10 (the quality-gate configuration, with theta RDO and
-// the second MDCT). The floor is >=30x portable at both
-// (docs/quality-gates.md), enforced under WAXFLOW_PERF=1.
+// the second MDCT). The floor is >=30x portable at both,
+// enforced under WAXFLOW_PERF=1.
 func TestEncodeRealtimeFactor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing test skipped under -short")
@@ -97,8 +97,8 @@ func TestEncodeRealtimeFactor(t *testing.T) {
 // TestOpusEncodeRealtimeFactor reports the FULL Opus encoder's realtime
 // factor: the tonality analyser, mode decision, and delay plumbing on top of
 // the codec cores, over the paths a real stream takes (CELT music at 96k
-// stereo, SILK/hybrid speech at 24k mono). Same >=30x portable floor
-// (docs/quality-gates.md), enforced under WAXFLOW_PERF=1.
+// stereo, SILK/hybrid speech at 24k mono). Same >=30x portable floor,
+// enforced under WAXFLOW_PERF=1.
 func TestOpusEncodeRealtimeFactor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing test skipped under -short")

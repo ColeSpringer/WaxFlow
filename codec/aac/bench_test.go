@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// The AAC encode floor is 20x realtime per core (docs/quality-gates.md).
+// The AAC encode floor is 20x realtime per core.
 // Noise is the bit-hungry worst case (every band demands precision and
 // the rate loop searches hardest), the sine the sparse best case.
 func benchEncode(b *testing.B, src *audio.Buffer, bitrate int) {
@@ -52,9 +52,9 @@ func BenchmarkEncodeNoise128(b *testing.B) {
 	benchEncode(b, testutil.Noise(benchFormat(), 10*4096, 42), 128000)
 }
 
-// The HE-AAC encode floor is 20x realtime per core (docs/quality-gates.md,
-// ratcheted from the plan's 10x at the first bench pass): the QMF
-// analysis, tonality solves, and the 2:1 resampled core all run per frame.
+// The HE-AAC encode floor is 20x realtime per core (ratcheted from the
+// plan's 10x at the first bench pass): the QMF analysis, tonality solves,
+// and the 2:1 resampled core all run per frame.
 func benchHEEncode(b *testing.B, src *audio.Buffer, opts aac.EncoderOptions) {
 	defer audio.Put(src)
 	enc, err := aac.NewHEEncoder(src.Fmt, &opts)

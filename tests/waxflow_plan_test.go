@@ -114,15 +114,14 @@ func TestPlanTranscode(t *testing.T) {
 		t.Fatalf("baseline versions %v must lead with the source demuxer, then its decoder", base.Versions)
 	}
 	// And it ends with the container's, which is the term that covers a
-	// change to how the same encoded packets are framed (ADR-0004's
-	// 2026-09-10 amendment).
+	// change to how the same encoded packets are framed.
 	if got := base.Versions[len(base.Versions)-1]; got != riff.MuxerVersion {
 		t.Fatalf("baseline versions %v must end with the muxer's %s", base.Versions, riff.MuxerVersion)
 	}
 
 	// A compressed source leads with its codec's decoder version, so a
 	// decoder revision invalidates cached transcodes of that codec's
-	// sources (ADR-0004); the rest of the plan is source-codec-blind.
+	// sources; the rest of the plan is source-codec-blind.
 	opusTrack := track
 	opusTrack.Codec = codec.Opus
 	fromOpus, err := e.PlanTranscode(opusTrack, waxflow.TranscodeOptions{Format: "wav"})

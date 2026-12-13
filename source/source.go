@@ -19,8 +19,8 @@
 // the edge, by whoever parses the text, and never reaches a Resolver.
 //
 // Every resolved file carries an Identity (size plus mtime in
-// nanoseconds), the same identity that signed URLs embed (ADR-0003) and
-// cache keys hash (ADR-0004): if the bytes behind a reference change, the
+// nanoseconds), the same identity that signed URLs embed and
+// cache keys hash: if the bytes behind a reference change, the
 // identity changes with them.
 package source
 
@@ -40,7 +40,7 @@ import (
 )
 
 // Identity pins the exact bytes a reference resolved to: file size plus
-// modification time in nanoseconds. Content hashing was rejected (ADR-0003):
+// modification time in nanoseconds. Content hashing was rejected:
 // hashing a 300 MB FLAC on first request defeats the time-to-first-audio
 // budget; mtime granularity is the documented residual risk.
 type Identity struct {

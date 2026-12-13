@@ -251,10 +251,10 @@ func TestNewDecoderRefusesAnUnvalidatedConfig(t *testing.T) {
 	dec.Release()
 }
 
-// TestStaleCarryAtZeroContinuationRecovers is the case the notes describe twice
-// and inconsistently: a mid-stream continuation count of zero with a carry
-// still open. See the comment at that branch. What must not happen is a
-// permanently dead decoder, since the cause is packet loss.
+// TestStaleCarryAtZeroContinuationRecovers is the case of a mid-stream
+// continuation count of zero with a carry still open. See the comment at that
+// branch. What must not happen is a permanently dead decoder, since the cause
+// is packet loss.
 func TestStaleCarryAtZeroContinuationRecovers(t *testing.T) {
 	dec, cfg := newDec(t, smallConfig())
 	defer dec.Release()

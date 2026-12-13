@@ -5,9 +5,8 @@ because **FFmpeg cannot write this format**: it decodes WMA Voice and has no
 encoder for it, so a machine with no Windows has nothing to encode and these
 bytes are the only fixtures it gets.
 
-Provenance and the full measurement set are in
-`docs/notes/wma-voice-oracle-corpus.md`. This file is the command line for each
-cell, so a reviewer can see exactly what produced it.
+This file is the command line for each cell, so a reviewer can see exactly
+what produced it.
 
 ## The cells
 
@@ -54,8 +53,7 @@ The voiced segments are a pulse train whose glottal pulse is a 48-tap literal in
 Q15: two damped sinusoids at one twelfth and one fifth of the sample rate, so
 the spectrum scales with the rate and every cell carries the same sound in the
 codec's own terms. The pitch period is recomputed at each onset from the sweep's
-value there, so the pitch is continuous and the phase never resets. Section 3 of
-the corpus note has the recipe in prose.
+value there, so the pitch is continuous and the phase never resets.
 
 Lengths are deliberately not a multiple of any plausible frame or superframe
 size.
@@ -91,7 +89,7 @@ Three things a regeneration will show, all expected:
   the committed bytes, through MediaTranscoder and the script's direct path
   alike, and at every input chunking tried. The recipe is unchanged since the
   cells were committed (12be0be), so Windows' encoder has changed. The committed
-  files stay as the older encoder's output: the corpus note's section 4 path
+  files stay as the older encoder's output: the coverage test's path
   counts were measured on them, and a regeneration moves some of those counts
   on these two cells (the stale-carry superframes stay where they are).
 - The script REFUSES what the encoder does not offer, naming the seven

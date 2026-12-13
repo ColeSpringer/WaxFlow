@@ -7,7 +7,7 @@ import (
 	"slices"
 )
 
-// Line spectral frequency coding (note 5). Everything on this path is float64:
+// Line spectral frequency coding. Everything on this path is float64:
 // the reference is double throughout it and the values are small differences of
 // transcendentals, so single precision is not enough.
 
@@ -23,7 +23,7 @@ type dqStage struct {
 	base float64
 }
 
-// The dequantiser scales and offsets, notes 5.2 to 5.4. Thirty constants, and
+// The dequantiser scales and offsets. Thirty constants, and
 // the only thing about them worth saying twice is that base is added once per
 // coefficient PER STAGE, not once per coefficient.
 var (
@@ -52,8 +52,8 @@ var (
 	}
 )
 
-// dequant is the multi-stage dequantiser every LSP codebook is read through
-// (note 5.1). table is a flat run of unsigned 8-bit entries, stage s occupying
+// dequant is the multi-stage dequantiser every LSP codebook is read through.
+// table is a flat run of unsigned 8-bit entries, stage s occupying
 // size[s] vectors of num coefficients each, laid end to end.
 //
 // Every index comes from a bitstream field exactly wide enough for its stage's
@@ -72,9 +72,9 @@ func dequant(out []float64, table []uint8, num int, idx []int, stages []dqStage)
 }
 
 // independentLSFs reads one frame's own LSF set: four or five codebook indices
-// and nothing else (notes 5.2 and 5.3). The mean vector is NOT added here;
-// callers that need an absolute set add it, because the residual path of 5.4
-// wants the difference.
+// and nothing else. The mean vector is NOT added here; callers that need an
+// absolute set add it, because the residual path (residualLSFs) wants the
+// difference.
 func (d *Decoder) independentLSFs(r *bitReader, out []float64) {
 	if d.lsps == lsp10 {
 		idx := [4]int{int(r.bits(8)), int(r.bits(6)), int(r.bits(5)), int(r.bits(5))}
@@ -88,7 +88,7 @@ func (d *Decoder) independentLSFs(r *bitReader, out []float64) {
 }
 
 // residualLSFs reads the superframe's one LSP block and fills all three frames'
-// LSF sets from it (note 5.4). This is what every real file does; the
+// LSF sets from it. This is what every real file does; the
 // independent path below it is reachable in the format and written by nothing.
 func (d *Decoder) residualLSFs(r *bitReader, out *[framesPerSuperframe][maxLSPs]float64) {
 	l := d.lsps
@@ -142,15 +142,15 @@ func (d *Decoder) residualLSFs(r *bitReader, out *[framesPerSuperframe][maxLSPs]
 	}
 }
 
-// independentFrameLSFs is the other arm of note 5.4, taken when the packet
+// independentFrameLSFs is the other LSF arm, taken when the packet
 // header's residual flag is clear: each frame carries its own set immediately
 // before its data.
 //
 // DEFICIT: no file in this tree reaches this path. Every packet of every cell
 // sets the residual flag, so two codebook readers and a whole alternative
-// frame layout ship implemented from the note and exercised by nothing. It is
-// implemented rather than refused because the description is complete and
-// refusing would turn a valid file into an unplayable one.
+// frame layout ship implemented from the description and exercised by
+// nothing. It is implemented rather than refused because the description is
+// complete and refusing would turn a valid file into an unplayable one.
 func (d *Decoder) independentFrameLSFs(r *bitReader, out []float64) {
 	mean := d.meanLSF()
 	d.independentLSFs(r, out[:d.lsps])
@@ -183,7 +183,7 @@ func (d *Decoder) lspInterp(idx int) [2][]float32 {
 	return [2][]float32{lsp16InterpA[idx][0][:], lsp16InterpA[idx][1][:]}
 }
 
-// Stabilisation bounds (note 5.6), as fractions of pi.
+// Stabilisation bounds, as fractions of pi.
 const (
 	lsfFloor   = 0.0015
 	lsfSpacing = 0.0125
@@ -222,7 +222,7 @@ func stabilise(lsf []float64) (floored, capped, sorted bool) {
 }
 
 // lspToLPC expands the cosines of an LSF set into the direct-form denominator
-// of the synthesis filter (note 5.7): A(z) = 1 + lpc[0] z^-1 + ... There is no
+// of the synthesis filter: A(z) = 1 + lpc[0] z^-1 + ... There is no
 // leading 1 in the array and no sign flip.
 //
 // pa and qa are scratch of at least L/2+1 entries each, held by the caller so
@@ -256,7 +256,7 @@ func lspPoly(f, v []float64, h int) {
 
 // lsfToLPC takes the cosine of a weighted LSF set and expands it. Every place
 // that needs LPCs does exactly this: interpolate in the LSF domain, then take
-// the cosine (note 5.7).
+// the cosine.
 func (d *Decoder) lsfToLPC(lpc []float32, from, to []float64, weight float64) {
 	for n := range d.lsps {
 		d.lspScratch[n] = math.Cos(from[n] + weight*(to[n]-from[n]))

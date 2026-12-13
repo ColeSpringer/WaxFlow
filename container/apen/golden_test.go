@@ -30,7 +30,7 @@ var goldenTags = []container.Tag{
 }
 
 // TestGoldenMuxOutputs pins the muxer's byte-exact output, which is what the
-// ADR-0004 MuxerVersion stands for: the descriptor, the seek table that is the
+// MuxerVersion stands for: the descriptor, the seek table that is the
 // format's only index, the MD5 over the lot and the APEv2 block behind it.
 // Regenerate with `make goldens` and review the diff. The encoder is
 // integer-only, so the bytes are the same on every architecture.

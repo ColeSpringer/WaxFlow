@@ -20,11 +20,10 @@ import (
 )
 
 // The committed corpus, one cell per format Windows' encoder offers. Seven
-// formats is the WHOLE envelope (docs/notes/wma-voice-oracle-corpus.md section
-// 2), so no cell here is a sample of a wider space of encoder settings: what
-// the corpus does not cover is the space of BITSTREAMS the format allows and
-// this encoder never writes, which the note's section 9 lists and
-// docs/quality-gates.md carries as deficits.
+// formats is the WHOLE envelope, so no cell here is a sample of a wider space
+// of encoder settings: what the corpus does not cover is the space of
+// BITSTREAMS the format allows and this encoder never writes, which
+// coverage_test.go pins at zero.
 type cell struct {
 	name      string
 	rate      int
@@ -156,9 +155,9 @@ func newDecoder(t testing.TB, track container.Track) *wmavoice.Decoder {
 }
 
 // TestConfigMatchesTheCorpus is the decode-free half of the gate: every field
-// of the extradata, decoded against the table the analysis pass measured
-// (docs/notes/wma-voice-bitstream.md section 1.3). It is the cheapest possible
-// check that the field map is right, and it holds on a machine with no FFmpeg.
+// of the extradata, decoded against the table the analysis pass measured. It
+// is the cheapest possible check that the field map is right, and it holds on
+// a machine with no FFmpeg.
 func TestConfigMatchesTheCorpus(t *testing.T) {
 	for _, c := range cells {
 		t.Run(c.name, func(t *testing.T) {
@@ -212,10 +211,10 @@ func TestConfigMatchesTheCorpus(t *testing.T) {
 	}
 }
 
-// TestGeometryMatchesTheNotes pins the pitch bounds and every width derived
-// from them against the four-row table of the bitstream note's section 2,
-// which is arithmetic on the sample rate with no per-rate arm anywhere.
-func TestGeometryMatchesTheNotes(t *testing.T) {
+// TestGeometryMatchesTheAnalysis pins the pitch bounds and every width
+// derived from them against the analysis pass's four-row table, which is
+// arithmetic on the sample rate with no per-rate arm anywhere.
+func TestGeometryMatchesTheAnalysis(t *testing.T) {
 	for _, tc := range []struct {
 		rate                            int
 		minPitch, maxPitch, pitchBits   int
@@ -363,17 +362,16 @@ func synthFloat(rate, frames int) []float32 {
 // The differential's bounds, and the one place in this tree where a gate skips
 // named superframes rather than widening to cover them.
 //
-// The oracle is wrong in specific places and the note says exactly where. A
+// The oracle is wrong in specific places, and they are known exactly. A
 // superframe may span two packets, so the decoder holds the tail of a packet
 // as a bit-string carry; the reference holds that carry in a 256-byte buffer
 // through a helper that silently copies nothing when the copy does not fit,
 // while recording the length it was asked for, so a carry above 2048 bits
-// makes it decode the next superframe out of an earlier packet's bytes
-// (docs/notes/wma-voice-bitstream.md section 3.3). The result is a plausible
-// superframe of unrelated content, usually much louder, whose filter memories
-// poison what follows. Rebuilt with the buffer enlarged and nothing else
-// changed, the reference agrees with a decoder written from the notes to
-// 6.5e-06 on every cell.
+// makes it decode the next superframe out of an earlier packet's bytes. The
+// result is a plausible superframe of unrelated content, usually much louder,
+// whose filter memories poison what follows. Rebuilt with the buffer enlarged
+// and nothing else changed, the reference agrees with a decoder written from
+// the analysis to 6.5e-06 on every cell.
 //
 // Widening the tolerance to 4.66 would pass a decoder that was wrong
 // everywhere, so the runs are skipped BY NAME below and the superframes that
@@ -394,7 +392,7 @@ const (
 )
 
 // staleRuns names, per cell, the superframes FFmpeg decodes from a stale carry
-// and the run each one poisons, from the corpus note's section 6. Three
+// and the run each one poisons, as the analysis pass measured them. Three
 // superframes is the usual cost, because a poisoned superframe in a quiet
 // passage is followed by comfort-noise superframes that overwrite the
 // excitation outright; two of the runs never recover, and both begin in the
@@ -455,7 +453,7 @@ func skipRuns(t testing.TB, name string) [][2]int {
 // wrong, each at about twice its own measured figure rather than at one
 // class-wide bound, in the shape codec/wma's msDeficits has. They sit above
 // the clean cells' bound because the reference's poison bleeds a little past
-// the runs the table names (corpus note section 6), by an amount that is the
+// the runs the table names, by an amount that is the
 // cell's and not the class's. Ceilings and floors both: a cell that beats its
 // entry by more than 4x fails, so a fix cannot land without tightening the
 // entry it fixed. Measured: 9.2e-7/4.6e-8, 5.1e-5/9.3e-7, 9.8e-6/2.0e-7 and
@@ -674,7 +672,7 @@ func TestStaleCarryMatchesTheReferencesDefect(t *testing.T) {
 
 			want := stalePoisoned[c.name]
 			if !slices.Equal(got, want) {
-				t.Errorf("carries above %d bits poison superframes %v, the note names %v",
+				t.Errorf("carries above %d bits poison superframes %v, the table names %v",
 					wmavoice.ReferenceCarryBits, got, want)
 			}
 		})

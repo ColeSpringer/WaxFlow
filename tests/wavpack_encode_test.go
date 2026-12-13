@@ -188,7 +188,7 @@ func partials(b *audio.Buffer) {
 }
 
 // TestWavPackPlanMatchesRun pins the plan against the run it plans: the level
-// is in the cache key (ADR-0004), so two levels must key differently and each
+// is in the cache key, so two levels must key differently and each
 // must describe the file it actually produces.
 func TestWavPackPlanMatchesRun(t *testing.T) {
 	e := waxflow.New()

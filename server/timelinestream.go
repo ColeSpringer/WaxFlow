@@ -45,7 +45,7 @@ func (s *Server) serveTimelineStream(w http.ResponseWriter, r *http.Request, q u
 		return
 	}
 	// Every read extends the timeline to cover the URL it came in on, as HLS
-	// reads do (ADR-0009).
+	// reads do.
 	var exp int64
 	if sigAuthed {
 		exp, _ = strconv.ParseInt(q.Get(sign.ParamExp), 10, 64)

@@ -96,24 +96,24 @@ type undoState struct {
 }
 
 // pathCounts counts the bitstream paths a decode takes. It is for the tests:
-// the corpus note's coverage matrix was measured with an instrumented decoder,
+// the analysis pass's coverage matrix was measured with an instrumented decoder,
 // and pinning the same counts here says this walk takes the same branches the
 // same number of times, which no sample comparison can say. Every field is one
 // increment on a path the walk is already on.
 type pathCounts struct {
 	Frames, Subframes int
-	// Channel transforms (note sections 9.2 to 9.5).
+	// Channel transforms.
 	StereoMatrix, ScaledMatrix, NoTransform, ExplicitMatrix, BuiltinMatrix int
 	PerBandEnables                                                         int
-	// Scale factors (section 10): the two transmitted forms, the 14-bit
+	// Scale factors: the two transmitted forms, the 14-bit
 	// escape, a resample with no transmission, and a channel that transmits
 	// coefficients but declines scale factors before it has any to resample.
 	DPCM, RunLevelDiffs, ScaleEscape, ResampleOnly, ZeroScale int
-	// Coefficients (section 11).
+	// Coefficients.
 	Vec4Escape, Vec2Escape, LargeValue, TailReached, VectorCovers, TailEscape, EndOfBlock int
-	// Quantisation (section 12).
+	// Quantisation.
 	StepEscape, Modifiers, ExplicitLimit int
-	// The frame and packet layers (sections 4 and 14). LongFrame is a frame
+	// The frame and packet layers. LongFrame is a frame
 	// longer than a packet, whose length prefix saturates at the packet size
 	// and whose extent only its walk can find.
 	StartTrim, EndTrim, ContZero, ContSaturates, LongFrame int
@@ -570,7 +570,7 @@ func (d *Decoder) frame(r *bitReader, at, n int, emit func(*audio.Buffer) error)
 	// would quietly accept a frame that contradicts its own length.
 	//
 	// An open frame has no such bit to seek to. Measured on the one shape
-	// that produces it, the padding is the one bit the notes describe and the
+	// that produces it, the padding is one bit and the
 	// trailer follows it, so that is where it is read.
 	switch {
 	case n == openFrame:
@@ -632,11 +632,10 @@ func (d *Decoder) roll() {
 // end of stream was tried against Windows' own decoder over the Microsoft
 // corpus: it fails on the first cell ("a subframe of 2048 samples at
 // frontier 1024"), because the bits left over are a fragment and the length
-// prefix in front of them belongs to a frame the file does not finish. The
-// measurement is in docs/notes/wma-pro-bitstream.md: nine of the ten cells
-// decode to exactly what Windows delivers, and the tenth (the odd-length
-// tonal cell) is 512 samples short of it at both ends of the comparison,
-// ours and ffmpeg's alike.
+// prefix in front of them belongs to a frame the file does not finish.
+// Measured, nine of the ten cells decode to exactly what Windows delivers,
+// and the tenth (the odd-length tonal cell) is 512 samples short of it at
+// both ends of the comparison, ours and ffmpeg's alike.
 func (d *Decoder) Drain(func(*audio.Buffer) error) error { return nil }
 
 // Reset discards everything after a seek. The decoder then owes one frame of

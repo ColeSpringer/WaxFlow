@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
-// The MP3 encode floor is 40x realtime per core (docs/quality-gates.md).
+// The MP3 encode floor is 40x realtime per core.
 // Noise is the bit-hungry worst case (the quantizer's inner loop searches
 // harder), the sine the sparse best case, so real music lands between.
 func benchEncode(b *testing.B, src *audio.Buffer, bitrate int) {

@@ -57,7 +57,7 @@ func (s *Server) requireKey(h http.HandlerFunc) http.HandlerFunc {
 }
 
 // playbackAuth authorizes playback endpoints: a valid API key or a valid
-// signed query (ADR-0003). sigAuthed reports which one succeeded, because
+// signed query. sigAuthed reports which one succeeded, because
 // signed requests additionally pin source identity.
 //
 // A valid API key wins outright: a key holder is already fully trusted,

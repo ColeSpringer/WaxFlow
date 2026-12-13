@@ -315,8 +315,7 @@ func TestMPCCutEndsAndPipedEncodes(t *testing.T) {
 		})
 	}
 
-	// The placeholder is (rate * 36000000) mod 2^32 (fact 7 of
-	// docs/notes/musepack-encoder-output.md).
+	// The placeholder is (rate * 36000000) mod 2^32.
 	for _, tc := range []struct {
 		name             string
 		rate, ch, frames int
@@ -533,8 +532,7 @@ func TestABlockSwallowingTheRestIsDropped(t *testing.T) {
 
 // TestTheStrayByteRule: the zero byte in front of the seek table is passed
 // over only behind an SO packet left at zero and in front of an ST packet,
-// as mpcenc's pipe output has it (facts 7 and 7b of
-// docs/notes/musepack-encoder-output.md); anywhere else it is damage.
+// as mpcenc's pipe output has it; anywhere else it is damage.
 func TestTheStrayByteRule(t *testing.T) {
 	sh := sv8Packet("SH", shPayload(sv8Header{count: 3*1152 - 481, maxBand: 20, channels: 2}))
 	ap := sv8Packet("AP", apBlock(1))

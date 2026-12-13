@@ -23,7 +23,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on
+// Version is the decoder's cache-key version constant: bump on
 // any change that alters decoded samples.
 const Version = "wavpack-dec-1"
 
@@ -89,7 +89,7 @@ var srateTable = [15]int{
 	32000, 44100, 48000, 64000, 88200, 96000, 192000,
 }
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxBlockSamples bounds a block's declared sample count and so the
 	// decoder's scratch. SyncOK already rejects anything larger: the

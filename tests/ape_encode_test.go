@@ -400,7 +400,7 @@ func TestAPEEncodeSpecialFramesFire(t *testing.T) {
 }
 
 // TestAPEPlanMatchesRun pins the plan against the run it plans: the level is
-// in the cache key (ADR-0004), so two levels must key differently and each
+// in the cache key, so two levels must key differently and each
 // must describe the file it actually produces. The row is not live, which the
 // plan has to say too: a caller that streamed one would get a file whose seek
 // table is still zeros.

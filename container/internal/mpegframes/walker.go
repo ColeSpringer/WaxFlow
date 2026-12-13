@@ -39,7 +39,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxResync bounds the scan for the next frame sync after damage.
 	maxResync = 1 << 20

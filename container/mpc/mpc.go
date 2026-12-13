@@ -34,7 +34,7 @@ const MatchNeed = musepack.MatchNeed
 // sniff-table entry.
 func Match(head []byte) bool { return musepack.Match(head) }
 
-// Hostile-input caps (ADR-0005 invariants), sized to the legitimate maximum
+// Hostile-input caps, sized to the legitimate maximum
 // rather than to the reference's buffer hints.
 const (
 	// maxFrameBits bounds one frame. The syntax's worst case is every band of

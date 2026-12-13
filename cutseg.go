@@ -20,7 +20,7 @@ type CutSegmentPlan struct {
 	Landed []Span
 	// Grid is the packet grid and Source the track the plan was handed:
 	// CutSegments takes both, so the run cuts on the keyed boundaries from
-	// the same length and trims (ADR-0013).
+	// the same length and trims.
 	Grid   int
 	Source container.Track
 }
@@ -130,7 +130,7 @@ func (e *Engine) CutInitSegment(plan *CutSegmentPlan) ([]byte, error) {
 // CutSegments emits numbered CMAF media segments from a span of src's own
 // packets, the segmented sibling of CutStream: each holds the kept access
 // units byte for byte, and segment n of a run started mid-stream is
-// byte-identical to a continuous run's (ADR-0013). The caller owns src.
+// byte-identical to a continuous run's. The caller owns src.
 //
 // opts and spans must be a pair PlanCutSegments accepted, grid its Grid and
 // measured its Source, read as CutStream reads measured. A decline by CutTrack
@@ -218,8 +218,7 @@ func cutSeekable(demux container.Demuxer, track container.Track, opts TranscodeO
 	if err != nil {
 		return nil, err
 	}
-	// PlanCutSegments declines both first; this is the view's own guard
-	// (ADR-0013).
+	// PlanCutSegments declines both first; this is the view's own guard.
 	if res.track.MidPadding > 0 {
 		return nil, waxerr.New(waxerr.CodeUnsupportedFormat,
 			"waxflow: a kept packet of this cut trims inside the run, which a segmented run cannot carry; transcode it")
@@ -248,7 +247,7 @@ func (c *cutSeekDemuxer) rawPos(delivered int64) int64 { return rawStart(c.trims
 // timeline: it maps outTarget through the windows to a source position, seeks
 // the inner demuxer there, and resets the walk's cursor and positions, so the
 // packets from outTarget on are retimed as in a continuous run. It backs off
-// no pre-roll (ADR-0013). It returns the output position it landed on, at or
+// no pre-roll. It returns the output position it landed on, at or
 // before outTarget, or outTarget itself past every window, where the view
 // ends. A track other than the view's, or a negative target, is refused with
 // CodeInvalidRequest.

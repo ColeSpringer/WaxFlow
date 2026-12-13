@@ -11,7 +11,7 @@ import (
 
 var _ codec.Encoder = (*HEEncoder)(nil)
 
-// HEEncoderVersion is the HE-AAC encoder's cache-key term (ADR-0004). It
+// HEEncoderVersion is the HE-AAC encoder's cache-key term. It
 // composes the LC core's EncoderVersion and the resampler's, both in the
 // signal path, so a bump to either changes these keys too.
 var HEEncoderVersion = "aac-heenc-1+" + EncoderVersion + "+" + resample.HQ.Version()

@@ -16,8 +16,7 @@ import (
 // four named profiles exist, every format they advertise is actually
 // served by this build (live output for progressive, segmented for
 // hls), the recommendation names a real surface, and every profile
-// states its evidence basis. The per-cell facts live in
-// docs/client-matrix.md; this keeps the wire shape mechanically inside
+// states its evidence basis. This keeps the wire shape mechanically inside
 // the build's capabilities.
 func TestDeliveryProfilesAreHonest(t *testing.T) {
 	caps := buildCaps(capsFlags{jobs: true, uploads: true, pid: true, timelines: true})
@@ -65,11 +64,11 @@ func TestDeliveryProfilesAreHonest(t *testing.T) {
 		}
 	}
 
-	// The Apple recommendation steers to HLS until the progressive
-	// live-transcode checklist cell is verified (the recorded
-	// decision); a change here must be deliberate.
+	// The Apple recommendation steers to HLS until progressive live
+	// transcodes are verified on Apple clients (the recorded decision); a
+	// change here must be deliberate.
 	if caps.Profiles["apple-native"].Delivery != "hls" {
-		t.Error("apple-native must recommend hls (progressive live transcodes are a manual checklist cell)")
+		t.Error("apple-native must recommend hls (progressive live transcodes are unverified on Apple clients)")
 	}
 }
 

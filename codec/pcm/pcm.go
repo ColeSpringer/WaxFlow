@@ -183,7 +183,7 @@ func ContainerBits(validBits int) int {
 	return (validBits + 7) / 8 * 8
 }
 
-// Version is the PCM encoder's revision for cache keys (ADR-0004): a packing
+// Version is the PCM encoder's revision for cache keys: a packing
 // fix must bump it to invalidate cached outputs.
 const Version = "pcm-1"
 
@@ -192,7 +192,7 @@ const configVersion = 1
 
 // MarshalBinary encodes the Config for Track.CodecConfig: five bytes, then
 // the channel order only when it is not the identity, so the blob (and the
-// cache key it is part of, ADR-0004) changes only for a permuted file.
+// cache key it is part of) changes only for a permuted file.
 func (c Config) MarshalBinary() ([]byte, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err

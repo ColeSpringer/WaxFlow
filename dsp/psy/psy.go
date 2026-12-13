@@ -34,7 +34,7 @@ import (
 )
 
 // Version is the model's algorithm revision. Encoder version strings
-// (the cache key inputs, ADR-0004) must compose it in, so retuning the
+// (the cache key inputs) must compose it in, so retuning the
 // model invalidates exactly the streams it changes.
 const Version = "psy-1"
 

@@ -36,7 +36,7 @@ import (
 )
 
 // Version is this node's algorithm revision for cache keys: bump on any
-// change to the gain table or normalization (ADR-0004).
+// change to the gain table or normalization.
 const Version = "mix-1"
 
 // Matrix is an immutable channel conversion: out[o] = sum_i coef[o][i] * in[i].

@@ -69,7 +69,7 @@ func ParseKeys(spec string) ([]Key, error) {
 }
 
 // LoadOrCreate returns the persisted signing key at path, generating a
-// fresh 32-byte secret on first use (mode 0600, per ADR-0003). The file
+// fresh 32-byte secret on first use (mode 0600). The file
 // holds one "kid:hex" line in ParseKeys syntax, so promoting it into the
 // config's rotation list is a copy-paste.
 //

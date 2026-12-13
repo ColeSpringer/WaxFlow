@@ -28,13 +28,13 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the detector algorithm's revision (ADR-0004). WaxFlow does not
+// Version is the detector algorithm's revision. WaxFlow does not
 // cache the map; a caller that persists one stores it alongside so a
 // detector revision invalidates it.
 const Version = "silence-1"
 
 // Span is one detected silence, in frames on the analyzed stream's own
-// timeline (ADR-0006). To is exclusive, so To-From is the length.
+// timeline. To is exclusive, so To-From is the length.
 type Span struct {
 	From int64
 	To   int64
@@ -68,8 +68,8 @@ type Detector struct {
 // correct; a caller with policy of its own (the daemon has) applies it at
 // its own boundary.
 //
-// This is the canonical guidance for the threshold, which analyze.go and
-// docs/api.md restate rather than reinterpret.
+// This is the canonical guidance for the threshold, which analyze.go
+// restates rather than reinterprets.
 //
 // The threshold is the parameter that matters, and the right value is a
 // property of the content rather than of the detector, because what counts

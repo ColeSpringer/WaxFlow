@@ -702,9 +702,9 @@ func TestChaptersStartOrder(t *testing.T) {
 }
 
 // TestChaptersFixture reads the run the reference chapter editor wrote into
-// chapters.mpc (docs/notes/musepack-chapters.md): the titles sit behind the
-// APEv2 header record it writes without the preamble, one chapter carries
-// three items with the title last, one has no tag at all.
+// chapters.mpc: the titles sit behind the APEv2 header record it writes
+// without the preamble, one chapter carries three items with the title
+// last, one has no tag at all.
 func TestChaptersFixture(t *testing.T) {
 	raw := fixture(t, "chapters.mpc")
 	d := open(t, raw, false)

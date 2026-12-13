@@ -39,8 +39,8 @@ const DefaultEncoderLevel = LevelNormal
 // first must not silently change the second.
 const writtenFileVersion = 3990
 
-// EncoderVersion is the encoder's algorithm revision for cache keys
-// (ADR-0004): compressed bytes for the same input must never change without a
+// EncoderVersion is the encoder's algorithm revision for cache keys:
+// compressed bytes for the same input must never change without a
 // bump. The level is part of it because it changes the bytes while leaving the
 // decoded samples untouched.
 func EncoderVersion(level int) string { return fmt.Sprintf("apeenc-1-l%d", level) }

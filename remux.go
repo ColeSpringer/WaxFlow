@@ -18,7 +18,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// RemuxVersion is the remux rung's term in the ADR-0004 cache key, beside its
+// RemuxVersion is the remux rung's term in the cache key, beside its
 // container's MuxerVersion. Bump it for a change to what the rung synthesizes
 // from the input track, such as the gapless trailer, rather than to framing.
 const RemuxVersion = "remux-7"
@@ -72,7 +72,7 @@ func remuxRow(track container.Track, format string) (*output, error) {
 }
 
 // PlanRemux reports whether opts can be served by rewriting track's container
-// around its existing packets, and how: the ladder's middle rung (ADR-0013).
+// around its existing packets, and how: the ladder's middle rung.
 // The output row's codec must match the track's, no option may transform
 // samples, the destination muxer must accept the track (its TrackFits), the
 // track may chain no streams on behind its first (container.Track.Chained),
@@ -185,7 +185,7 @@ func remuxForm(track container.Track, opts TranscodeOptions) (*output, *form, bo
 // unchanged, the premise of the copy rungs. A matching codec.ID suffices for
 // every codec but PCM, whose wire layout (byte order, 8-bit signedness) is the
 // container's and lives in CodecConfig, so PCM declines and the transcode
-// repacks it bit-exact (ADR-0013).
+// repacks it bit-exact.
 func codecSurvives(src, out codec.ID) bool {
 	return src == out && src != codec.PCM
 }
@@ -198,7 +198,7 @@ func codecSurvives(src, out codec.ID) bool {
 // stay because they say how a transform runs, and the server sets a profile
 // on every request. A rate, channel count or integer depth equal to the
 // source's is resolved away first, as directPlayable does; a depth on a float
-// source quantizes and stays (ADR-0013).
+// source quantizes and stays.
 func remuxable(opts TranscodeOptions, src audio.Format) bool {
 	norm := opts.normalized()
 	if norm.Rate == src.Rate {
@@ -229,7 +229,7 @@ func remuxable(opts TranscodeOptions, src audio.Format) bool {
 // source cannot fill shrinks to the packets. A zero Padding first takes the
 // packets' own end trim (copiedRun.endPadding); a stated one is not swapped
 // for theirs, since a cut's track carries trims it computed. An unprimed codec
-// (FLAC, ALAC) takes the run's count with zero trims (ADR-0013).
+// (FLAC, ALAC) takes the run's count with zero trims.
 func remuxTrailer(t container.Track, run copiedRun) codec.Trailer {
 	if run.trimmed && t.Padding == 0 && gaplessSurvives(container.Track{
 		Codec: t.Codec, Padding: run.endPadding,
@@ -250,7 +250,7 @@ func remuxTrailer(t container.Track, run copiedRun) codec.Trailer {
 // and ALAC have no priming, and every muxer that writes them refuses a
 // nonzero trim, so a copy declines rather than failing inside Begin. It does
 // not decline a container with no gapless signalling: a remux to ADTS drops
-// the source's delay as a transcode to ADTS drops its encoder's (ADR-0013).
+// the source's delay as a transcode to ADTS drops its encoder's.
 func gaplessSurvives(t container.Track) bool {
 	if t.Delay == 0 && t.Padding == 0 {
 		return true
@@ -263,7 +263,7 @@ func gaplessSurvives(t container.Track) bool {
 // on. It walks the demuxer and decodes nothing. It returns 0 when those
 // durations vary or one is not positive, and for a stream of one packet or
 // none: a fact about the source, and the caller's cue to take a rung with its
-// own grid. The last packet may be short, an encoder's tail flush (ADR-0013).
+// own grid. The last packet may be short, an encoder's tail flush.
 // ctx is read before every packet; one that has ended stops the walk with
 // canceled.
 func (e *Engine) PacketGrid(ctx context.Context, src container.Source, hint string) (int, error) {
@@ -424,7 +424,7 @@ func (e *Engine) RemuxInitSegment(plan *RemuxSegmentPlan) ([]byte, error) {
 // RemuxSegments emits numbered CMAF media segments from src's own packets: the
 // segmented form of the remux rung, for an HLS variant that needs no encoder.
 // A run starting mid-stream needs no priming, so a restarted worker's segment n
-// is byte-identical to a continuous run's (ADR-0013). A copy planRemux
+// is byte-identical to a continuous run's. A copy planRemux
 // declines, an inner trim among them, is refused with CodeInvalidRequest
 // before a segment goes out; a packet off the grid, or a mid-stream start on
 // a container that cannot seek, ends the run with CodeUnsupportedFormat.

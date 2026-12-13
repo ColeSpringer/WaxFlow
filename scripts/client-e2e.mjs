@@ -1,14 +1,13 @@
-// Browser client-matrix check: start a real WaxFlow daemon over a
+// Browser playback check: start a real WaxFlow daemon over a
 // generated library, open the committed /demo page in headless Chromium,
-// and drive every playback cell the browser column of
-// docs/client-matrix.md claims: HLS variants through hls.js, progressive
-// streams (live transcodes plus direct play) through <audio>, and
-// multi-source timelines seeked across a track boundary. Each cell must
+// and drive every browser playback cell: HLS variants through hls.js,
+// progressive streams (live transcodes plus direct play) through <audio>,
+// and multi-source timelines seeked across a track boundary. Each cell must
 // actually progress past 2 s of playback with a healthy player.
 //
 // This run is the "automated" basis behind the hls-js profile in GET
 // /caps; if a cell here changes, the profile table in server/types.go
-// and docs/client-matrix.md must follow.
+// must follow.
 //
 // Gated tooling (not part of `make test`): needs Node 18+ and Playwright
 // with Chromium installed:
@@ -33,7 +32,7 @@ const API_KEY = "client-e2e-key";
 const PORT = 20000 + Math.floor(Math.random() * 20000);
 
 // The browser cells. ALAC is deliberately absent: Chromium ships no ALAC
-// decoder (Apple clients cover it; see docs/client-matrix.md).
+// decoder (Apple clients cover it).
 const CELLS = [
   { surface: "hls", format: "opus" },
   { surface: "hls", format: "aac" },

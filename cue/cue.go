@@ -1,9 +1,9 @@
 // Package cue parses CUE sheets, the sidecar index that pairs a
 // single-file CD rip with the track boundaries the disc itself had.
 //
-// Public since 2026-09, having been internal first: ADR-0002 makes the
-// public surface a promise, and internal to public is a move we can make
-// later while the reverse breaks callers. It is not container/cue, since
+// Public since 2026-09, having been internal first: the public surface is
+// a promise, and internal to public is a move we can make later while the
+// reverse breaks callers. It is not container/cue, since
 // that namespace means "things with a Demuxer" and a CUE sheet is an
 // index alongside the audio rather than a wrapper around it; it must
 // never enter format's magic-byte driver table.

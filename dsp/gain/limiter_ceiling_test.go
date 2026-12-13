@@ -14,13 +14,13 @@ import (
 // re-runs the limiter's own 4x interpolator over its output (the quantity the
 // construction bounds, tolerance ceilEpsilon), and dsp/loudness measures it with
 // an independently designed 4x detector at a deliberately loose 0.20 dB. Both
-// are 4x, so both under-read against an 8x detector. See docs/quality-gates.md.
+// are 4x, so both under-read against an 8x detector.
 
 // ceilEpsilon is how far over the ceiling a correct limiter measures at 4x. The
 // min-hold bound is exact in the sample domain; an interpolated point
 // reconstructs the gain-modulated signal, so what leaks is the gain's curvature
 // across the 16 taps, which falls as 1/look^2. Constant fitted to measurement
-// with 3x margin (table in docs/quality-gates.md); the floor is float32 noise.
+// with 3x margin; the floor is float32 noise.
 func ceilEpsilon(look int) float64 {
 	return math.Max(8/(float64(look)*float64(look)), 1e-5)
 }

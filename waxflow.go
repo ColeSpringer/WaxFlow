@@ -292,8 +292,8 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 		}
 	}
 	// A header the muxer cannot patch commits, so its length is confirmed
-	// first; a bound the decode is not yet held to is confirmed for any dst
-	// (ADR-0002). Walk leaves the packet position, so the seek stands.
+	// first; a bound the decode is not yet held to is confirmed for any dst.
+	// Walk leaves the packet position, so the seek stands.
 	patchable := muxseek.CanSeek(dst)
 	if !patchable || unconfirmedBound(srcTrack) {
 		if confirm := confirmableLength(srcTrack, med); confirm != nil {
@@ -327,7 +327,7 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 		return nil, err
 	}
 
-	// What the output's headers may promise (ADR-0002): provisional on a dst
+	// What the output's headers may promise: provisional on a dst
 	// the muxer can patch, since End corrects a miss. On one it cannot, a
 	// count the source could confirm projects only once confirmed, and one it
 	// cannot confirm projects as declared. An advisory total projects nothing
@@ -424,7 +424,7 @@ type lengthWalker interface {
 // work, or format.LengthConfirmer on a Media that is not a file (an open
 // span); a Concat has neither. Nil means no confirming is needed or none is
 // possible, and a caller treats the two alike: a source that cannot confirm
-// projects what it declared (ADR-0002).
+// projects what it declared.
 func confirmableLength(t container.Track, src any) func(context.Context) error {
 	if t.Samples < 0 || t.SamplesExact || t.SamplesAdvisory {
 		return nil
@@ -460,7 +460,7 @@ func projectedLength(t container.Track, src any, patchable bool) int64 {
 // whose output missed its projected length: the internal error the muxer
 // raises for that becomes CodeMalformedInput, since with a confirmed count
 // only damage the read tolerated is left to cause it. Every other error,
-// and any error on a patchable dst, passes through unchanged (ADR-0002).
+// and any error on a patchable dst, passes through unchanged.
 func missedProjection(patchable bool, projected, produced int64, err error) error {
 	if err == nil || patchable || projected < 0 || produced == projected ||
 		waxerr.CodeOf(err) != waxerr.CodeInternal {
@@ -560,7 +560,7 @@ func specFor(opts TranscodeOptions) dsp.ChainSpec {
 }
 
 // TranscodePlan describes what a transcode would produce, from headers
-// alone, so the ADR-0004 cache key and the response headers (duration, size
+// alone, so the cache key and the response headers (duration, size
 // estimate) exist before any pipeline does.
 type TranscodePlan struct {
 	// Format is the output PCM format.
@@ -573,7 +573,7 @@ type TranscodePlan struct {
 	// that does not need a seekable destination).
 	Live bool
 	// Versions are the version constants of every node whose revision can
-	// change the output bytes, in pipeline order (ADR-0004): the demuxer when
+	// change the output bytes, in pipeline order: the demuxer when
 	// it names one, the source decoder, the float build, the DSP chain, the
 	// encoder, the muxer.
 	Versions []string
@@ -616,7 +616,7 @@ func decodeVersions(track container.Track, core []string) []string {
 	return append(out, core...)
 }
 
-// decodeVersion is the plan's decoder term (ADR-0004), from format's decoder
+// decodeVersion is the plan's decoder term, from format's decoder
 // registry so no second table of codecs can fall short. The plan core is
 // keyed on the decoded PCM format, so this composes per call.
 func decodeVersion(id codec.ID) string {
@@ -854,7 +854,7 @@ type output struct {
 	// takes anything.
 	adjust func(spec *dsp.ChainSpec, src audio.Format, opts TranscodeOptions)
 	// plan validates the encoder configuration against the chain output
-	// format and reports the encoder's cache-key version (ADR-0004), the wire
+	// format and reports the encoder's cache-key version, the wire
 	// bytes per frame (0 when signal-dependent), and the target bit rate in
 	// bits per second of a lossy encoder that holds one (0 for unconstrained
 	// VBR, lossless and PCM). A plan that succeeds must guarantee encode
@@ -878,7 +878,7 @@ type form struct {
 	name      string // the Container value that selects it; "" is the row's own
 	mediaType string // what an HTTP response carries
 	ext       string // "" keeps the row's extension
-	version   string // ADR-0004's muxer term
+	version   string // the cache key's muxer term
 	live      bool   // NeedsSeek false: /stream can serve it
 	// embedsTags: the tagging post-pass skips this output (OutputEmbedsTags).
 	// A form with it false may still write the run's tags; the post-pass then
@@ -1464,7 +1464,7 @@ func (e *Engine) logImplicitDownmix(opts TranscodeOptions, src, out audio.Format
 // members before the seam (ConcatOptions.Channels), where the run's chain
 // sees nothing left to fold. With no width requested, it fires exactly when
 // a member is wider than the envelope. It runs per encode, never in
-// Engine.TimelineChannels (ADR-0010).
+// Engine.TimelineChannels.
 func (e *Engine) logTimelineDownmix(opts TranscodeOptions, med format.Media, in audio.Format) {
 	if opts.Channels != 0 {
 		return

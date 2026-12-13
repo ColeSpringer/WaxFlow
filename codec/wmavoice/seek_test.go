@@ -18,7 +18,7 @@ import (
 // exact at a fixed pre-roll, and that is a property of the codec rather than
 // of this decoder: the adaptive codebook is a pitch-lag copy of the decoder's
 // own past output with a gain near 1, so a wrong history decays only as fast
-// as that gain lets it (docs/notes/wma-voice-bitstream.md section 13).
+// as that gain lets it.
 
 // seekTail is how much of a file a resume needs behind it before "did it
 // become exact" is a question about the decoder rather than about the file
@@ -31,7 +31,8 @@ const seekTail = 64
 // It is a measurement and not a property of the format: "exact and stays
 // exact" is a bit-equality threshold on a recursive float filter, so two
 // correct decoders whose arithmetic differs in the last bits cross it at
-// different points. The note's own decoder crossed it about twice as early.
+// different points. The analysis pass's decoder crossed it about twice as
+// early.
 const seekMedian = 16
 
 // TestResumeConvergesFromEveryObject restarts the decoder at every media
@@ -188,11 +189,11 @@ func convergedAfter(got, ref []float32) int {
 
 // TestResumeStaysADecodeOfTheSameAudio is the other half of the seek story.
 // A resume into sustained voiced speech can stay apart from the linear decode
-// for a long time (the note's own 90th percentile is still 0.97 of the signal
-// three superframes in), so sample agreement is the wrong thing to ask for
-// there. What must hold is that the resume is a decode of the same material
-// and not a divergence: the right length, no infinities, and a level that
-// tracks the linear decode's.
+// for a long time (the analysis pass's 90th percentile is still 0.97 of the
+// signal three superframes in), so sample agreement is the wrong thing to ask
+// for there. What must hold is that the resume is a decode of the same
+// material and not a divergence: the right length, no infinities, and a level
+// that tracks the linear decode's.
 func TestResumeStaysADecodeOfTheSameAudio(t *testing.T) {
 	const preRoll = 3 * wmavoice.SuperframeSamples
 	for _, c := range cells {

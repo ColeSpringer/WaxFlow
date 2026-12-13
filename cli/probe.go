@@ -148,7 +148,7 @@ func probeMetadata(m *meta.Info) *server.ProbeMetadata {
 }
 
 // durationSeconds converts samples to seconds at the presentation
-// boundary; positions stay integer samples everywhere else (ADR-0006).
+// boundary; positions stay integer samples everywhere else.
 func durationSeconds(samples int64, rate int) float64 {
 	return server.DurationSeconds(samples, rate)
 }

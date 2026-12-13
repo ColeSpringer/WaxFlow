@@ -9,7 +9,7 @@ package audio
 //
 // Pos is the position of the first frame in the current stage's timeline,
 // in samples at Fmt.Rate. format.Media stamps it, rate-changing DSP nodes
-// rescale it, and nothing else touches it (ADR-0006). Discont marks the
+// rescale it, and nothing else touches it. Discont marks the
 // first buffer after a seek or splice.
 //
 // Contents beyond N frames per channel are unspecified.

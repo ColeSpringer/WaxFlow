@@ -11,7 +11,7 @@ package wmapro_test
 // that crosses a frame boundary is that tail and the previous subframe
 // length, so the second frame after any start is bit-identical to the same
 // frame of a decode from the beginning. Measured at every packet of every
-// file in the corpus note, and asserted here at every packet of every cell.
+// analysis corpus file, and asserted here at every packet of every cell.
 
 import (
 	"testing"

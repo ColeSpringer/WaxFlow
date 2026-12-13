@@ -18,7 +18,7 @@ import (
 // Versions carry HEV2EncoderVersion against HEEncoderVersion and
 // cache.NewKey hashes versions too. That is deliberate defense in
 // depth, not redundancy to prune: versions exist to track algorithm
-// revisions (ADR-0004), and nothing stops a future revision from
+// revisions, and nothing stops a future revision from
 // merging the two strings; the canonical core is where request-shape
 // identity is contracted to live, which is exactly what this test pins.
 func TestHEv2InCacheKeys(t *testing.T) {

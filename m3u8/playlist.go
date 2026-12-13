@@ -2,7 +2,7 @@
 // presentation: a master playlist lists the variants, a media playlist one
 // variant's segments.
 //
-// Public since 2026-10, having been internal first (ADR-0002). A host that
+// Public since 2026-10, having been internal first. A host that
 // renders a presentation through the exported segmenter writes the daemon's
 // playlist text with it, from the rows waxflow.SegmentPlan.MediaSegments and
 // MasterVariant give.

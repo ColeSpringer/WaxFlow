@@ -7,10 +7,11 @@ import (
 	"github.com/colespringer/waxflow/codec/adpcm"
 )
 
-// BenchmarkDecode records the realtime floors docs/quality-gates.md carries,
-// one cell per layout at the shape each is found in: the two WAV layouts at
-// the 1024-byte block every encoder writes, and QuickTime at its fixed 34
-// bytes per channel, where the per-block header work is heaviest.
+// BenchmarkDecode records the realtime factor; the floor is 1000x per core
+// for every layout. One cell per layout at the shape each is found in: the
+// two WAV layouts at the 1024-byte block every encoder writes, and QuickTime
+// at its fixed 34 bytes per channel, where the per-block header work is
+// heaviest.
 func BenchmarkDecode(b *testing.B) {
 	cases := []struct {
 		name string

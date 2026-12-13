@@ -12,12 +12,12 @@ import (
 
 var _ codec.Encoder = (*Encoder)(nil)
 
-// encoderRevision is the encoder's cache-key term (ADR-0004): bump it whenever
+// encoderRevision is the encoder's cache-key term: bump it whenever
 // a change alters the produced bytes. It composes the psychoacoustic model's
 // revision, so retuning dsp/psy invalidates exactly these streams.
 const encoderRevision = "vorbis-enc-11+" + psy.Version
 
-// EncoderVersion is the encoder's cache-key term at quality (ADR-0004): the
+// EncoderVersion is the encoder's cache-key term at quality: the
 // quality changes the bytes, so it is part of the term. Quality resolves as in
 // NewEncoder, so 0 and DefaultQuality give the same term, the bare revision.
 func EncoderVersion(quality float64) string {

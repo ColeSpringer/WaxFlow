@@ -83,7 +83,7 @@ func (o SilenceOptions) resolve() (thresholdDB float64, minDur time.Duration) {
 }
 
 // SilenceSpan is one silent span of the analyzed source, in frames on its
-// own timeline (ADR-0006). To is exclusive.
+// own timeline. To is exclusive.
 type SilenceSpan struct {
 	From int64
 	To   int64
@@ -92,7 +92,7 @@ type SilenceSpan struct {
 // SilenceResult is the silence map: the spans plus the parameters they were
 // found with, so a caller that stores the map can tell what it means.
 type SilenceResult struct {
-	// Version is the detector revision (ADR-0004). WaxFlow keys nothing by
+	// Version is the detector revision. WaxFlow keys nothing by
 	// it; a caller caching the map reads it to tell when the map went stale.
 	Version string
 	// ThresholdDB and MinDuration are the resolved parameters, defaults
@@ -201,7 +201,7 @@ func (e *Engine) analyzeMedia(ctx context.Context, med format.Media, opts Analyz
 	lostBefore := opened.Lost // a caller's Media may have been read already
 	// The chain only converts to float: the meter is rate-aware and, absent
 	// a mix, weighs the source channels itself. A Channels mix folds below
-	// as mixStage does, outside the chain, with no limiter (ADR-0010).
+	// as mixStage does, outside the chain, with no limiter.
 	chain, err := dsp.NewChain(dsp.NewSource(med, track.Fmt), dsp.ChainSpec{Float: true})
 	if err != nil {
 		return nil, nil, err
@@ -211,7 +211,7 @@ func (e *Engine) analyzeMedia(ctx context.Context, med format.Media, opts Analyz
 	f := chain.Format()
 
 	// meterFmt is the source format, or the fold's count and layout. The rate
-	// stays the source's (ADR-0010).
+	// stays the source's.
 	meterFmt := f
 	var matrix *mix.Matrix
 	var scratch *audio.Buffer
@@ -219,7 +219,7 @@ func (e *Engine) analyzeMedia(ctx context.Context, med format.Media, opts Analyz
 	// Before mix.For, since the refusal is about the samples rather than the
 	// layouts: a member placed into a wider envelope has no fold of its own,
 	// and a timeline converting a member chain of several widths is refused
-	// whatever count is asked (ADR-0010).
+	// whatever count is asked.
 	if err := refuseMixedWidthConversion(ctx, med, track, opts.Channels); err != nil {
 		return nil, nil, err
 	}
@@ -363,8 +363,8 @@ type GroupMember struct {
 	// descriptor at a time; the read's damage is on the member's
 	// AnalyzeResult.InputWarnings. A nil Media from it is CodeInvalidRequest.
 	Open func() (format.Media, error)
-	// Channels is the width this member is delivered and so measured at
-	// (ADR-0010): its own plan's PlanTranscode(...).Format.Channels, never
+	// Channels is the width this member is delivered and so measured at:
+	// its own plan's PlanTranscode(...).Format.Channels, never
 	// the group's widest (a mono member measured at a stereo group's width
 	// reads 3.01 dB hot). 0 measures it at its own width, for a member
 	// delivered unchanged.
@@ -384,7 +384,7 @@ type AnalyzeGroupResult struct {
 
 // AnalyzeGroup measures members as one programme, for an album gain: each
 // member is decoded once and metered at its delivered width, and the gates
-// run over the union of their blocks (ADR-0010). It refuses with
+// run over the union of their blocks. It refuses with
 // CodeInvalidRequest an empty group, a member with neither or both of Media
 // and Open or a negative width, and AnalyzeOptions.Silence, Tap or Channels,
 // which are per member (call Analyze per member). Progress counts across the

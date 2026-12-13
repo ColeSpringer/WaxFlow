@@ -9,11 +9,11 @@ import (
 	"github.com/colespringer/waxflow/codec/ape"
 )
 
-// The performance floor is 100x realtime per core for APE decode
-// (docs/quality-gates.md); `make bench` reports the factor as the
-// "x-realtime" metric. The committed noise fixture is the harder case (dense
-// residuals, the entropy coder's escape paths); the sine is the
-// predictor-friendly one, so real music lands between.
+// The performance floor is 100x realtime per core for APE decode;
+// `make bench` reports the factor as the "x-realtime" metric. The committed
+// noise fixture is the harder case (dense residuals, the entropy coder's
+// escape paths); the sine is the predictor-friendly one, so real music lands
+// between.
 //
 // APE is the slowest lossless decoder here by design: a compression level buys
 // its size with filter taps, and the deepest one runs 1552 of them per sample
@@ -59,6 +59,7 @@ func BenchmarkDecodeNoise(b *testing.B) { benchDecode(b, "noise-s16.ape") }
 // mid/side pass and the frame's CRC over the source bytes. There is no search
 // over candidates the way WavPack has one, so a level's encode and decode cost
 // track each other closely and the shape of this curve is the cascade's.
+// The encode floor is 100x realtime per core at the default level.
 func benchEncode(b *testing.B, name string, level int) {
 	raw, err := os.ReadFile(repoPath("testdata", name))
 	if err != nil {

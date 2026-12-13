@@ -118,11 +118,11 @@ func (d *Demuxer) readChapters() error {
 		ch := container.Chapter{Start: time.Duration(float64(sample) / rate * float64(time.Second))}
 		// Behind the gain and peak (two 16-bit fields) sits the tag: the
 		// APEv2 header record without its preamble, then the items, no
-		// footer, as the reference chapter editor writes it
-		// (docs/notes/musepack-chapters.md). An untitled chapter carries no
-		// tag bytes at all. The spec also allows the record as a footer
-		// behind the items; no writer does that, and a tag not led by a
-		// header record is reported rather than guessed at.
+		// footer, as the reference chapter editor writes it. An untitled
+		// chapter carries no tag bytes at all. The spec also allows the
+		// record as a footer behind the items; no writer does that, and
+		// a tag not led by a header record is reported rather than
+		// guessed at.
 		if tag := p[n+4:]; len(tag) > 0 {
 			count, ok := apev2.ParseHeaderRecord(tag)
 			if !ok {

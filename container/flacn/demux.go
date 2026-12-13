@@ -23,7 +23,7 @@ var (
 	_ container.Warner  = (*Demuxer)(nil)
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxMetaBlocks bounds the metadata walk; real files hold a handful,
 	// pathological repetition (the IETF suite ships a 1000-block file)
@@ -45,7 +45,7 @@ const (
 	maxHeld = 8
 )
 
-// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
 const DemuxerVersion = "flacn-demux-3"

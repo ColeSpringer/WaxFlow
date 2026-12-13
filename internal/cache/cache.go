@@ -12,10 +12,10 @@
 // kills playback. The same ring machinery, constructed without a file,
 // carries uncacheable sync one-shots.
 //
-// Keys follow ADR-0004; the layout is cacheDir/v1/<aa>/<hash>/ holding
-// meta.json plus out.<ext>. Writes go to a temp name beside the target
-// with an atomic rename, and only completed outputs promote, so a crash
-// leaves nothing that could be mistaken for a finished transcode.
+// The layout is cacheDir/v1/<aa>/<hash>/ holding meta.json plus
+// out.<ext>. Writes go to a temp name beside the target with an atomic
+// rename, and only completed outputs promote, so a crash leaves nothing
+// that could be mistaken for a finished transcode.
 package cache
 
 import (
@@ -29,14 +29,14 @@ import (
 )
 
 // SchemaVersion versions the key derivation and on-disk layout together;
-// bumping it invalidates everything (ADR-0004). It is the "v1" in the
+// bumping it invalidates everything. It is the "v1" in the
 // directory layout.
 const SchemaVersion = 1
 
 // DefaultRingBytes bounds the degradation/one-shot ring.
 const DefaultRingBytes = 4 << 20
 
-// Key addresses one cache entry: the hex SHA-256 of the ADR-0004 tuple.
+// Key addresses one cache entry: the hex SHA-256 of the key tuple.
 type Key string
 
 // NewKey derives a Key from the source identity (ref plus size-mtimeNS),

@@ -47,7 +47,7 @@ var cp1252High = [32]rune{
 //
 // The table is hand-written rather than golang.org/x/text/encoding because
 // this package sits in the root module, which server imports and which
-// therefore has to stay stdlib-only (ADR-0002, enforced by depcheck). That
+// therefore has to stay stdlib-only (enforced by depcheck). That
 // is a consequence of where this package lives and not a judgment that the
 // dependency would be wrong: were CUE parsing ever CLI-only, it would
 // belong in cli/, where x/text costs the root module's import graph

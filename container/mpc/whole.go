@@ -182,8 +182,7 @@ func sv7DataEnd(b []byte) (int64, bool) {
 }
 
 // sv7Trailer reports whether the bits from pos to the stream's end at bits
-// read as what mppenc writes behind its last frame
-// (docs/notes/musepack-encoder-output.md, fact 4): the 11-bit count of its
+// read as what mppenc writes behind its last frame: the 11-bit count of its
 // samples, at most a frame's; where that count is 0, a whole frame, or past
 // 671, a decay frame of a length a frame can have; then at least one zero
 // bit, to the end of their word or, where they end one, of the next. field is

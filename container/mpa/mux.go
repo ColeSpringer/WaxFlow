@@ -14,7 +14,7 @@ import (
 
 var _ container.Muxer = (*Muxer)(nil)
 
-// MuxerVersion is this muxer's term in the ADR-0004 cache key. Bump it for a
+// MuxerVersion is this muxer's term in the cache key. Bump it for a
 // change to what gets written around unchanged encoded packets, which no
 // encoder or DSP version can notice.
 const MuxerVersion = "mpa-mux-6"

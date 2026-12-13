@@ -83,10 +83,9 @@ jobs:
       # cached GOCACHE (restored by setup-go) short-circuits an unchanged tree.
       - run: GOFLAGS=-count=1 make test-race
 
-  # The browser column of the client matrix, end to end: a live daemon
-  # over a generated library, the committed /demo page, headless Chromium
-  # via Playwright driving every hls.js and progressive cell
-  # (scripts/client-e2e.mjs; docs/client-matrix.md).
+  # Browser playback, end to end: a live daemon over a generated library,
+  # the committed /demo page, headless Chromium via Playwright driving
+  # every hls.js and progressive cell (scripts/client-e2e.mjs).
   client-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -106,8 +105,8 @@ jobs:
   # Codec/DSP throughput watch: run the benchmarks, compare against the
   # previous night's numbers with benchstat (carried via the cache), and
   # publish both as artifacts. Informational: runner performance varies,
-  # so regressions are triaged by a human against the floors in
-  # docs/quality-gates.md rather than failing the job on noise.
+  # so regressions are triaged by a human against the floors the
+  # benchmarks' comments state rather than failing the job on noise.
   bench:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -159,7 +158,7 @@ jobs:
   # baselines (Shine for MP3, ffmpeg's native aac for AAC and libvorbis for
   # Vorbis via the ODG-proxy; libopus for Opus via the reference
   # opus_demo/opus_compare built from the pinned source), enforce the
-  # docs/quality-gates.md gates, and upload the HTML reports. libshine and
+  # gates, and upload the HTML reports. libshine and
   # libvorbis (encoder and decoder both) ship in Ubuntu's ffmpeg build; the
   # libopus tools come from the tool cache ci.yml's differential job saves on
   # this image, rebuilt here only when their stamp is stale (tools.mk).

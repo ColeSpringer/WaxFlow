@@ -8,7 +8,7 @@ import (
 
 // FFmpegAACEncodeFile encodes a WAV file to AAC-LC in M4A at the given bit
 // rate (kbit/s) with ffmpeg's native aac encoder, the AAC quality gate's
-// reference (docs/quality-gates.md: a realistic bar, not Apple's encoder).
+// reference (a realistic bar, not Apple's encoder).
 // The native encoder ships in every ffmpeg build, so plain FFmpeg
 // availability (and its WAXFLOW_REQUIRE_FFMPEG escalation) gates it.
 // Decode the result with FFmpegDecodeF32 to score against the reference.

@@ -9,7 +9,7 @@ import (
 	"github.com/colespringer/waxflow/codec/wmavoice"
 )
 
-// BenchmarkDecode records the realtime floor docs/quality-gates.md carries.
+// BenchmarkDecode records the realtime factor; the floor is 200x per core.
 //
 // Two cells, chosen by what they cost. The 8 kHz cell at 4 kbit/s is the
 // cheapest shape in the envelope and the one a low-rate archive carries; the

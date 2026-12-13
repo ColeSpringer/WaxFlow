@@ -46,7 +46,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// maxDepth bounds box nesting. Real files nest moov>trak>mdia>minf>
 	// stbl>stsd>wave, seven deep; the cap leaves headroom without letting

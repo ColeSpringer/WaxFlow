@@ -11,16 +11,15 @@ import (
 	"github.com/colespringer/waxflow/codec/wmavoice"
 )
 
-// The coverage matrix of docs/notes/wma-voice-oracle-corpus.md section 4,
-// measured there with the analysis pass's own instrumented decoder and pinned
-// here against this decoder's path counters. Sample comparison cannot say that
-// a walk took the same branches the same number of times; this can, and it is
-// what turns "the corpus reaches the window pulse coder" from a claim into a
-// count.
+// The coverage matrix the analysis pass measured with its own instrumented
+// decoder, pinned here against this decoder's path counters. Sample
+// comparison cannot say that a walk took the same branches the same number of
+// times; this can, and it is what turns "the corpus reaches the window pulse
+// coder" from a claim into a count.
 //
-// A dash in the note is a zero here, and the zeros are the point: they are the
-// deficit list docs/quality-gates.md carries, so a cell that started reaching
-// one of them would fail this test rather than quietly widen the coverage.
+// A path the analysis corpus never reached is a zero here, and the zeros are
+// the point: they are the deficit list, so a cell that started reaching one of
+// them would fail this test rather than quietly widen the coverage.
 type coverage struct {
 	packets, superframes, frames, blocks  int
 	residualLSP, independentLSP           int
@@ -126,7 +125,7 @@ var coverages = map[string]coverage{
 	},
 }
 
-func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
+func TestCorpusReachesWhatTheAnalysisMeasured(t *testing.T) {
 	for _, c := range cells {
 		t.Run(c.name, func(t *testing.T) {
 			want, ok := coverages[c.name]
@@ -137,7 +136,7 @@ func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
 			eq := func(name string, got, w int) {
 				t.Helper()
 				if got != w {
-					t.Errorf("%s = %d, the note measured %d", name, got, w)
+					t.Errorf("%s = %d, the analysis measured %d", name, got, w)
 				}
 			}
 			eq("media objects", p.Packets, want.packets)
@@ -158,7 +157,7 @@ func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
 			eq("superframe count escapes", p.CountEscape, 0)
 			eq("carries above the reference's cache", p.StaleCarry, want.staleCarry)
 			if got := trueSet(p.SuperframeCounts[:]); !slices.Equal(got, want.superframeCounts) {
-				t.Errorf("superframes per packet %v, the note measured %v", got, want.superframeCounts)
+				t.Errorf("superframes per packet %v, the analysis measured %v", got, want.superframeCounts)
 			}
 			for ft, n := range p.FrameType {
 				eq("frame type "+strconv.Itoa(ft), n, want.frameType[ft])
@@ -166,7 +165,7 @@ func TestCorpusReachesWhatTheNotesMeasured(t *testing.T) {
 			eq("asymmetric-codebook blocks", p.AsymBlocks, want.asymBlocks)
 			eq("asymmetric interpolation runs", p.AsymRuns, want.asymRuns)
 			if got := trueSet(p.AsymPhase[:]); !slices.Equal(got, want.asymPhases) {
-				t.Errorf("asymmetric interpolation phases %v, the note measured %v", got, want.asymPhases)
+				t.Errorf("asymmetric interpolation phases %v, the analysis measured %v", got, want.asymPhases)
 			}
 			eq("pitch resets by the five percent rule", p.PitchReset, want.pitchReset)
 			eq("pitches clamped to maxPitch-1", p.PitchClamp, 0)
@@ -219,7 +218,7 @@ func TestDemuxerCellReachesTheRowsItChanges(t *testing.T) {
 		{"packets with spillover non-zero", p.SpilloverNonZero, 3},
 	} {
 		if tc.got != tc.want {
-			t.Errorf("%s = %d, the note measured %d", tc.name, tc.got, tc.want)
+			t.Errorf("%s = %d, the analysis measured %d", tc.name, tc.got, tc.want)
 		}
 	}
 }

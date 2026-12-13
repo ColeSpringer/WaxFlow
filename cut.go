@@ -15,7 +15,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// CutVersion is the cut rung's term in the ADR-0004 cache key, beside
+// CutVersion is the cut rung's term in the cache key, beside
 // RemuxVersion. Bump it for a change to the trims, span edges or codec config
 // the cut synthesizes.
 const CutVersion = "cut-3"
@@ -37,8 +37,8 @@ type CutPlan struct {
 	// asked, their slop trimmed. Every interior edge snaps inward to the
 	// packet grid, within one packet inside the request, except an interior
 	// tail under TranscodeOptions.SpliceTrims, which is exact, and a tail
-	// touching the next span, which lands at that span's snapped head
-	// (ADR-0011). A cut never delivers audio from outside the request; the
+	// touching the next span, which lands at that span's snapped head.
+	// A cut never delivers audio from outside the request; the
 	// first packet after a join still decodes against the previous span's
 	// state.
 	Landed []Span
@@ -54,7 +54,7 @@ type cutCodec struct {
 	// decoder's output there is converged. The first span's head takes it, its
 	// slop becoming the synthesized Delay. An interior head takes none and
 	// snaps inward, since nothing would trim it, except under SpliceTrims,
-	// where the pre-roll packets carry full-duration trims (ADR-0011).
+	// where the pre-roll packets carry full-duration trims.
 	preroll int64
 	// reprime rewrites the codec config's own priming field to the cut's
 	// synthesized delay; nil for a codec whose config says nothing about
@@ -68,7 +68,7 @@ type cutCodec struct {
 
 // cutCodecs is the allowlist of codecs whose packets mean the same thing at
 // another position in the stream, the premise the cut adds to codecSurvives. A
-// codec opts in here; ADR-0013 says why each other one stays out.
+// codec opts in here.
 var cutCodecs = map[codec.ID]cutCodec{
 	codec.Opus: {
 		preroll: opus.SeekPreroll,
@@ -448,7 +448,7 @@ func computeCut(track container.Track, opts TranscodeOptions, spans []Span, grid
 		// pre-skip of whole packets would be dropped with the priming and
 		// leave a cold decoder at sample 0; the slop becomes the Delay. Every
 		// other head snaps inward with no pre-roll, since no trim would hide
-		// it (ADR-0011).
+		// it.
 		if i == 0 {
 			sd[i] = snapGridDown(df[i]-cc.preroll, g)
 		} else {
@@ -481,7 +481,7 @@ func computeCut(track container.Track, opts TranscodeOptions, spans []Span, grid
 
 	// Touching spans name one range in two pieces, so they share one boundary,
 	// the head's snapped up: the packet across it stays with the earlier span,
-	// whose Landed reaches into the next (ADR-0011). Not under SpliceTrims,
+	// whose Landed reaches into the next. Not under SpliceTrims,
 	// where the next head's pre-roll is inside this window and the overlap
 	// check declines.
 	for i := 0; !splice && i < n-1; i++ {
@@ -610,7 +610,7 @@ func computeCut(track container.Track, opts TranscodeOptions, spans []Span, grid
 		// stated on its last packet.
 		out.Padding = su[n-1] - dt[n-1]
 		// The landed length, never the requested one, so remuxTrailer's
-		// padding comes out at exactly Padding (ADR-0011). The kept packets'
+		// padding comes out at exactly Padding. The kept packets'
 		// trims are not delivered, so they come off.
 		var delivered int64
 		for i := range spans {
@@ -715,7 +715,7 @@ func cutSource(ctx context.Context, demux container.Demuxer, header, measured co
 // Cut returns a view of demux holding only track's packets that fall in spans,
 // retimed to be contiguous: the packet-domain sibling of Slice. As with Slice,
 // a source that runs out before the end the cut is held to fails the read. A
-// span is applied by wrapping, never through TranscodeOptions (ADR-0013). The
+// span is applied by wrapping, never through TranscodeOptions. The
 // view is no container.Seeker, since a seek on the source's timeline under the
 // cut's packets would be silently wrong; it forwards Warnings and
 // TruncatedSamples and nothing else outside container.Demuxer.
@@ -963,7 +963,7 @@ func cutEndTrimMismatch(over, trim int64) error {
 // question the track, options and spans answer has passed, and 0 declines. A
 // plan answers for the track it is handed: one whose trims are unread
 // (container.Track.TrimsUnread) hides the end trim the run measures, so
-// CutStream can refuse a cut that plan accepted. ADR-0013 lists the declines.
+// CutStream can refuse a cut that plan accepted.
 func (e *Engine) PlanCut(track container.Track, opts TranscodeOptions, spans []Span, grid func() (int, error)) (*CutPlan, error) {
 	if err := opts.Check(); err != nil {
 		return nil, err
@@ -1005,8 +1005,8 @@ func (e *Engine) planCutOn(track container.Track, opts TranscodeOptions, spans [
 		return nil, nil
 	}
 	// Appended rather than replaced: PlanRemux put the destination muxer's
-	// term there (ADR-0004's container term), and a progressive cut writes
-	// through that muxer like any other remux does.
+	// term there, and a progressive cut writes through that muxer like any
+	// other remux does.
 	rp.Versions = append(rp.Versions, CutVersion)
 	return &CutPlan{RemuxPlan: *rp, Landed: landed, Grid: g, Source: track}, nil
 }
@@ -1233,7 +1233,7 @@ func keepsSourceTrim(track container.Track, spans []Span) bool {
 // cutTrimsExpressible reports whether containerName can signal the trims a cut
 // synthesized: the destination's side of gaplessSurvives. A cut with no trims
 // passes anywhere. Fragmented MP4 serves a cut with a delay and declines an
-// end trim alone; ADTS and any container not named decline (ADR-0013).
+// end trim alone; ADTS and any container not named decline.
 func cutTrimsExpressible(containerName string, delay, padding int64) bool {
 	if delay == 0 && padding == 0 {
 		return true
@@ -1250,7 +1250,7 @@ func cutTrimsExpressible(containerName string, delay, padding int64) bool {
 		return true
 	case "aac", "he-aac", ContainerFragmented:
 		// The fragmented muxer (both rows' default) states an end trim as its
-		// edit list's length, which not every player reads (ADR-0013).
+		// edit list's length, which not every player reads.
 		return delay > 0
 	}
 	return false
@@ -1280,7 +1280,7 @@ func cutTrimsExpressible(containerName string, delay, padding int64) bool {
 // is the source's measured track (never CutPlan.Track, whose synthesized trims
 // the walk would refuse); a negative Samples takes the header's own. Handed
 // none for a source whose trims are unread, the run walks it once and cuts
-// from that. ADR-0013 says what the plan promises the run.
+// from that.
 func (e *Engine) CutStream(ctx context.Context, src container.Source, hint string, dst io.Writer,
 	opts TranscodeOptions, spans []Span, grid int, measured container.Track, run ...RunOption) (*TranscodeResult, error) {
 	if err := opts.Check(); err != nil {

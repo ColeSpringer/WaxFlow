@@ -168,8 +168,8 @@ func tlsCheck(cfg config.Config) doctorCheck {
 	return doctorCheck{Name: "tls", Status: "ok", Detail: source.Ref(cfg.TLSCert).Text() + " and its key load"}
 }
 
-// exposureCheck warns when other machines reach the daemon over plain HTTP
-// (ADR-0007). A warning and not a failure: a proxy in front may terminate
+// exposureCheck warns when other machines reach the daemon over plain HTTP.
+// A warning and not a failure: a proxy in front may terminate
 // TLS, which nothing here can see.
 func exposureCheck(cfg config.Config) doctorCheck {
 	addr := cfg.ResolvedAddr()

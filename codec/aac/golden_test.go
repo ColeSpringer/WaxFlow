@@ -11,7 +11,7 @@ import (
 )
 
 // TestEncoderGoldenBytes pins the encoders' output bytes for fixed
-// synthetic inputs, the committed artifact behind ADR-0004's contract:
+// synthetic inputs, the committed artifact behind the cache-key contract:
 // an unchanged version string means unchanged bytes. Behavioural tests
 // (delay pins, round trips, cross-decoder differentials) all pass on
 // drifted-but-valid output, so without this pin a refactor can move

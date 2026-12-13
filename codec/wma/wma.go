@@ -10,7 +10,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on
+// Version is the decoder's cache-key version constant: bump on
 // any change that alters decoded samples.
 const Version = "wma-dec-3"
 
@@ -217,9 +217,9 @@ func (c Config) Validate() error {
 		// offset in its packet and is completed out of a carry buffer, so the
 		// same frame's bits mean two different things depending on where the
 		// reservoir happened to put them -- and moving frames is the only
-		// thing a reservoir is for. Nothing in docs/notes/wma-bitstream.md
-		// settles which grid wins, no encoder here writes the combination, and
-		// a named refusal beats decoding it one of the two ways in silence.
+		// thing a reservoir is for. Nothing settles which grid wins, no encoder
+		// here writes the combination, and a named refusal beats decoding it
+		// one of the two ways in silence.
 		return unsupported("stereo Windows Media Audio 1 with a bit reservoir: its per-channel byte alignment has no defined meaning once a frame can move")
 	}
 	if _, err := c.offsetBits(); err != nil {

@@ -2,7 +2,7 @@
 
 package wmavoice
 
-// The frame type layer (notes 1.2 and 4): a canonical Huffman code whose
+// The frame type layer: a canonical Huffman code whose
 // codeword lengths are fixed for every stream, and a per-stream map from the
 // symbol it yields to one of seventeen fixed frame descriptors.
 
@@ -34,7 +34,7 @@ const (
 	fcbInnovation
 )
 
-// frameDesc is one row of note 4's table.
+// frameDesc is one row of the frame type table.
 type frameDesc struct {
 	blocks int
 	log2   int

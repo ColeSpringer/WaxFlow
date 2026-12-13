@@ -19,7 +19,7 @@ import (
 // and with Shine (the baseline the gate names), scores both against the source
 // with the ODG-proxy, and enforces the MP3 quality gate: our corpus
 // mean beats Shine's by at least 0.3, and no track falls more than 0.1 below
-// Shine (docs/quality-gates.md). A LAME (libmp3lame) column joins the report
+// Shine. A LAME (libmp3lame) column joins the report
 // when the local ffmpeg carries it: informational, never blocking. It
 // self-skips without ffmpeg+libshine; the nightly job sets
 // WAXFLOW_REQUIRE_SHINE=1 and WAXFLOW_QUALITY_REPORT to publish the HTML

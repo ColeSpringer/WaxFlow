@@ -4,10 +4,8 @@
 // CELP speech coder of the WMA family. It shares nothing with WMA 1/2, Pro or
 // Lossless but the ASF container and the WAVEFORMATEX wrapper.
 //
-// Everything here is written from docs/notes/wma-voice-bitstream.md and
-// docs/notes/wma-voice-oracle-corpus.md, the ADR-0001 analysis artifacts, plus
-// the data-only tables beside this file. Section numbers in comments refer to
-// the bitstream note.
+// Everything here is written from a dedicated clean-room analysis pass's
+// output, plus the data-only tables beside this file.
 package wmavoice
 
 import (
@@ -18,7 +16,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on any
+// Version is the decoder's cache-key version constant: bump on any
 // change that alters decoded samples.
 const Version = "wmavoice-dec-2"
 
@@ -36,7 +34,7 @@ const (
 const waveFormatLen = 18
 
 // extraLen is how many extra bytes this format defines, and it is exact rather
-// than a minimum: any other size is a refusal (note 14.2).
+// than a minimum: any other size is a refusal.
 const extraLen = 46
 
 // Extra-byte offsets, relative to the start of the extra block. Bytes 0 to 17
@@ -47,7 +45,7 @@ const (
 	extraTree  = 22 // 24 bytes: 17 fields of 3 bits, MSB first, then padding
 )
 
-// Flags-word fields (note 1.1). Bits 1, 11, 15 and 16 up carry no meaning for
+// Flags-word fields. Bits 1, 11, 15 and 16 up carry no meaning for
 // a decoder and are not constant across the seven real formats, so they are
 // ignored rather than checked.
 const (
@@ -72,23 +70,22 @@ const (
 	frameSamples = 160
 	// framesPerSuperframe follows from the two above.
 	framesPerSuperframe = superframeSamples / frameSamples
-	// halfFrameSamples is the postfilter's unit: a frame runs the chain twice
-	// (note 10).
+	// halfFrameSamples is the postfilter's unit: a frame runs the chain twice.
 	halfFrameSamples = frameSamples / 2
 	// lsp10, lsp16 are the two LSP orders bit 12 selects.
 	lsp10 = 10
 	lsp16 = 16
 	// dcRemovalLevel is the DC noise level above which the DC removal filter
-	// runs (note 10.7). No real format reaches it.
+	// runs. No real format reaches it.
 	dcRemovalLevel = 8
 	// denoiseRows is how many rows the denoise power table has, so a strength
-	// of this or more is a refusal (note 14.3).
+	// of this or more is a refusal.
 	denoiseRows = 12
 )
 
-// Format bounds, each a shape for which the notes define no behaviour.
+// Format bounds, each a shape with no known behaviour.
 const (
-	// minRate and maxRate bound the sample rate (note 14.4). Below the floor
+	// minRate and maxRate bound the sample rate. Below the floor
 	// the minimum pitch rounds to zero and the pitch fields have no range;
 	// above the ceiling the excitation history the adaptive codebook needs
 	// exceeds the 416 samples the format's own history window holds, which at
@@ -102,7 +99,7 @@ const (
 	maxBlockAlign = 1 << 22
 	// maxTreePerClass is how many frame types one variable-bit-mode class may
 	// hold: a class is a codeword length and each length has three codewords.
-	// A fourth is a refusal (note 14.5).
+	// A fourth is a refusal.
 	maxTreePerClass = 3
 	// treeSlots covers 8 classes of 3, since the class field is 3 bits.
 	treeSlots = 24
@@ -163,7 +160,7 @@ func (c Config) LSPs() int {
 	return lsp10
 }
 
-// Postfilter reports whether the postfilter of note 10 runs. It is set on
+// Postfilter reports whether the postfilter runs. It is set on
 // every format Windows' encoder offers, so a decoder that skips it is wrong on
 // every real file rather than on some.
 func (c Config) Postfilter() bool { return c.Flags&flagPostfilter != 0 }
@@ -190,7 +187,7 @@ func (c Config) meanIndex() int {
 	return 0
 }
 
-// geometry is everything the frame layer needs, and note 2 derives all of it
+// geometry is everything the frame layer needs, all of it derived
 // from the sample rate and nBlockAlign with no per-rate table and no per-rate
 // special case.
 type geometry struct {
@@ -248,8 +245,8 @@ func (c Config) Validate() error {
 		return unsupported("denoise strength %d (the table has %d rows)", c.DenoiseStrength(), denoiseRows)
 	}
 	g := c.geom()
-	// Both of these are stated as requirements by note 2 and both bite well
-	// above the note's own rate floor: the delta-pitch half-range is zero
+	// Both of these are requirements of the geometry and both bite well
+	// above the stated rate floor: the delta-pitch half-range is zero
 	// until the pitch range reaches 128, which happens just under 8 kHz. The
 	// floor above is the one the format states; this is the one the derived
 	// widths need, and a rate between them would decode a delta-pitch field
@@ -326,7 +323,7 @@ func ParseConfig(b []byte) (Config, error) {
 }
 
 // buildTree reads the seventeen 3-bit class fields and turns them into the
-// symbol-to-frame-type map of note 1.2. A class is the frame type's codeword
+// symbol-to-frame-type map. A class is the frame type's codeword
 // LENGTH, so class c owns the three symbols 3c, 3c+1 and 3c+2, and a fourth
 // entry in one class is a refusal: the reference lets it overwrite the next
 // class's first slot, which no real extradata provokes.
@@ -366,7 +363,7 @@ func (c Config) Format() audio.Format {
 // superframes. A resumed decode converges rather than lands exact, since the
 // adaptive codebook is a copy of the decoder's own past output, and measured
 // over every media object of every cell the worst convergence is 56
-// superframes. The notes say that figure is not a bound, so this is the
+// superframes. That figure is not a bound, so this is the
 // corpus's worst case with headroom rather than a guarantee: the engine's
 // seek is sample-exact on every cell, and the codec-level test asserts
 // convergence rather than a pre-roll.

@@ -12,7 +12,7 @@ import (
 // source whose code is never opened while implementing the MP3
 // encoder, but invoking its binary as a test oracle is explicitly permitted
 // (running a program is not copying it). The MP3 baseline gate is parity with
-// Shine on the ODG-proxy (docs/quality-gates.md).
+// Shine on the ODG-proxy.
 //
 // Availability is separate from plain ffmpeg: many builds omit libshine, so
 // the oracle self-skips unless WAXFLOW_REQUIRE_SHINE=1 escalates a missing

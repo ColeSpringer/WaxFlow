@@ -21,7 +21,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Hostile-input caps (ADR-0005 invariants).
+// Hostile-input caps.
 const (
 	// headerLen is the fixed ADTS header size without the optional CRC.
 	headerLen = 7

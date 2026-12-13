@@ -25,12 +25,12 @@ import (
 // failing the stream.
 var errEndOfPacket = errors.New("vorbis: end of packet")
 
-// Version is the decoder's cache-key version constant (ADR-0004): bump on
+// Version is the decoder's cache-key version constant: bump on
 // any change that alters decoded samples.
 const Version = "vorbis-dec-3"
 
 // Hostile-input caps. Vorbis setup data is attacker-controlled, so every
-// count is bounded before allocation (ADR-0005 invariants).
+// count is bounded before allocation.
 const (
 	maxChannels    = audio.MaxChannels
 	maxCodebooks   = 1 << 16

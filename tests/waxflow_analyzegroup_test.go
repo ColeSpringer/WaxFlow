@@ -2,7 +2,7 @@ package waxflow_test
 
 // The album measurement. Each member is metered at its width and the gates
 // run over the union of their blocks, which is what makes one gain right
-// for every member (ADR-0010).
+// for every member.
 
 import (
 	"context"

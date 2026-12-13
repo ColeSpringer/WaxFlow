@@ -120,8 +120,7 @@ func TestGenerateFixtures(t *testing.T) {
 //     bits read as a whole last frame's count and a decay frame's length.
 //   - tag-over-header-sv7.mpc: 12000 frames by mppenc --artist X to stdout
 //     redirected to a file. The APEv2 tag lands at offset 22, over the
-//     header's last two bytes, and the header's last-frame count reads 1284
-//     (docs/notes/musepack-encoder-output.md, fact 5).
+//     header's last two bytes, and the header's last-frame count reads 1284.
 func generateSV7Producers(t *testing.T, tmp string) {
 	fm := intFormat(44100, 2)
 	quiet := filepath.Join(tmp, "quiet-tail.wav")

@@ -29,7 +29,7 @@ import (
 //
 // Both our stream and the libvorbis reference decode through the pinned
 // libvorbis decoder (ffmpeg's native Vorbis decoder is experimental and
-// mis-decodes legal coupled streams; see docs/quality-gates.md). Our encoder and
+// mis-decodes legal coupled streams). Our encoder and
 // libvorbis are handed identical audio: the source is decoded to f32, capped,
 // and re-emitted as the WAV libvorbis reads (the gate's baseline path).
 func TestVorbisRealAudioQuality(t *testing.T) {

@@ -5,10 +5,9 @@ import "math"
 // ODG-proxy: an objective difference grade approximated by a bark-band
 // noise-to-mask ratio, the core measurement of PEAQ's basic model. It is a
 // spectral-distortion proxy, not a calibrated PEAQ implementation, and the
-// quality gates compare deltas between encoders on this identical metric
-// (docs/quality-gates.md), so a consistent, monotonic ordering is what
-// matters, not absolute PEAQ agreement. Higher (closer to 0) is better;
-// -4 is very annoying.
+// quality gates compare deltas between encoders on this identical metric,
+// so a consistent, monotonic ordering is what matters, not absolute PEAQ
+// agreement. Higher (closer to 0) is better; -4 is very annoying.
 //
 // The measurement: both signals are downmixed to mono, aligned (the encoder
 // and codec delays are found by correlation), and framed with a Hann window.

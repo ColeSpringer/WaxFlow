@@ -107,7 +107,7 @@ func FuzzEncode(f *testing.F) {
 
 // TestEncodeDeterministic confirms deterministic-mode byte-exactness: two
 // independent encodes of the same input produce identical headers and packets,
-// the property golden streams and the ADR-0004 cache key depend on. dsp/fft's
+// the property golden streams and the cache key depend on. dsp/fft's
 // fixed float32 op order is what makes this hold.
 func TestEncodeDeterministic(t *testing.T) {
 	const rate = 44100
@@ -142,7 +142,7 @@ func TestEncodeDeterministic(t *testing.T) {
 // the hash and skip rather than fail a legitimate encode.
 //
 // Byte-exactness across architectures is not a property this encoder has, nor
-// one anything depends on: the ADR-0004 cache key needs a build to reproduce
+// one anything depends on: the cache key needs a build to reproduce
 // its own bytes, which is TestEncodeDeterministic's job and runs everywhere.
 // Making the stream portable would mean forcing an explicit rounding at every
 // contraction site in codec/vorbis, dsp/fft, and dsp/psy and holding that line

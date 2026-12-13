@@ -57,7 +57,7 @@ func OpenIdx(dir string, maxBytes int64) (*IdxStore, error) {
 }
 
 // path derives the blob location from a source identity string via the
-// ADR-0004 key hash (the identity contains path separators and is
+// key hash (the identity contains path separators and is
 // unbounded; the hash is a clean filename).
 func (s *IdxStore) path(identity string) string {
 	return filepath.Join(s.dir, string(NewKey(identity, "idx", nil))+".idx")

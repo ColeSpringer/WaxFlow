@@ -52,12 +52,11 @@ type blockSize struct {
 //
 // Two pieces of state make this decoder unlike the self-contained ones in this
 // tree. The overlap accumulator carries half a frame forward, as any MDCT codec
-// does; and the noise index (section 8 of docs/notes/wma-bitstream.md) walks a
-// generated table without ever being reset per block, frame or packet, so it is
-// a function of the whole decode history in the CELT-PRNG sense. Reset zeroes
-// it, which a seek needs: a cached transcode must not depend on the access
-// pattern that produced it, and no decode that starts mid-file can match a
-// linear one's noise anyway.
+// does; and the noise index walks a generated table without ever being reset
+// per block, frame or packet, so it is a function of the whole decode history
+// in the CELT-PRNG sense. Reset zeroes it, which a seek needs: a cached
+// transcode must not depend on the access pattern that produced it, and no
+// decode that starts mid-file can match a linear one's noise anyway.
 type Decoder struct {
 	cfg Config
 	fmt audio.Format
@@ -134,8 +133,7 @@ type Decoder struct {
 // WMA carries no gapless metadata at all, and ASF's declared play duration is
 // neither the source length nor the coded capacity, so a Track.Delay would
 // also cap the output at a length that is not one. Measured by matched filter
-// at every frame length and both versions
-// (docs/notes/wma-oracle-corpus.md section 5), an untrimmed decode trails its
+// at every frame length and both versions, an untrimmed decode trails its
 // source by exactly one frame, so one frame comes off the head -- here, and
 // again after every Reset, which is what keeps the emitted stream aligned with
 // the packet timeline a seek lands on.
@@ -369,13 +367,13 @@ func (d *Decoder) decodeSuperframe(pkt []byte, emit func(*audio.Buffer) error) e
 		n = frames - 1
 	}
 	if n < 0 {
-		// F == 0 with no carry pending. In a linear decode that is damage,
-		// and the notes say so. After a seek it is not: the decoder has no
-		// carry but the stream does, and a landing on a packet that only
-		// continues a frame started earlier is a legal landing -- container/asf
-		// offers every media object as one. Nothing here can be decoded, and
-		// the frame in progress is not ours to finish, so the packet is passed
-		// over and the next one's own frames resynchronise the walk.
+		// F == 0 with no carry pending. In a linear decode that is damage. After
+		// a seek it is not: the decoder has no carry but the stream does, and a
+		// landing on a packet that only continues a frame started earlier is a
+		// legal landing -- container/asf offers every media object as one.
+		// Nothing here can be decoded, and the frame in progress is not ours to
+		// finish, so the packet is passed over and the next one's own frames
+		// resynchronise the walk.
 		if d.resumed {
 			d.carry.reset()
 			d.carried = false
@@ -1098,7 +1096,7 @@ func (d *Decoder) transform(coded [2]bool, msStereo bool, blockLen int) error {
 // ffmpeg's. Windows runs at most a few hundred samples past ffmpeg, never a
 // frame. The carry carries no length and no completeness bit, so there is no
 // test that separates a frame from stuffing; the measurement says there is no
-// frame there to find. See docs/notes/wma-bitstream.md section 11.
+// frame there to find.
 func (d *Decoder) Drain(emit func(*audio.Buffer) error) error {
 	if d.err != nil {
 		return d.err

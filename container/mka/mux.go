@@ -18,7 +18,7 @@ import (
 
 var _ container.Muxer = (*Muxer)(nil)
 
-// MuxerVersion is this muxer's term in the ADR-0004 cache key, one for the
+// MuxerVersion is this muxer's term in the cache key, one for the
 // Matroska and WebM forms. Bump it for a change to what gets written around
 // unchanged encoded packets, which no encoder or DSP version can notice.
 const MuxerVersion = "mka-mux-4"

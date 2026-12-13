@@ -1,6 +1,6 @@
 package waxflow_test
 
-// MP3 decode-stack gates (docs/quality-gates.md): differential vs ffmpeg
+// MP3 decode-stack gates: differential vs ffmpeg
 // under the RMS 1e-4 and max-abs 1e-3 full-scale thresholds, the LAME
 // gapless sample-count invariant, and sample-exact seeking at random
 // offsets in VBR streams. Committed fixtures carry the no-oracle tests;

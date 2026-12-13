@@ -9,7 +9,7 @@
 // synchronously in the caller's goroutine, one chunk at a time. A single stream is sequential and CPU-bound, so parallelism
 // comes from concurrent sessions, not from goroutines inside the chain.
 //
-// Position authority follows ADR-0006: format.Media stamps Buffer.Pos,
+// Position authority: format.Media stamps Buffer.Pos,
 // the resample stage rescales it into the output timeline
 // (out = ceil(in*L/M)), and every other stage passes Pos and Discont
 // through untouched. A Discont input first finishes the segment in
@@ -54,7 +54,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// Node version constants for cache keys (ADR-0004). Convert and
+// Node version constants for cache keys. Convert and
 // widen affect sample values (domain and word width), so they carry
 // versions; the framer only re-chunks and does not.
 const (
@@ -483,7 +483,7 @@ func (c *Chain) OutputSamples(in int64) int64 {
 }
 
 // Versions lists the algorithm revisions of every sample-affecting node
-// in chain order, for the cache key (ADR-0004).
+// in chain order, for the cache key.
 func (c *Chain) Versions() []string { return c.versions }
 
 // Clipped reports how many samples reached the quantizer beyond full scale

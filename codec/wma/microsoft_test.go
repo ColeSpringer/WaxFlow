@@ -91,7 +91,7 @@ func (c msCell) name() string {
 //     samples in a 256-sample block, and ffmpeg reads the resampled curve
 //     ONE SOURCE BIN BEHIND inside the noise regions (the per-bin fill and
 //     the band powers behind the gains), while this decoder indexes the
-//     reused curve the same way everywhere, as the notes describe. Pinned by
+//     reused curve the same way everywhere. Pinned by
 //     spectral recovery on the corpus cell (the shifted step reproduces both
 //     the 0.95494 band gain and the 224/225 bin values exactly) and
 //     reproduced on a deterministic stream in TestNoiseReuseCharacterization,
@@ -208,8 +208,7 @@ func TestMicrosoftStereoCellsAreStereo(t *testing.T) {
 // independent implementation.
 func TestMicrosoftEncoderDifferential(t *testing.T) {
 	if !testutil.HaveWMFEnc(t) {
-		t.Skip("Windows' Media Foundation WMA encoder is unavailable; " +
-			"see the WMA row in docs/quality-gates.md for what this covers that ffmpeg cannot")
+		t.Skip("Windows' Media Foundation WMA encoder is unavailable")
 	}
 	for _, c := range msCells {
 		t.Run(c.name(), func(t *testing.T) {

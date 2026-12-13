@@ -448,7 +448,7 @@ func TestWMAChaptersReachTheProbe(t *testing.T) {
 // ffmpeg's ASF muxer rounds the duration it writes to a millisecond, while
 // Media Foundation's declares the coded length, so a rule that trimmed to
 // the declaration would cut over a thousand real samples off a
-// Windows-encoded 44.1 kHz file. See docs/notes/wma-bitstream.md section 11.
+// Windows-encoded 44.1 kHz file.
 func TestWMADeliversMoreThanTheDeclaredDuration(t *testing.T) {
 	raw, err := os.ReadFile(repoPath("container", "asf", "testdata", "chapters.wma"))
 	if err != nil {
@@ -676,7 +676,7 @@ func TestWMAVoiceProbeAndDecode(t *testing.T) {
 // teeth here: the landing reaches the decoder through codec.Positioner
 // (without it comfort noise is drawn from the wrong offset and no run-up
 // converges), and the run-up covers the corpus's measured worst case of 56
-// superframes, which the notes say is not a bound. The codec's own tests
+// superframes, which is not a bound. The codec's own tests
 // assert convergence rather than a pre-roll for that reason.
 func TestWMAVoiceSeekSampleExact(t *testing.T) {
 	for _, name := range []string{"voice-8000-4k", "voice-8000-5k", "voice-8000-8k", "voice-11025-10k", "voice-16000-12k", "voice-16000-16k", "voice-22050-20k"} {

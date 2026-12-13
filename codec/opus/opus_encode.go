@@ -1368,8 +1368,7 @@ func (e *Encoder) encodePacket(pcm [][]float32, onset bool, music float32) []byt
 // musicAhead or over, and a music call of that strength chooses CELT at
 // this rate. It moves a frame one way only, into CELT and never out, and
 // not at all under a signal hint. What sound precedes the music has its
-// last frames coded in CELT (docs/quality-gates.md has what that costs
-// speech). ve is the voice estimate of the call.
+// last frames coded in CELT. ve is the voice estimate of the call.
 func (e *Encoder) musicAheadCall(music float32, equivRate, modeVoice, modeMusic int32) (ve int, ok bool) {
 	if e.mode == modeCELT || e.signal != signalAuto || music < musicAhead {
 		return 0, false

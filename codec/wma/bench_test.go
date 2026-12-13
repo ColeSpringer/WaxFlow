@@ -24,7 +24,8 @@ func benchCells() []cell {
 	return out
 }
 
-// BenchmarkDecode records the realtime floor.
+// BenchmarkDecode records the realtime factor; the floor is 500x per core,
+// judged on the full-rate stereo cell.
 //
 // It used to be driven from a zero-value &testing.T{}, which cannot report
 // anything: the corpus builder's Skip on a machine without ffmpeg killed the

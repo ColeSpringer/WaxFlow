@@ -27,7 +27,7 @@ MODULE  := github.com/colespringer/waxflow
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-# The public, stdlib-only tree (ADR-0002). Grows as public packages land; every
+# The public, stdlib-only tree. Grows as public packages land; every
 # new public package MUST be added here. depcheck is the CI gate behind
 # the "stdlib-only codecs" promise.
 PUBLIC_PKGS := . ./waxerr ./audio ./dsp/... ./codec/... ./container/... ./cue ./m3u8 ./format ./source ./server ./client
@@ -159,7 +159,7 @@ goldens:
 	go test -run 'TestGolden(CacheKeys|KnobAnswers)$$' ./server -update
 
 # Decode/encode throughput; the x-realtime metric is judged against the
-# per-codec floors in docs/quality-gates.md.
+# per-codec floor each benchmark's comment states.
 bench:
 	go test -run '^$$' -bench . -benchtime 2s ./...
 
@@ -172,7 +172,7 @@ include tools.mk
 # reference baselines, score both (ODG-proxy vs Shine for MP3, vs ffmpeg's
 # native aac for AAC and vs libvorbis for Vorbis; reference opus_compare vs
 # libopus for Opus, on the music corpus at 96/128/160k stereo and the TSP
-# speech corpus at 24/32/48k mono), enforce the docs/quality-gates.md gates,
+# speech corpus at 24/32/48k mono), enforce the gates,
 # and publish HTML reports. MP3 requires ffmpeg with libshine, AAC plain
 # ffmpeg, Vorbis ffmpeg with libvorbis; Opus requires `make opus-tools` and
 # the fetched corpora (`make verify-vectors`). Override the output paths
@@ -218,20 +218,19 @@ encoder-quality-opus-speech:
 	WAXFLOW_ENCODER_QUALITY=1 WAXFLOW_REQUIRE_OPUS_TOOLS=1 WAXFLOW_REQUIRE_VECTORS=1 WAXFLOW_QUALITY_REPORT=$(call QUALITY_ABSPATH,$(OPUS_SPEECH_QUALITY_REPORT)) \
 		go test -run TestOpusSpeechEncoderQuality -count=1 -timeout 30m -v ./tests
 
-# Browser client-matrix e2e: a real daemon, the committed /demo page,
-# and headless Chromium via Playwright (scripts/client-e2e.mjs) driving
-# every browser cell of docs/client-matrix.md: HLS variants through
-# hls.js plus progressive and direct-play streams through <audio>. This
-# run is the automated basis behind the hls-js /caps profile. Gated
-# tooling: needs Node plus `npm install playwright && npx playwright
-# install chromium`.
+# Browser playback e2e: a real daemon, the committed /demo page, and
+# headless Chromium via Playwright (scripts/client-e2e.mjs) driving
+# every browser cell: HLS variants through hls.js plus progressive and
+# direct-play streams through <audio>. This run is the automated basis
+# behind the hls-js /caps profile. Gated tooling: needs Node plus
+# `npm install playwright && npx playwright install chromium`.
 client-e2e: build
 	WAXFLOW_BIN=./bin/waxflow node scripts/client-e2e.mjs
 
 # The AVPlayer spike (macOS only): does AVPlayer advance on a machine with no
 # audio output, and does App Transport Security block plain-http loopback from
-# a command-line Swift binary? Two answers, one run. It is a spike ahead of the
-# Apple cells of docs/client-matrix.md, not a test, so it is not in `check` and
+# a command-line Swift binary? Two answers, one run. It is a spike ahead of
+# Apple playback cells, not a test, so it is not in `check` and
 # runs on demand, on a Mac: `make apple-smoke`. No workflow runs it.
 apple-smoke: build
 	WAXFLOW_BIN=./bin/waxflow node scripts/apple-e2e/smoke.mjs

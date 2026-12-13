@@ -14,7 +14,7 @@ import (
 )
 
 // media wires a demuxer and decoder behind the Media interface. It owns
-// position authority (ADR-0006): every delivered chunk is stamped with its
+// position authority: every delivered chunk is stamped with its
 // source-timeline position, and seeks pre-roll from the demuxer's sync
 // point so landing is sample-exact.
 //
