@@ -1,13 +1,15 @@
 // Package waveformat reads the WAVEFORMATEX structure, and the block
 // geometry the compressed WAVE format tags state inside it.
 //
-// Two containers in this tree describe audio with this one structure: a RIFF
-// "fmt " chunk is a WAVEFORMATEX outright, and a QuickTime "ms" sample entry
-// stores one inside its 'wave' wrapper. The rules for reading a block codec's
-// geometry out of it are the same in both, and they are the fiddly part (a
-// coefficient table, a count that must be seven, a samples-per-block field
-// that is derivable and therefore checkable), so they live here once rather
-// than in each demuxer.
+// Four containers in this tree describe audio with this one structure: a RIFF
+// "fmt " chunk and an ASF Stream Properties object hold a WAVEFORMATEX
+// outright, a QuickTime "ms" sample entry stores one inside its 'wave' wrapper,
+// and a Matroska A_MS/ACM track in its CodecPrivate. The rules for reading a
+// block codec's geometry out of it, which WAV and QuickTime files need, are the
+// fiddly part (a coefficient table, a count that must be seven, a
+// samples-per-block field that is derivable and therefore checkable), so they
+// live here once rather than in each demuxer, as the format an extensible
+// header names does for all four.
 //
 // It is internal because it is a parsing detail, not an API: a caller
 // routing on a codec has codec.ID and Track for that.
@@ -30,6 +32,28 @@ const (
 	TagMSADPCM  = 0x0002
 	TagIMAADPCM = 0x0011
 )
+
+// TagExtensible marks a WAVEFORMATEXTENSIBLE: the ExtensibleLen bytes behind
+// the fixed header are its valid bits, its channel mask and the SubFormat GUID,
+// which names the format.
+const (
+	TagExtensible = 0xFFFE
+	ExtensibleLen = 22
+)
+
+// SubFormatTail is what follows the format tag in the SubFormat GUID of every
+// format that has a tag.
+const SubFormatTail = "\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x71"
+
+// SubFormat reads the format tag a WAVEFORMATEXTENSIBLE names out of the bytes
+// behind its fixed header. ok is false where they are short, or the GUID is
+// none a format tag spells.
+func SubFormat(extra []byte) (tag uint16, ok bool) {
+	if len(extra) < ExtensibleLen || string(extra[8:ExtensibleLen]) != SubFormatTail {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint16(extra[6:]), true
+}
 
 // adpcmBits is what both ADPCM families store a sample in, and the only
 // value their headers' wBitsPerSample field can mean.
@@ -83,6 +107,15 @@ func Parse(b []byte) (Ex, bool) {
 		ex.Extra = b[headerLen+2 : headerLen+2+min(n, len(b)-headerLen-2)]
 	}
 	return ex, true
+}
+
+// Format is the format tag of the stream ex describes: where ex is a
+// WAVEFORMATEXTENSIBLE, the one it names.
+func (ex Ex) Format() uint16 {
+	if tag, ok := SubFormat(ex.Extra); ok && ex.Tag == TagExtensible {
+		return tag
+	}
+	return ex.Tag
 }
 
 // Finding is something a parse noticed and could not act on alone: the

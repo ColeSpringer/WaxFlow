@@ -7,6 +7,7 @@ import (
 	"github.com/colespringer/waxflow/codec/wmalossless"
 	"github.com/colespringer/waxflow/codec/wmapro"
 	"github.com/colespringer/waxflow/codec/wmavoice"
+	"github.com/colespringer/waxflow/container/internal/waveformat"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -35,6 +36,10 @@ const waveFormatLen = 18
 // type-specific data. A cbSize larger than the bytes present is tolerated by
 // clamping: writers have been known to overstate it, and the fixed fields are
 // what select the codec.
+//
+// A WAVEFORMATEXTENSIBLE is restated as the WAVEFORMATEX of the format it
+// names, which is what the codecs parse: ffmpeg writes a stream copy of more
+// than two channels or over 48 kHz as one, the codec's own bytes behind it.
 func parseWaveFormat(b []byte) (waveFormat, bool) {
 	if len(b) < waveFormatLen {
 		return waveFormat{}, false
@@ -53,6 +58,13 @@ func parseWaveFormat(b []byte) (waveFormat, bool) {
 	// stream.
 	w.raw = append([]byte(nil), b[:waveFormatLen+cb]...)
 	w.extra = w.raw[waveFormatLen:]
+	if tag, ok := waveformat.SubFormat(w.extra); ok && w.tag == waveformat.TagExtensible {
+		w.tag = tag
+		w.raw = append(w.raw[:waveFormatLen], w.extra[waveformat.ExtensibleLen:]...)
+		w.extra = w.raw[waveFormatLen:]
+		le.PutUint16(w.raw, tag)
+		le.PutUint16(w.raw[waveFormatLen-2:], uint16(len(w.extra)))
+	}
 	return w, true
 }
 

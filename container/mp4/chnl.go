@@ -1,6 +1,7 @@
 package mp4
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/colespringer/waxflow/audio"
@@ -224,6 +225,42 @@ func readChnl(payload []byte, channels int) boxLayout {
 		spk = append(spk, s)
 	}
 	return boxLayout{positions: wavePositions(spk)}
+}
+
+// cicpOf is the OutputChannelPosition a FLAC entry's box gives each WAVE
+// position, in mask bit order, each as ffmpeg reads it. The side pair is Ls and
+// Rs, as in ISO's own 7.1: ffmpeg folds Lss and Rss into nothing.
+var cicpOf = [...]byte{0, 1, 2, 3, 8, 9, 6, 7, 10, 4, 5, 25, 17, 19, 18, 20, 22, 21}
+
+// speakersBox is the chnl box that names the speakers of layout, one for each
+// channel in mask bit order.
+func speakersBox(layout audio.ChannelMask) []byte {
+	body := []byte{chnlChannelStructured, 0} // no ChannelConfiguration: positions follow
+	for bit, pos := range cicpOf {
+		if layout&(1<<bit) != 0 {
+			body = append(body, pos)
+		}
+	}
+	return makeFullBox("chnl", 0, 0, body)
+}
+
+// boxSpeakers is speakersBox's inverse, 0 for a box it does not write. FLAC
+// codes its channels in mask bit order alone, so a lone Ls and Rs are the side
+// pair here, where readChnl's placement by angle makes them the back one.
+func boxSpeakers(payload []byte, channels int) audio.ChannelMask {
+	version, _, rest, ok := fullBox(payload)
+	if !ok || version != 0 || len(rest) != 2+channels || rest[0] != chnlChannelStructured || rest[1] != 0 {
+		return 0
+	}
+	var layout audio.ChannelMask
+	for _, pos := range rest[2:] {
+		bit := bytes.IndexByte(cicpOf[:], pos)
+		if bit < 0 || layout>>bit != 0 {
+			return 0
+		}
+		layout |= 1 << bit
+	}
+	return layout
 }
 
 // audioMask reads a chan bitmap, whose bits are WAVE's bit for bit.

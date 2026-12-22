@@ -651,8 +651,8 @@ type ConcatOptions struct {
 	// Set it from Engine.TimelineChannels. ConcatTrack refuses a negative count
 	// with CodeInvalidRequest, and with CodeUnsupportedFormat a count with no
 	// layout convention, a member whose positions have no place in the target
-	// (7.1 into 5.1), and a member at the count whose layout is not the
-	// conventional one.
+	// (7.1 into 5.1), and members at the count laid out for other speakers than
+	// each other's.
 	Channels int
 }
 
@@ -661,13 +661,54 @@ type ConcatOptions struct {
 // every seam allocates and drops 16 MiB.
 const maxCrossfadeBytes = 16 << 20
 
-// concatLayout is the one walk ConcatTrack, Concat, ConcatBoundaries and
-// CrossfadeSamples read a timeline's shape from: the envelope, each member's
-// normalized length (lens), the starts, the total, and every refusal. starts
-// has len(tracks)+1 entries: starts[i] is member i's first sample and the
-// last is the total. Under a crossfade of X, starts[i+1]-starts[i] is
-// lens[i]-X, while member i still occupies lens[i] samples.
+// concatLayout is the timeline ConcatTrack and Concat build: concatShape's, with
+// a place in it for every member's speakers.
 func concatLayout(tracks []container.Track, opts ConcatOptions) (env audio.Format, lens, starts []int64, total int64, err error) {
+	if env, lens, starts, total, err = concatShape(tracks, opts); err == nil {
+		err = concatSpeakers(tracks, env)
+	}
+	if err != nil {
+		return audio.Format{}, nil, nil, 0, err
+	}
+	return env, lens, starts, total, nil
+}
+
+// concatSpeakers refuses a member with speakers env has no place for. One at
+// the envelope's count runs no mix, so its layout must be the envelope's.
+func concatSpeakers(tracks []container.Track, env audio.Format) error {
+	for i, t := range tracks {
+		// Resolved with dsp.NewChain's zero-mask fallback, so both rules read
+		// the same layout for a member that declares none.
+		layout := t.Fmt.Layout
+		if layout == 0 {
+			layout = audio.DefaultLayout(t.Fmt.Channels)
+		}
+		if t.Fmt.Channels == env.Channels {
+			if layout != env.Layout {
+				return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf(
+					"waxflow: timeline member %d lays its %d channels out as %v, and one before it as %v; "+
+						"a timeline normalizes channel counts, not speaker assignments",
+					i, t.Fmt.Channels, layout, env.Layout))
+			}
+			continue
+		}
+		if _, err := mix.For(layout, env.Layout); err != nil {
+			return waxerr.Wrap(waxerr.CodeUnsupportedFormat,
+				fmt.Sprintf("waxflow: timeline member %d cannot be mixed into the %d-channel envelope",
+					i, env.Channels), err)
+		}
+	}
+	return nil
+}
+
+// concatShape is the one walk every timeline question reads its shape from: the
+// envelope, each member's normalized length (lens), the starts, the total, and
+// every refusal but concatSpeakers', which turns on the width of the output and
+// moves none of these. starts has len(tracks)+1 entries: starts[i] is member
+// i's first sample and the last is the total. Under a crossfade of X,
+// starts[i+1]-starts[i] is lens[i]-X, while member i still occupies lens[i]
+// samples.
+func concatShape(tracks []container.Track, opts ConcatOptions) (env audio.Format, lens, starts []int64, total int64, err error) {
 	if len(tracks) == 0 {
 		return audio.Format{}, nil, nil, 0, waxerr.New(waxerr.CodeInvalidRequest,
 			"waxflow: a timeline needs at least one member")
@@ -717,29 +758,10 @@ func concatLayout(tracks []container.Track, opts ConcatOptions) (env audio.Forma
 		env.Channels = opts.Channels
 	}
 	env.Layout = audio.DefaultLayout(env.Channels)
-
-	// A member at the envelope's count runs no mix, so its layout must already
-	// be the envelope's; every other must mix into it.
-	for i, t := range tracks {
-		// Resolved with dsp.NewChain's zero-mask fallback, so both rules read
-		// the same layout for a member that declares none.
-		layout := t.Fmt.Layout
-		if layout == 0 {
-			layout = audio.DefaultLayout(t.Fmt.Channels)
-		}
-		if t.Fmt.Channels == env.Channels {
-			if layout != env.Layout {
-				return audio.Format{}, nil, nil, 0, waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf(
-					"waxflow: timeline member %d lays its %d channels out as %v, not the conventional %v; "+
-						"a timeline normalizes channel counts, not speaker assignments",
-					i, t.Fmt.Channels, layout, env.Layout))
-			}
-			continue
-		}
-		if _, err := mix.For(layout, env.Layout); err != nil {
-			return audio.Format{}, nil, nil, 0, waxerr.Wrap(waxerr.CodeUnsupportedFormat,
-				fmt.Sprintf("waxflow: timeline member %d cannot be mixed into the %d-channel envelope",
-					i, env.Channels), err)
+	for _, t := range tracks {
+		if t.Fmt.Channels == env.Channels && t.Fmt.Layout != 0 {
+			env.Layout = t.Fmt.Layout // the members' own
+			break
 		}
 	}
 
@@ -766,13 +788,14 @@ func concatLayout(tracks []container.Track, opts ConcatOptions) (env audio.Forma
 
 // ConcatTrack is the synthetic track a Concat of these members presents:
 // PCM in the envelope format (the highest rate, the most channels or
-// opts.Channels, the deepest bit depth, float if any member is float), the
-// summed normalized length less one Crossfade per seam, exact, and no trims.
-// It is a pure function of the headers, so a plan and a run agree.
-// It refuses an empty list and a member whose length is unknown
-// or advisory (see ConcatSource.Track) with CodeInvalidRequest; an invalid
-// member format, and a member layout the envelope cannot take, with
-// CodeUnsupportedFormat; and what ConcatOptions lists. The track carries no
+// opts.Channels, laid out as the members of that count are, the deepest bit
+// depth, float if any member is float), the summed normalized length less one
+// Crossfade per seam, exact, and no trims. It is a pure function of the
+// headers, so a plan and a run agree. It refuses an empty list and a member
+// whose length is unknown or advisory (see ConcatSource.Track) with
+// CodeInvalidRequest; an invalid member format, and a member layout the
+// envelope cannot take, with CodeUnsupportedFormat; and what ConcatOptions
+// lists. The track carries no
 // mark of a timeline, so a plan built from it alone will not refuse a
 // conversion across a seam; the run does, off the Media. Ask
 // Engine.TimelineChannels for the width first.
@@ -809,11 +832,13 @@ type MemberBoundary struct {
 }
 
 // ConcatBoundaries reports each member's MemberBoundary and the envelope
-// format they are measured on, from the headers alone. It reads the layout
+// format they are measured on, from the headers alone. It reads the shape
 // ConcatTrack and Concat read, so a boundary is where the run plays the
-// member; under a crossfade the boundaries overlap.
+// member; under a crossfade the boundaries overlap. Members whose speakers do
+// not join at the envelope's width, which ConcatTrack refuses, are measured:
+// they do at one that folds them (Engine.TimelineChannels).
 func ConcatBoundaries(tracks []container.Track, opts ConcatOptions) ([]MemberBoundary, audio.Format, error) {
-	env, lens, starts, _, err := concatLayout(tracks, opts)
+	env, lens, starts, _, err := concatShape(tracks, opts)
 	if err != nil {
 		return nil, audio.Format{}, err
 	}
@@ -847,13 +872,14 @@ func mixedWidthConversion(members []container.Track, env audio.Format, channels 
 // formats, so a plan and a run convert one signed number alike. A
 // non-positive or NaN seconds is 0, without reading tracks. A value too large
 // clamps to math.MaxInt64, which ConcatTrack then refuses; the bounds are
-// its to enforce. A layout error is returned as it is.
+// its to enforce. A refusal of the members (ConcatBoundaries') is returned as
+// it is.
 func CrossfadeSamples(tracks []container.Track, seconds float64) (int64, error) {
 	if !(seconds > 0) {
 		// False for <=0 and for NaN.
 		return 0, nil
 	}
-	env, _, _, _, err := concatLayout(tracks, ConcatOptions{})
+	env, _, _, _, err := concatShape(tracks, ConcatOptions{})
 	if err != nil {
 		return 0, err
 	}
@@ -868,26 +894,31 @@ func CrossfadeSamples(tracks []container.Track, seconds float64) (int64, error) 
 // it is transcoded with opts: the count for ConcatOptions.Channels, or 0 to
 // leave that zero. The engine answers because the width is a fact about the
 // output row. It is nonzero only when the delivered count differs from the
-// envelope's and some member's does too (mixedWidthConversion), so a queue
-// without the defect keeps its chain and its cache keys. A member
+// envelope's and either some member's does too (mixedWidthConversion) or no
+// envelope has a place for every member's speakers, so a queue without the
+// defect keeps its chain and its cache keys. A member
 // chain whose links differ in width that the timeline at that width would
 // convert at all is refused, as its plans and run refuse it
 // (convertedChainMember). It logs nothing; the run announces the fold. A plan
 // error is returned as it is.
 func (e *Engine) TimelineChannels(tracks []container.Track, opts TranscodeOptions) (int, error) {
-	env, err := ConcatTrack(tracks, ConcatOptions{})
+	env, _, _, total, err := concatShape(tracks, ConcatOptions{})
 	if err != nil {
 		return 0, err
 	}
-	plan, err := e.PlanTranscode(env, opts)
+	plan, err := e.PlanTranscode(concatSynthetic(env, total), opts)
 	if err != nil {
 		return 0, err
+	}
+	apart := concatSpeakers(tracks, env)
+	if apart != nil && plan.Format.Channels == env.Channels {
+		return 0, apart
 	}
 	width := 0
-	if mixedWidthConversion(tracks, env.Fmt, plan.Format.Channels) {
+	if apart != nil || mixedWidthConversion(tracks, env, plan.Format.Channels) {
 		width = plan.Format.Channels
 	}
-	built := env.Fmt.Channels
+	built := env.Channels
 	if width != 0 {
 		built = width
 	}
@@ -1092,6 +1123,7 @@ func concatSpec(env audio.Format, opts ConcatOptions) dsp.ChainSpec {
 	spec := dsp.ChainSpec{
 		Rate:     env.Rate,
 		Channels: env.Channels,
+		Layout:   env.Layout,
 		Profile:  opts.Profile,
 		Shaping:  dither.TPDF,
 	}

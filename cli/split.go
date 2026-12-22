@@ -240,7 +240,7 @@ data track occupies part of the file the split says what it skipped.`,
 				sp.mapper = splitMapper(sp.mapper)
 			}
 			if !noTags {
-				sp.readMeta(cmd, info.Tags)
+				sp.readMeta(cmd, info.Tags, plan.Format.Channels != track.Fmt.Channels)
 			}
 
 			for _, p := range pieces {
@@ -557,10 +557,11 @@ type splitter struct {
 
 // readMeta reads the album's metadata off the source, once for the whole
 // split: the source's tags over the container's, without ReplayGain or the
-// rip's timeline, and its front cover. Metadata is best-effort, so an
-// unreadable one leaves the pieces untagged rather than failing the split.
-func (s *splitter) readMeta(cmd *cobra.Command, containerTags map[string][]string) {
-	s.album = tofile.ReadAlbum(cmd.Context(), s.mapper, s.src, s.hint, containerTags, s.outFormat, s.container, func(n tofile.Note) {
+// rip's timeline, and its front cover. remixed says the pieces' channels are
+// not the source's. Metadata is best-effort, so an unreadable one leaves the
+// pieces untagged rather than failing the split.
+func (s *splitter) readMeta(cmd *cobra.Command, containerTags map[string][]string, remixed bool) {
+	s.album = tofile.ReadAlbum(cmd.Context(), s.mapper, s.src, s.hint, containerTags, remixed, s.outFormat, s.container, func(n tofile.Note) {
 		if !logMetaNote(s.log, n) && n.Kind == tofile.NoteTagTooLarge {
 			s.log.Warn("tag too large for the output, not embedded", "key", n.Key)
 		}

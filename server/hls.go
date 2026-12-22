@@ -432,11 +432,11 @@ func hlsDuration(desc hls.Descriptor, tracks []container.Track, copts waxflow.Co
 		}
 		return DurationSeconds(track.Samples, track.Fmt.Rate), nil
 	}
-	env, err := waxflow.ConcatTrack(tracks, copts)
+	boundaries, env, err := waxflow.ConcatBoundaries(tracks, copts)
 	if err != nil {
 		return 0, err
 	}
-	return DurationSeconds(env.Samples, env.Fmt.Rate), nil
+	return timelineSeconds(boundaries, env.Rate), nil
 }
 
 // hlsRef is the source reference a variant's cache metadata records, for a

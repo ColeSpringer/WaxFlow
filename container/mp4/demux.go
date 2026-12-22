@@ -32,7 +32,7 @@ var (
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by every MP4 track. Bump it for a change that makes the demuxer deliver
 // other samples, tags or chapters for a file that has not changed.
-const DemuxerVersion = "mp4-demux-6"
+const DemuxerVersion = "mp4-demux-7"
 
 // Chapter is one parsed chapter marker, timed in the movie timeline. It
 // aliases the container-level type so demuxer chapters feed muxer options
@@ -50,7 +50,7 @@ type Demuxer struct {
 	sel      *track // the selected audio track's parsed detail
 	brands   []string
 	chapters []Chapter
-	tags     map[string][]string // the movie's tags, canonical keys
+	stores   tagStores // the movie's tags and its sound track's, canonical keys
 	log      diag.Log
 
 	movieTimescale int64  // mvhd timescale (ticks per second)
@@ -396,6 +396,8 @@ func (d *Demuxer) selectAudio(tracks []*track) error {
 		return unsupported("no audio track")
 	}
 	d.sel = sel
+	d.readTrackTags(sel.udta)
+	sel.udta = nil // the moov it is a slice of goes with the open
 	if sel.implicitHE {
 		d.probeImplicitHE(sel)
 	}
@@ -550,7 +552,12 @@ func (d *Demuxer) Chapters() []Chapter { return d.chapters }
 // Tags returns the movie's tags, nil when the file carries none. The map is
 // the demuxer's own and must not be mutated; format.Info hands it on to
 // read-only consumers.
-func (d *Demuxer) Tags() map[string][]string { return d.tags }
+func (d *Demuxer) Tags() map[string][]string {
+	if len(d.stores.tags) == 0 {
+		return nil
+	}
+	return d.stores.tags
+}
 
 // Brands returns the ftyp brands, for diagnostics.
 func (d *Demuxer) Brands() []string { return d.brands }

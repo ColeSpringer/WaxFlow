@@ -17,6 +17,7 @@ import (
 
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/dsp/gain"
 	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/internal/meta"
 	"github.com/colespringer/waxflow/internal/testutil"
@@ -288,14 +289,20 @@ func TestAFailedPostPassIsANote(t *testing.T) {
 	}
 }
 
-// TestTheSourcesEncodingTagsStayBehind: every file output is a fresh encode,
-// so the source's encoder stamp and mp3gain's record of its frames would be
-// false on it. Neither door may carry them: the tags the muxer embeds, nor
-// the set the post-pass writes. What still describes the audio is carried:
-// who encoded the source, its coding history and its fingerprint.
-func TestTheSourcesEncodingTagsStayBehind(t *testing.T) {
-	kept := []string{"TITLE", "ENCODEDBY", "ENCODING_HISTORY", "ACOUSTID_FINGERPRINT"}
-	left := []string{"ENCODER", "MP3GAIN_UNDO", "MP3GAIN_MINMAX", "MP3GAIN_ALBUM_MINMAX"}
+// TestTheSourcesFileStampsStayBehind: every file output is a fresh encode, so
+// what tools wrote about the source file would be false on it: its encoder and
+// how that was run, mp3gain's record of its frames, the length its ID3 tag
+// states, the container it was converted from. Neither door may carry them:
+// the tags the muxer embeds, nor the set the post-pass writes. What still
+// describes the audio is carried: who encoded the source, its coding history,
+// its fingerprint, and, the audio unchanged, its loudness and speakers.
+func TestTheSourcesFileStampsStayBehind(t *testing.T) {
+	kept := []string{"TITLE", "ENCODEDBY", "ENCODING_HISTORY", "ACOUSTID_FINGERPRINT", "SOURCE_ID", "SOURCEMEDIA",
+		"REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_REFERENCE_LOUDNESS", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"}
+	left := []string{"ENCODER", "ENCODER_OPTIONS", "ENCODER SETTINGS", "ENCODER_SETTINGS", "ENCODERSETTINGS", "MP3GAIN_UNDO", "MP3GAIN_MINMAX", "MP3GAIN_ALBUM_MINMAX", "TLEN",
+		"ITUNSMPB", "ITUNNORM", "ENCODING PARAMS", "MAJOR_BRAND", "MINOR_VERSION", "COMPATIBLE_BRANDS", "HANDLER_NAME", "VENDOR_ID",
+		"COM.ANDROID.VERSION", "MEDIAFOUNDATIONVERSION", "ISVBR", "WMFSDKVERSION", "WM/WMADRCPEAKREFERENCE",
+		"BPS", "DURATION-ENG", "NUMBER_OF_FRAMES", "SOURCE_ID-ENG", "_STATISTICS_WRITING_APP"}
 	stamped := func() *meta.Info {
 		tags := map[string][]string{}
 		for _, k := range slices.Concat(kept, left) {
@@ -304,19 +311,6 @@ func TestTheSourcesEncodingTagsStayBehind(t *testing.T) {
 		return &meta.Info{Tags: tags}
 	}
 	wav := testutil.PkgFile("..", "..", "testdata", "sine-s16.wav")
-	check := func(t *testing.T, where string, tags map[string][]string) {
-		t.Helper()
-		for _, k := range kept {
-			if !slices.Equal(tags[k], []string{"v"}) {
-				t.Errorf("%s: %s = %q, want it carried", where, k, tags[k])
-			}
-		}
-		for _, k := range left {
-			if v, ok := tags[k]; ok {
-				t.Errorf("%s: %s = %q, want it left behind", where, k, v)
-			}
-		}
-	}
 	t.Run("the post-pass", func(t *testing.T) {
 		req := request(t, wav, waxflow.TranscodeOptions{Format: "flac"})
 		m := &fakeMapper{info: stamped()}
@@ -327,7 +321,7 @@ func TestTheSourcesEncodingTagsStayBehind(t *testing.T) {
 		if m.applied == nil {
 			t.Fatal("no post-pass ran, so this cell covers nothing")
 		}
-		check(t, "the set the post-pass was handed", m.applied.Tags)
+		checkTags(t, "the set the post-pass was handed", m.applied.Tags, kept, left)
 		if _, ok := m.info.Tags["ENCODER"]; !ok {
 			t.Error("the mapper's own Info was edited in place")
 		}
@@ -338,8 +332,59 @@ func TestTheSourcesEncodingTagsStayBehind(t *testing.T) {
 		if _, err := Run(context.Background(), req); err != nil {
 			t.Fatal(err)
 		}
-		check(t, "the tags the muxer embedded", probeOutput(t, req.Path).Tags)
+		checkTags(t, "the tags the muxer embedded", probeOutput(t, req.Path).Tags, kept, left)
 	})
+}
+
+// checkTags holds tags to a "v" of each key kept and nothing of those left.
+func checkTags(t *testing.T, where string, tags map[string][]string, kept, left []string) {
+	t.Helper()
+	for _, k := range kept {
+		if !slices.Equal(tags[k], []string{"v"}) {
+			t.Errorf("%s: %s = %q, want it carried", where, k, tags[k])
+		}
+	}
+	for _, k := range left {
+		if v, ok := tags[k]; ok {
+			t.Errorf("%s: %s = %q, want it left behind", where, k, v)
+		}
+	}
+}
+
+// TestTagsOfChangedAudioStayBehind: the source's ReplayGain is false once the
+// output's level is another, whatever moved it, and the speakers FLAC names
+// for its channels once those are others. Measured on real files, a dynamics
+// preset moved the loudness 6 dB, a 5.1 downmix 4 and mono as stereo 3.
+func TestTagsOfChangedAudioStayBehind(t *testing.T) {
+	gains := []string{"REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_PEAK", "REPLAYGAIN_REFERENCE_LOUDNESS", "R128_TRACK_GAIN"}
+	mask := []string{"WAVEFORMATEXTENSIBLE_CHANNEL_MASK"}
+	for _, tc := range []struct {
+		name, src  string
+		opts       waxflow.TranscodeOptions
+		kept, left []string
+	}{
+		{"nothing changed", "sine-s16.wav", waxflow.TranscodeOptions{}, slices.Concat(gains, mask), nil},
+		{"another rate", "sine-s16.wav", waxflow.TranscodeOptions{Rate: 48000}, slices.Concat(gains, mask), nil},
+		{"gain", "sine-s16.wav", waxflow.TranscodeOptions{GainDB: -3}, mask, gains},
+		{"dynamics", "sine-s16.wav", waxflow.TranscodeOptions{Dynamics: gain.PresetVoice}, mask, gains},
+		{"a downmix", "sine-5_1-s16.wav", waxflow.TranscodeOptions{Channels: 2}, nil, slices.Concat(gains, mask)},
+		{"mono as stereo", "sine-mono-s16.flac", waxflow.TranscodeOptions{Channels: 2}, nil, slices.Concat(gains, mask)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Format = "flac"
+			req := request(t, testutil.PkgFile("..", "..", "testdata", tc.src), tc.opts)
+			tags := map[string][]string{"TITLE": {"v"}}
+			for _, k := range slices.Concat(gains, mask) {
+				tags[k] = []string{"v"}
+			}
+			m := &fakeMapper{info: &meta.Info{Tags: tags}}
+			req.Mapper = m
+			if _, err := Run(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			checkTags(t, "the output", m.applied.Tags, append(tc.kept, "TITLE"), tc.left)
+		})
+	}
 }
 
 // TestUnwritableSourceTextIsRepairedOnceForBothDoors: a NUL or invalid UTF-8

@@ -8,10 +8,12 @@ import (
 	"io"
 	"math"
 
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/diag"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
 	"github.com/colespringer/waxflow/waxerr"
@@ -48,7 +50,7 @@ const (
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "flacn-demux-3"
+const DemuxerVersion = "flacn-demux-4"
 
 // Metadata block types (RFC 9639 section 8).
 const (
@@ -183,6 +185,7 @@ func (d *Demuxer) parse() error {
 	var (
 		siRaw   []byte
 		haveSI  bool
+		layout  audio.ChannelMask // what the comments name, 0 for none read
 		off     = int64(4)
 		last    = false
 		blockNo = 0
@@ -230,6 +233,15 @@ func (d *Demuxer) parse() error {
 			if err := d.parseSeekTable(off+4, length); err != nil {
 				return err
 			}
+		case flacmask.CommentBlock:
+			if !haveSI || d.si.Channels <= 2 {
+				break
+			}
+			comment := make([]byte, length)
+			if err := container.ReadFull(d.src, comment, off+4); err != nil {
+				return container.ShortRead("flac: reading the comments", err)
+			}
+			layout = flacmask.Layout(comment, d.si.Channels)
 		case blockInvalid:
 			return malformed("forbidden metadata block type 127")
 		}
@@ -242,6 +254,9 @@ func (d *Demuxer) parse() error {
 	d.firstFrame = off
 
 	f := d.si.PCMFormat()
+	if layout != 0 {
+		f.Layout = layout
+	}
 	if err := f.Valid(); err != nil {
 		return container.UnusableFormat("flac", f, err)
 	}

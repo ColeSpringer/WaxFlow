@@ -445,9 +445,11 @@ func TestPCMInMP4LayoutAgreesWithFFprobe(t *testing.T) {
 func ffprobeLayout(t *testing.T, s string) audio.ChannelMask {
 	t.Helper()
 	named := map[string]string{
+		"2.1":       "FL+FR+LFE",
 		"4.0":       "FL+FR+FC+BC",
 		"5.1":       "FL+FR+FC+LFE+BL+BR",
 		"5.1(side)": "FL+FR+FC+LFE+SL+SR",
+		"7.0":       "FL+FR+FC+BL+BR+SL+SR",
 		"7.1":       "FL+FR+FC+LFE+BL+BR+SL+SR",
 	}
 	list, ok := named[s]

@@ -9,6 +9,7 @@ import (
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/codec/opus"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -328,7 +329,9 @@ func opusSampleEntry(t container.Track) ([]byte, error) {
 
 // flacSampleEntry wraps the STREAMINFO block in an 'fLaC' entry with a
 // 'dfLa' box (FLAC-in-ISOBMFF): version+flags, then the STREAMINFO as a
-// complete metadata block, header included and marked last.
+// complete metadata block, header included and marked last. Speakers other than
+// the ones FLAC assigns to the count go in a chnl box behind it, which ffmpeg
+// reads where it passes over a comment block in dfLa.
 func flacSampleEntry(t container.Track) ([]byte, error) {
 	si, err := flac.ParseStreamInfo(t.CodecConfig)
 	if err != nil {
@@ -345,6 +348,9 @@ func flacSampleEntry(t container.Track) ([]byte, error) {
 	dfla := makeFullBox("dfLa", 0, 0,
 		[]byte{0x80, 0, 0, flac.StreamInfoLen}, // last-block flag, type STREAMINFO, 24-bit length
 		t.CodecConfig)
+	if !flacmask.Own(t.Fmt) {
+		dfla = append(dfla, speakersBox(t.Fmt.Layout)...)
+	}
 	h := sampleEntryHeader{channels: si.Channels, depth: si.Bits, rate16: flacRate16(si.Rate)}
 	return audioSampleEntry("fLaC", h, dfla), nil
 }

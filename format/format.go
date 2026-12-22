@@ -597,6 +597,8 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 // alone, in bytes nothing vouches for, is a guess. A checksummed stream the
 // sniff matched that then does not open is looked for again behind its first
 // bytes, as a stream behind a broken copy of its own first page.
+// An archive is refused by name: the stream found in one is a member's
+// (packing).
 //
 // Two limits are known. A magic right where the tags end takes its row,
 // whatever follows it. And a frame stream shorter than chainFrames behind the
@@ -701,6 +703,11 @@ func openingsAt(src container.Source, base int64, lead []container.Warning, hint
 		if drivers[i].match(head) {
 			found = &drivers[i]
 			break
+		}
+	}
+	if base == 0 && (found == nil || found.loose) {
+		if name := packing(head); name != "" {
+			return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: the input is "+name+", not an audio file")
 		}
 	}
 	// limit is how far in a confirmed start may lie: anywhere in the scan

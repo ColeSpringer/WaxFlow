@@ -25,6 +25,7 @@ import (
 
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec/pcm"
+	"github.com/colespringer/waxflow/container/internal/waveformat"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -50,17 +51,13 @@ const (
 	tagMuLaw      = 0x0007
 	tagIMAADPCM   = 0x0011
 	tagMP3        = 0x0055
-	tagExtensible = 0xFFFE
+	tagExtensible = waveformat.TagExtensible
 )
 
 // mpegLayer3Extra is the cbSize region MPEGLAYER3WAVEFORMAT adds to a
 // WAVEFORMATEX: wID(2) fdwFlags(4) nBlockSize(2) nFramesPerBlock(2)
 // nCodecDelay(2).
 const mpegLayer3Extra = 12
-
-// guidTail is the constant remainder of the EXTENSIBLE SubFormat GUID
-// after the leading 16-bit format tag.
-var guidTail = [14]byte{0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}
 
 // size32Unknown is the streaming placeholder in 32-bit size fields, and
 // also RIFF's hard size ceiling.

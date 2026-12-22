@@ -9,14 +9,15 @@ import (
 	"github.com/colespringer/waxflow/container/internal/trailer"
 )
 
-// The tag reader. A movie keeps tags in up to three stores: the item list of
-// moov.udta.meta, classic QuickTime text atoms directly under moov.udta, and
-// the item list of a meta directly under moov, as Apple's recorders write
-// it. An item list is keyed by four-character atom names, or through a keys
-// index when the meta's handler is mdta. Each store is read on its own and a
-// key takes its values from the first store that holds it, so a value two
-// stores repeat is read once. Of duplicate udta, meta and ilst boxes the
-// first is the one read.
+// The tag reader. A movie keeps tags in up to four stores: the item list of
+// moov.udta.meta, classic QuickTime text atoms directly under moov.udta, the
+// item list of a meta directly under moov, as Apple's recorders write it, and
+// the item list in the sound track's own udta, where GStreamer's mp4mux and
+// qtmux put a file's tags. An item list is keyed by four-character atom names,
+// or through a keys index when the meta's handler is mdta. Each store is read
+// on its own and a key takes its values from the first store that holds it, so
+// a value two stores repeat is read once. Of duplicate udta, meta and ilst
+// boxes the first is the one read.
 //
 // Tolerance is the parseUdta contract: an item that does not parse is
 // skipped, never an error, since none of it gates playback. An empty value
@@ -63,6 +64,32 @@ type tagItem struct {
 	vals []tagValue
 }
 
+// tagStores is the tags of the stores read so far, in the order they are read.
+type tagStores struct {
+	tags map[string][]string
+	held map[string]bool // the keys they hold, one whose value is empty too
+}
+
+// add takes from a store the values of the keys nothing read so far holds.
+// Merging a later store into a key would fold a disagreement into a
+// multi-value. The NULs some writers terminate a value with are not part of
+// it, and an empty value is none: both are settled here, behind every rule
+// that splits or compares values as the file has them, which is how the tag
+// library sees them.
+func (s *tagStores) add(store []tagValue) {
+	if s.held == nil {
+		s.tags, s.held = map[string][]string{}, map[string]bool{}
+	}
+	for _, v := range store {
+		if value := strings.TrimRight(v.value, "\x00"); value != "" && !s.held[v.key] {
+			s.tags[v.key] = append(s.tags[v.key], value)
+		}
+	}
+	for _, v := range store {
+		s.held[v.key] = true
+	}
+}
+
 // readMovieTags reads the movie's tags from its first udta and the first
 // meta directly under moov, and the gapless descriptor of that meta when no
 // udta stated one.
@@ -78,44 +105,25 @@ func (d *Demuxer) readMovieTags(udta, meta []byte) {
 	if meta != nil {
 		moovItems, moovList = readMetaItems(meta)
 	}
-	var vals []tagValue
-	held := map[string]bool{}
-	// promote adds the values of the keys nothing read so far holds. Merging
-	// a later store into a key would fold a disagreement into a multi-value.
-	promote := func(from []tagValue) {
-		for _, v := range from {
-			if !held[v.key] {
-				vals = append(vals, v)
-			}
-		}
-		for _, v := range from {
-			held[v.key] = true
-		}
-	}
 	switch {
 	case udtaList:
-		promote(readItems(udtaItems))
-		promote(udtaTexts(udta))
-		promote(readItems(moovItems))
+		d.stores.add(readItems(udtaItems))
+		d.stores.add(udtaTexts(udta))
+		d.stores.add(readItems(moovItems))
 	case moovList:
-		promote(readItems(moovItems))
-		promote(udtaTexts(udta))
+		d.stores.add(readItems(moovItems))
+		d.stores.add(udtaTexts(udta))
 	default:
-		promote(udtaTexts(udta))
+		d.stores.add(udtaTexts(udta))
 	}
-	// The NULs some writers terminate a value with are not part of it, and
-	// an empty value is none. Both are settled here, on what is stored: every
-	// rule above that splits or compares values saw them as the file has
-	// them, which is how the tag library sees them.
-	for _, v := range vals {
-		value := strings.TrimRight(v.value, "\x00")
-		if value == "" {
-			continue
-		}
-		if d.tags == nil {
-			d.tags = make(map[string][]string)
-		}
-		d.tags[v.key] = append(d.tags[v.key], value)
+}
+
+// readTrackTags adds the tags in the udta of the sound track chosen, behind
+// the movie's.
+func (d *Demuxer) readTrackTags(udta []byte) {
+	if m := firstChild(udta, "meta"); m != nil {
+		items, _ := readMetaItems(m)
+		d.stores.add(readItems(items))
 	}
 }
 

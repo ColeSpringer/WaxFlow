@@ -109,6 +109,10 @@ type track struct {
 	// external says the track's samples are in another file, as the dref of
 	// the minf holds it, of the stbl that last set its codec or sample table.
 	external bool
+
+	// udta is the track's own user data, its first, until the track to play is
+	// chosen and its tags read.
+	udta []byte
 }
 
 // addNote records a limitation of this track, which selectAudio emits only if
@@ -255,6 +259,10 @@ func (d *Demuxer) parseTrak(t *track, body []byte, depth int) error {
 			})
 		case "tref":
 			parseTref(t, payload)
+		case "udta":
+			if t.udta == nil {
+				t.udta = payload
+			}
 		case "mdia":
 			t.onTextPath, t.sawMdia = !t.sawMdia, true
 			return d.parseMdia(t, payload, depth+1)

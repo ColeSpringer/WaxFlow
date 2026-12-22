@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1778,6 +1779,62 @@ func TestLoudnessAnalyzeNonMP4OmitsPlaceholders(t *testing.T) {
 	}
 	if bytes.Contains(raw, []byte("REPLAYGAIN")) {
 		t.Fatal("non-MP4 output embeds ReplayGain placeholders with no post-pass to patch them")
+	}
+}
+
+// taggingMapper reads tags from every source and keeps what each finished
+// output was tagged with.
+type taggingMapper struct {
+	tags map[string][]string
+
+	mu      sync.Mutex
+	applied []map[string][]string
+}
+
+func (m *taggingMapper) Read(context.Context, container.Source, string, meta.ReadOptions) (*meta.Info, error) {
+	return &meta.Info{Tags: m.tags}, nil
+}
+
+func (m *taggingMapper) Apply(_ context.Context, _ string, info *meta.Info, _ []container.Tag) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applied = append(m.applied, info.Tags)
+	return nil
+}
+
+// TestSplitJobLeavesTheMaskOfADownmix: the speakers ffmpeg and flac name for a
+// 5.1 FLAC's channels are true of pieces of those channels, and false of the
+// stereo a job asks for.
+func TestSplitJobLeavesTheMaskOfADownmix(t *testing.T) {
+	const mask = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"
+	for _, tc := range []struct {
+		channels int
+		held     bool
+	}{{0, true}, {2, false}} {
+		root := t.TempDir()
+		copyFixture(t, root, "sine-5_1-s16.flac")
+		res := openRoots(t, root)
+		m := &taggingMapper{tags: map[string][]string{"ALBUM": {"a"}, mask: {"0x3f"}}}
+		r := openRunner(t, Config{Dir: t.TempDir(), Resolver: res, Meta: m})
+		const ref = "lib/sine-5_1-s16.flac"
+		j, err := r.Create(Request{
+			Type: TypeSplit, Src: ref, SourceID: pinID(t, res, ref),
+			Params: outshape.Params{Format: "flac", FLACLevel: -1, Channels: tc.channels}, Cuts: []int64{2000},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, r, j.ID, StateDone)
+		m.mu.Lock()
+		if len(m.applied) != 2 {
+			t.Fatalf("%d channels: %d pieces tagged, want 2", tc.channels, len(m.applied))
+		}
+		for i, tags := range m.applied {
+			if _, held := tags[mask]; held != tc.held || !slices.Equal(tags["ALBUM"], []string{"a"}) {
+				t.Errorf("%d channels asked for: piece %d is tagged %v; want %s held %v", tc.channels, i, tags, mask, tc.held)
+			}
+		}
+		m.mu.Unlock()
 	}
 }
 

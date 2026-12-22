@@ -142,9 +142,10 @@ func (si StreamInfo) MarshalBinary() ([]byte, error) {
 	return b, nil
 }
 
-// PCMFormat is the pipeline format the decoder emits for this stream.
-// FLAC's channel orders for 1 to 8 channels coincide with the ascending
-// WAVE_FORMAT_EXTENSIBLE bit order, so no reordering happens anywhere.
+// PCMFormat is the pipeline format the decoder emits for this stream, laid out
+// as FLAC assigns its channel count. A container can name other speakers, and
+// either way they come in the ascending WAVE_FORMAT_EXTENSIBLE bit order, so no
+// reordering happens anywhere.
 func (si StreamInfo) PCMFormat() audio.Format {
 	return audio.Format{
 		Rate:     si.Rate,

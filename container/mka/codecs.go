@@ -9,6 +9,7 @@ import (
 	"github.com/colespringer/waxflow/codec/opus"
 	"github.com/colespringer/waxflow/codec/pcm"
 	"github.com/colespringer/waxflow/codec/vorbis"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -141,9 +142,10 @@ func setupVorbis(t *trackEntry) (codecSetup, error) {
 }
 
 // setupFLAC wires a FLAC track: CodecPrivate is the native fLaC header, from
-// which the 34-byte STREAMINFO the decoder needs is extracted.
+// which the 34-byte STREAMINFO the decoder needs is extracted, and the speakers
+// where a comment names them.
 func setupFLAC(t *trackEntry) (codecSetup, error) {
-	si, err := flacStreamInfo(t.codecPriv)
+	si, blocks, err := flacStreamInfo(t.codecPriv)
 	if err != nil {
 		return codecSetup{}, err
 	}
@@ -151,7 +153,15 @@ func setupFLAC(t *trackEntry) (codecSetup, error) {
 	if err != nil {
 		return codecSetup{}, err
 	}
-	return codecSetup{id: codec.FLAC, config: si, fmt: parsed.PCMFormat()}, nil
+	f := parsed.PCMFormat()
+	for len(blocks) >= 4 {
+		n := min(4+(int(blocks[1])<<16|int(blocks[2])<<8|int(blocks[3])), len(blocks))
+		if blocks[0]&0x7F == flacmask.CommentBlock {
+			f.Layout = flacmask.Layout(blocks[4:n], f.Channels)
+		}
+		blocks = blocks[n:]
+	}
+	return codecSetup{id: codec.FLAC, config: si, fmt: f}, nil
 }
 
 // setupAAC wires an AAC-LC track: CodecPrivate is the AudioSpecificConfig the
@@ -282,7 +292,8 @@ func setupPCM(t *trackEntry) (codecSetup, error) {
 }
 
 // flacStreamInfo extracts the 34-byte STREAMINFO body from a Matroska A_FLAC
-// CodecPrivate, as the tag library reads it. The canonical form is a four
+// CodecPrivate, as the tag library reads it, with the metadata blocks behind
+// it. The canonical form is a four
 // byte marker and the STREAMINFO metadata block: the marker's bytes are not
 // checked, as ffmpeg's demuxer leaves them. A bare 34-byte body that does not
 // open with "fLaC" also reads. Two forms the library passes over still read
@@ -290,34 +301,37 @@ func setupPCM(t *trackEntry) (codecSetup, error) {
 // block with no marker. The block with no marker is taken first, by its
 // header (STREAMINFO, length 34): its byte 4 is the minimum block size's high
 // byte, zero under 256, which the marker form would read as its block type.
-func flacStreamInfo(priv []byte) ([]byte, error) {
+func flacStreamInfo(priv []byte) (si, blocks []byte, err error) {
+	at := func(b []byte) ([]byte, []byte, error) {
+		return append([]byte(nil), b[:flac.StreamInfoLen]...), b[flac.StreamInfoLen:], nil
+	}
 	switch {
 	case len(priv) == flac.StreamInfoLen && string(priv[:4]) != "fLaC":
-		return append([]byte(nil), priv...), nil // bare STREAMINFO body
+		return at(priv) // bare STREAMINFO body
 	case len(priv) >= 4+flac.StreamInfoLen && priv[0]&0x7F == 0 && priv[1] == 0 && priv[2] == 0 && priv[3] == flac.StreamInfoLen:
-		return append([]byte(nil), priv[4:4+flac.StreamInfoLen]...), nil // block, no marker
+		return at(priv[4:]) // block, no marker
 	case len(priv) >= 8+flac.StreamInfoLen && priv[4]&0x7F == 0:
-		return append([]byte(nil), priv[8:8+flac.StreamInfoLen]...), nil
+		return at(priv[8:])
 	}
 	b := priv
 	if len(b) >= 4 && string(b[:4]) == "fLaC" {
 		b = b[4:]
 	}
 	if len(b) == flac.StreamInfoLen {
-		return append([]byte(nil), b...), nil // bare STREAMINFO body
+		return at(b) // bare STREAMINFO body
 	}
 	// Metadata block: a 1-byte type/flags header, a 24-bit length, then body.
 	if len(b) < 4 {
-		return nil, malformed("FLAC CodecPrivate of %d bytes too short", len(priv))
+		return nil, nil, malformed("FLAC CodecPrivate of %d bytes too short", len(priv))
 	}
 	if typ := b[0] & 0x7F; typ != 0 {
-		return nil, malformed("FLAC CodecPrivate first block is type %d, want STREAMINFO", typ)
+		return nil, nil, malformed("FLAC CodecPrivate first block is type %d, want STREAMINFO", typ)
 	}
 	length := int(b[1])<<16 | int(b[2])<<8 | int(b[3])
 	if length != flac.StreamInfoLen || 4+length > len(b) {
-		return nil, malformed("FLAC CodecPrivate STREAMINFO length %d", length)
+		return nil, nil, malformed("FLAC CodecPrivate STREAMINFO length %d", length)
 	}
-	return append([]byte(nil), b[4:4+length]...), nil
+	return at(b[4:])
 }
 
 // frameSamples returns one codec frame's output length in samples, in the

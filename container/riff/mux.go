@@ -9,6 +9,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/pcm"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/waveformat"
 	"github.com/colespringer/waxflow/internal/muxseek"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -283,7 +284,7 @@ func (m *Muxer) writeFmt() error {
 			layout = audio.DefaultLayout(m.fmt.Channels)
 		}
 		parts = append(parts,
-			u16(22), u16(uint16(valid)), u32(uint32(layout)), u16(tag), guidTail[:])
+			u16(22), u16(uint16(valid)), u32(uint32(layout)), u16(tag), []byte(waveformat.SubFormatTail))
 	}
 	return m.write(parts...)
 }

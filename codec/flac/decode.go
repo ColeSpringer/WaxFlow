@@ -29,13 +29,15 @@ type Decoder struct {
 }
 
 // NewDecoder returns a Decoder for a stream. The track format must be
-// what si.PCMFormat produces; containers build both from the same
-// STREAMINFO, so a mismatch is a wiring bug.
+// what si.PCMFormat produces, in any layout; containers build both from the
+// same STREAMINFO, so a mismatch is a wiring bug.
 func NewDecoder(si StreamInfo, f audio.Format) (*Decoder, error) {
 	if err := f.Valid(); err != nil {
 		return nil, err
 	}
-	if want := si.PCMFormat(); f != want {
+	want := si.PCMFormat()
+	want.Layout = f.Layout
+	if f != want {
 		return nil, waxerr.New(waxerr.CodeUnsupportedFormat,
 			fmt.Sprintf("flac: track format %v does not match STREAMINFO (want %v)", f, want))
 	}

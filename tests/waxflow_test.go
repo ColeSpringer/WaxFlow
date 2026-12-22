@@ -65,7 +65,13 @@ func makeWAV(t *testing.T, cfg pcm.Config, channels, frames int, seed uint64) ([
 // makeWAVOf is makeWAV with the caller's own material.
 func makeWAVOf(t *testing.T, cfg pcm.Config, channels, frames int, fill func(*audio.Buffer)) ([]byte, *audio.Buffer) {
 	t.Helper()
-	f := cfg.PCMFormat(48000, channels, audio.DefaultLayout(channels))
+	return makeWAVIn(t, cfg, audio.DefaultLayout(channels), frames, fill)
+}
+
+// makeWAVIn is makeWAVOf laid out for the speakers of layout.
+func makeWAVIn(t *testing.T, cfg pcm.Config, layout audio.ChannelMask, frames int, fill func(*audio.Buffer)) ([]byte, *audio.Buffer) {
+	t.Helper()
+	f := cfg.PCMFormat(48000, layout.Count(), layout)
 	src := audio.Get(f, frames)
 	src.N = frames
 	fill(src)

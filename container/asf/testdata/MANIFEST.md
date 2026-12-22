@@ -56,3 +56,13 @@ for v in 1 2; do for c in 1 2; do n=mono; [ $c = 2 ] && n=stereo
     -f asf pipe:1 > pipe-wmav$v-$n.wma
 done; done
 ```
+
+## `copy-pro-51.wma`
+
+ffmpeg's stream copy of Windows' 5.1 WMA Pro file, whose WAVEFORMATEX it
+writes as a WAVEFORMATEXTENSIBLE, as for any copy of more than two channels or
+a rate over 48 kHz. Made with ffmpeg 8.0.1 by:
+
+```sh
+ffmpeg -v error -i codec/wmapro/testdata/corpus/pro-44100-6ch-16-128k-long.wma -c copy copy-pro-51.wma
+```

@@ -665,7 +665,7 @@ func parseAudioSettings(t *trackEntry, body []byte) {
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "mka-demux-4"
+const DemuxerVersion = "mka-demux-5"
 
 // selectTrack picks the first audio track carrying a codec this build decodes,
 // preferring a track the file marks usable and then one it marks default
@@ -678,7 +678,7 @@ func (d *Demuxer) selectTrack() error {
 			continue
 		}
 		if mkvCodecID(t.codecID) == "" {
-			found = append(found, codecName(t.codecID))
+			found = append(found, codecName(t.codecID, t.codecPriv))
 			continue
 		}
 		cands = append(cands, t)
@@ -704,7 +704,7 @@ func (d *Demuxer) selectTrack() error {
 			// in hand is looked at.
 			head, headAt, _ = d.firstFrameHead(t)
 			if id := layerCodecID(head); id != "" {
-				found = append(found, codecName(id))
+				found = append(found, codecName(id, nil))
 				continue
 			}
 		}

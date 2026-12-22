@@ -50,7 +50,7 @@ var bisectWindow int64 = seekWindow
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by every Ogg track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "ogg-demux-6"
+const DemuxerVersion = "ogg-demux-7"
 
 // mappingCtor pairs a BOS signature with a mapping constructor. A nil make is a
 // codec recognized (so errors can name it) but not yet decodable.
@@ -619,7 +619,11 @@ func (d *Demuxer) parse() error {
 				// A later link plays on only in the first link's codec, in a
 				// format that converts to the first link's, which its
 				// identification header states.
-				if f := m.format(); m.codecID() != w.Codec || f.Valid() == nil && !conforms(f, w.Fmt) {
+				f := m.format()
+				if w.Codec == codec.FLAC && f.Channels == w.Fmt.Channels {
+					f.Layout = w.Fmt.Layout // a comment behind this packet names it
+				}
+				if m.codecID() != w.Codec || f.Valid() == nil && !conforms(f, w.Fmt) {
 					return otherStream{codec: m.codecID(), fmt: f, want: *w}
 				}
 			}

@@ -160,6 +160,8 @@ type run struct {
 	seen map[string]bool // input findings already noted
 	// dropped is the tag keys already noted dropped.
 	dropped map[string]bool
+	// remixed says the output's channels are not the source's.
+	remixed bool
 
 	tagInfo                       *meta.Info
 	tags                          []container.Tag
@@ -237,6 +239,7 @@ func (r *run) noteInput(found []string) {
 func (r *run) prepare() error {
 	req, plan := r.req, r.req.Plan
 	r.opts = req.Options
+	r.remixed = plan.Format.Channels != req.Probe.Default().Fmt.Channels
 	info, err := r.readMetadata()
 	if err != nil {
 		return err
@@ -269,8 +272,10 @@ func (r *run) prepare() error {
 	}
 	r.opts.GainDB = gainDB
 
+	// The source's loudness holds for the output only where nothing on the way
+	// moves the level, as a dynamics preset and a channel conversion do too.
 	r.tagInfo = info
-	if gainDB != 0 || req.Loudness {
+	if gainDB != 0 || req.Loudness || r.remixed || r.opts.Dynamics != gain.PresetOff {
 		r.tagInfo = meta.WithoutReplayGain(info)
 	}
 	r.embedsTags = waxflow.OutputEmbedsTags(r.opts.Format, r.opts.Container)
@@ -401,9 +406,12 @@ func (r *run) readMetadata() (*meta.Info, error) {
 	}
 	// Folded before the ReplayGain drop: the container carries those keys
 	// too, and a later fold would restore the source's stale values. The
-	// same goes for the source's encoder stamp, which every file output
+	// same goes for what describes the source file, which every file output
 	// drops: each is a fresh encode.
-	info = meta.WithoutEncoding(meta.WithContainerTags(info, req.Probe.Tags))
+	info = meta.WithoutFileStamps(meta.WithContainerTags(info, req.Probe.Tags))
+	if r.remixed {
+		info = meta.Without(info, "WAVEFORMATEXTENSIBLE_CHANNEL_MASK")
+	}
 	// Repaired once here, so the muxer and the post-pass write the same text.
 	info, repaired := meta.Writable(info)
 	for _, what := range repaired {

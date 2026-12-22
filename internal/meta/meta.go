@@ -257,23 +257,13 @@ func sortStrings(s []string) {
 	}
 }
 
-// WithoutReplayGain returns info minus the ReplayGain and R128 tags (a
-// shallow copy; the map is rebuilt): an output whose loudness no longer
-// matches the source (gain applied, fresh measurement pending) must not
-// carry tags telling players to adjust again.
+// WithoutReplayGain returns info minus the ReplayGain and R128 tags, for an
+// output whose loudness no longer matches the source: it must not carry tags
+// telling players to adjust again.
 func WithoutReplayGain(info *Info) *Info {
-	if info == nil {
-		return nil
-	}
-	out := *info
-	out.Tags = make(map[string][]string, len(info.Tags))
-	for k, v := range info.Tags {
-		if strings.HasPrefix(k, "REPLAYGAIN_") || strings.HasPrefix(k, "R128_") {
-			continue
-		}
-		out.Tags[k] = v
-	}
-	return &out
+	return without(info, func(key string) bool {
+		return strings.HasPrefix(key, "REPLAYGAIN_") || strings.HasPrefix(key, "R128_")
+	})
 }
 
 // Writable returns info with all of its text as every tag writer stores it
@@ -366,27 +356,60 @@ func writableChapters(chs []container.Chapter, text func(what, s string) string)
 	return out
 }
 
-// encodingKeys are stamps that would be false on another encoding of the
-// same audio: the encoder that wrote the file, and mp3gain's record of the
-// gain steps it applied to the frames (undoing it on another encode would
-// shift a level that was never moved). What still holds stays: who encoded
-// the source, its coding history, and its fingerprint, which names the
-// recording and is exact wherever the samples are.
-var encodingKeys = [...]string{"ENCODER", "MP3GAIN_UNDO", "MP3GAIN_MINMAX", "MP3GAIN_ALBUM_MINMAX"}
+// fileStamps are the tags tools leave about the file they wrote rather than
+// the recording in it, all false on another encoding of the same audio. ffmpeg
+// carries most of them into any format it converts a file to. What still
+// holds is not here: who encoded the source, its coding history, and its
+// fingerprint, which names the recording and is exact wherever the samples are.
+var fileStamps = map[string]bool{
+	// The encoder that wrote the file and how it was run, as opusenc,
+	// dBpoweramp, Picard and Matroska name that, mp3gain's record of the steps
+	// it moved the frames by (undoing it on another encode would shift a level
+	// that was never moved), and the length an ID3 tag states.
+	"ENCODER": true, "ENCODER_OPTIONS": true, "ENCODER SETTINGS": true, "ENCODERSETTINGS": true, "ENCODER_SETTINGS": true, "TLEN": true,
+	"MP3GAIN_UNDO": true, "MP3GAIN_MINMAX": true, "MP3GAIN_ALBUM_MINMAX": true,
+	// What iTunes says of its encode, and an MP4 of its container.
+	"ITUNSMPB": true, "ITUNNORM": true, "ENCODING PARAMS": true, "ENCODING_PARAMS": true,
+	"MAJOR_BRAND": true, "MINOR_VERSION": true, "COMPATIBLE_BRANDS": true, "HANDLER_NAME": true, "VENDOR_ID": true,
+	"COM.ANDROID.VERSION": true,
+	// Windows' WMA encoders'.
+	"MEDIAFOUNDATIONVERSION": true, "ISVBR": true, "WMFSDKVERSION": true, "WMFSDKNEEDED": true, "DEVICECONFORMANCETEMPLATE": true,
+	"WMADRCPEAKREFERENCE": true, "WMADRCPEAKTARGET": true, "WMADRCAVERAGEREFERENCE": true, "WMADRCAVERAGETARGET": true,
+	"WM/WMADRCPEAKREFERENCE": true, "WM/WMADRCPEAKTARGET": true, "WM/WMADRCAVERAGEREFERENCE": true, "WM/WMADRCAVERAGETARGET": true,
+	// The statistics mkvmerge and ffmpeg keep of a Matroska track.
+	"BPS": true, "DURATION": true, "NUMBER_OF_FRAMES": true, "NUMBER_OF_BYTES": true,
+}
 
-// WithoutEncoding returns info minus the stamps of the source's own encoding
-// (a shallow copy; the map is rebuilt, and info itself comes back when it
-// holds none). An output that was encoded again was written by another
-// encoder, so the source's stamp on it would name one that did not.
-func WithoutEncoding(info *Info) *Info {
-	if info == nil || !slices.ContainsFunc(encodingKeys[:], func(k string) bool { _, ok := info.Tags[k]; return ok }) {
+// isFileStamp reports whether key is one of fileStamps. A track's statistics
+// are listed under _STATISTICS_ names, and older mkvmerge and MakeMKV give each
+// the language "eng", which ffmpeg spells behind the name; MakeMKV's SOURCE_ID
+// is one of them only so, the plain name being where a download came from.
+func isFileStamp(key string) bool {
+	return fileStamps[key] || fileStamps[strings.TrimSuffix(key, "-ENG")] || key == "SOURCE_ID-ENG" || strings.HasPrefix(key, "_STATISTICS_")
+}
+
+// WithoutFileStamps returns info minus the tags that describe the source file
+// (fileStamps), for an output encoded again.
+func WithoutFileStamps(info *Info) *Info { return without(info, isFileStamp) }
+
+// Without returns info minus the tags of keys.
+func Without(info *Info, keys ...string) *Info {
+	return without(info, func(key string) bool { return slices.Contains(keys, key) })
+}
+
+// without returns info minus the tags drop names: a shallow copy with the map
+// rebuilt, or info itself where it holds none.
+func without(info *Info, drop func(key string) bool) *Info {
+	if info == nil {
+		return nil
+	}
+	kept := maps.Clone(info.Tags)
+	maps.DeleteFunc(kept, func(key string, _ []string) bool { return drop(key) })
+	if len(kept) == len(info.Tags) {
 		return info
 	}
 	out := *info
-	out.Tags = maps.Clone(info.Tags)
-	for _, k := range encodingKeys {
-		delete(out.Tags, k)
-	}
+	out.Tags = kept
 	return &out
 }
 

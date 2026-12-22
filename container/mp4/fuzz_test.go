@@ -37,8 +37,10 @@ func FuzzDemux(f *testing.F) {
 	// version 1 geometry fields ffmpeg writes as three zeros. ima4-frag.mov
 	// is the same codec with no sample table at all, which is the only seed
 	// that reaches the fragmented walk for a unit longer than a frame.
+	//
+	// gst-trak-tags.m4a keeps its tags in the sound track.
 	for _, name := range []string{"alac-stereo.m4a", "alac-mono-tail.m4a", "mp3.mp4", "mp3.mov",
-		"pcm-in24.mov", "pcm-lpcm.mov", "pcm-ipcm-96k.mp4", "ima4.mov", "ima4-frag.mov"} {
+		"pcm-in24.mov", "pcm-lpcm.mov", "pcm-ipcm-96k.mp4", "ima4.mov", "ima4-frag.mov", "gst-trak-tags.m4a"} {
 		full := fixture(f, name)
 		f.Add(full)
 		f.Add(full[:len(full)/2])
@@ -117,6 +119,7 @@ func FuzzDemux(f *testing.F) {
 		buildMovie(soundEntryWith("sowt", 6, 16, movieTimescale, chanBox(0, 0, 1, 2, 5, 6, 3, 4)), 12, 64, 0),
 		buildMovie(soundEntryWith("ipcm", 6, 16, movieTimescale, pcmCBox(1, 16), chnlPositions(0, 1, 8, 9, 2, 3)), 12, 64, 0),
 		buildMovie(soundEntryWith("ipcm", 5, 16, movieTimescale, pcmCBox(1, 16), chnlDefined(6, 1<<5)), 10, 64, 0),
+		buildMovie(flacEntry(f, audio.FrontLeft|audio.FrontRight|audio.LowFrequency), 1, 64, 0),
 	} {
 		f.Add(seed)
 		f.Add(seed[:len(seed)/2])

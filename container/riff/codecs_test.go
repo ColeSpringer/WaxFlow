@@ -12,6 +12,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/adpcm"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/waveformat"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -524,7 +525,7 @@ func TestExtensibleRefusesABlockCodec(t *testing.T) {
 	extra := make([]byte, 22)
 	le.PutUint16(extra, 8)          // valid bits
 	le.PutUint16(extra[6:], 0x0011) // the sub-format tag
-	copy(extra[8:], guidTail[:])
+	copy(extra[8:], waveformat.SubFormatTail)
 	raw := wavHeader(tagExtensible, 1, 8000, 20, 8, extra, make([]byte, 20), -1)
 	_, err := NewDemuxer(container.BytesSource(raw), nil)
 	if !errors.Is(err, waxerr.ErrUnsupportedFormat) {

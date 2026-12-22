@@ -1355,7 +1355,12 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 	// Read once for the whole split; each piece carries it under its own
 	// number and title.
 	opts := req.TranscodeOptions(0, r.cfg.Profile)
-	album := tofile.ReadAlbum(ctx, r.cfg.Meta, src, src.Ext, probe.Tags, opts.Format, opts.Container,
+	whole, err := r.cfg.Engine.PlanTranscode(probe.Default(), opts)
+	if err != nil {
+		return err
+	}
+	remixed := whole.Format.Channels != probe.Default().Fmt.Channels
+	album := tofile.ReadAlbum(ctx, r.cfg.Meta, src, src.Ext, probe.Tags, remixed, opts.Format, opts.Container,
 		func(n tofile.Note) { r.noteTranscode(j.ID, n) })
 	trackTotal := req.TrackTotal
 	if trackTotal == 0 {

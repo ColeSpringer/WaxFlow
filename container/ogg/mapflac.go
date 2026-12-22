@@ -5,6 +5,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 )
 
 // flacMapping decodes the Xiph FLAC-in-Ogg mapping (version 1). FLAC self-times:
@@ -22,6 +23,8 @@ type flacMapping struct {
 	origin int64
 	// before says a frame numbered before the first was shown and passed over.
 	before bool
+	// layout is the speakers the comment header names, 0 until it is read.
+	layout audio.ChannelMask
 }
 
 func (m *flacMapping) codecID() codec.ID { return codec.FLAC }
@@ -56,9 +59,14 @@ func (m *flacMapping) parseID(pkt []byte) (int, error) {
 	return headerPackets, nil
 }
 
-// parseHeader ignores FLAC metadata block packets; STREAMINFO from the
-// identification packet is all the decoder needs.
-func (m *flacMapping) parseHeader([]byte) error { return nil }
+// parseHeader takes the speakers off the comment header, a VORBIS_COMMENT
+// metadata block, and ignores every other block.
+func (m *flacMapping) parseHeader(pkt []byte) error {
+	if len(pkt) >= 4 && pkt[0]&0x7F == flacmask.CommentBlock {
+		m.layout = flacmask.Layout(pkt[4:], m.si.Channels)
+	}
+	return nil
+}
 
 func (m *flacMapping) isAudio(pkt []byte) bool { return flac.SyncOK(pkt) }
 
@@ -76,6 +84,9 @@ func (m *flacMapping) format() audio.Format { return m.si.PCMFormat() }
 // the audio.
 func (m *flacMapping) finalizeTrack(first firstPage, lastEnd func() int64, r reporter) (container.Track, error) {
 	f := m.format()
+	if m.layout != 0 {
+		f.Layout = m.layout
+	}
 	if err := f.Valid(); err != nil {
 		return container.Track{}, container.UnusableFormat("ogg", f, err)
 	}

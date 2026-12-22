@@ -10,6 +10,7 @@ import (
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/codec/vorbis"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -159,10 +160,12 @@ func (m *flacMuxMapping) writeHeaders(t container.Track, tags []container.Tag, v
 	setStreamInfoTotal(cfg, total)
 	// Built before the identification page is emitted, so a refusal leaves the
 	// destination untouched.
+	tags, speakers := flacmask.Fit(tags, t.Fmt)
 	body, err := buildComment("", vendor, tags)
 	if err != nil {
 		return 0, err
 	}
+	body = flacmask.Append(body, speakers)
 	// Identification packet (the inverse of flacMapping.parseID): the mapping
 	// header 0x7F"FLAC" version 1.0, the count of following header packets (1,
 	// the comment), the native "fLaC" marker, then the STREAMINFO metadata

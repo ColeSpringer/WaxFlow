@@ -1964,6 +1964,36 @@ func TestTimelineChannelsAnswersOnlyWhereTheDefectIs(t *testing.T) {
 		})
 	}
 
+	// Members no one layout holds: an output that folds them joins them, each
+	// folding in its own chain, and one at their own width has nothing to join
+	// them in. An album in one layout is neither.
+	four0 := widthTracks(4)[0]
+	four0.Fmt.Layout = audio.FrontLeft | audio.FrontRight | audio.FrontCenter | audio.BackCenter
+	for _, tc := range []struct {
+		name string
+		in   []container.Track
+		want int // 0 for a refusal at the members' own width
+	}{
+		{"4.0 beside 5.1", append(widthTracks(6), four0), 2},
+		{"4.0 beside quad", append(widthTracks(4), four0), 2},
+		{"a 4.0 album", []container.Track{four0, four0}, 0},
+	} {
+		got, err := e.TimelineChannels(tc.in, waxflow.TranscodeOptions{Format: "opus"})
+		if err != nil || got != tc.want {
+			t.Errorf("%s to opus: %d, %v, want %d", tc.name, got, err, tc.want)
+			continue
+		}
+		if _, err := waxflow.ConcatTrack(tc.in, waxflow.ConcatOptions{Channels: got}); err != nil {
+			t.Errorf("%s does not join at the width it was given, %d: %v", tc.name, got, err)
+		}
+		got, err = e.TimelineChannels(tc.in, waxflow.TranscodeOptions{Format: "flac"})
+		if want := tc.want != 0; (err != nil) != want || got != 0 {
+			t.Errorf("%s to flac: %d, %v, want a refusal: %v", tc.name, got, err, want)
+		} else if err != nil && !strings.Contains(err.Error(), "member 1") {
+			t.Errorf("%s to flac: %q does not name the member", tc.name, err)
+		}
+	}
+
 	// A row that refuses the envelope refuses here, one call earlier than the
 	// real plan would: alac holds no more than two channels and will not fold.
 	if _, err := e.TimelineChannels(widthTracks(6, 2), waxflow.TranscodeOptions{Format: "alac"}); err == nil {

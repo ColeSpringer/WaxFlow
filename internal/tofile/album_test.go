@@ -26,13 +26,16 @@ func tagValues(tags []container.Tag, key string) []string {
 }
 
 // TestReadAlbumCarriesWhatDescribesAPiece: the mapper's tags fold over the
-// container's, ReplayGain and the timeline stay behind, and the front cover
-// rides along.
+// container's, and the front cover rides along. ReplayGain and the timeline
+// stay behind, the cue sheet a ripper embeds as a tag among it, which a player
+// would show as the album's track list inside every piece, and so does the
+// fingerprint of the rip's first minutes.
 func TestReadAlbumCarriesWhatDescribesAPiece(t *testing.T) {
 	art := []byte("the cover")
 	m := &fakeMapper{info: &meta.Info{
 		Tags: map[string][]string{
 			"ALBUM": {"The Album"}, "TITLE": {"The Rip"}, "REPLAYGAIN_TRACK_GAIN": {"-3.00 dB"},
+			"CUESHEET": {"TRACK 01 AUDIO"}, "ACOUSTID_FINGERPRINT": {"AQAA"},
 		},
 		Chapters: []container.Chapter{{Start: 0, Title: "One"}, {Start: time.Second, Title: "Two"}},
 		Synced:   []meta.SyncedLyrics{{Lines: []meta.SyncedLine{{Text: "la"}}}},
@@ -41,7 +44,7 @@ func TestReadAlbumCarriesWhatDescribesAPiece(t *testing.T) {
 	var notes []Note
 	a := ReadAlbum(context.Background(), m, nil, "flac",
 		map[string][]string{"ARTIST": {"The Band"}, "ALBUM": {"stale"}, "REPLAYGAIN_ALBUM_GAIN": {"-4.00 dB"}},
-		"flac", "", func(n Note) { notes = append(notes, n) })
+		false, "flac", "", func(n Note) { notes = append(notes, n) })
 	if len(notes) != 0 {
 		t.Errorf("notes = %+v, want none", notes)
 	}
@@ -50,13 +53,10 @@ func TestReadAlbumCarriesWhatDescribesAPiece(t *testing.T) {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	for _, tag := range a.Tags {
-		if strings.HasPrefix(tag.Key, "REPLAYGAIN_") {
-			t.Errorf("the album carries %s", tag.Key)
+	for _, key := range []string{"REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN", "CUESHEET", "ACOUSTID_FINGERPRINT"} {
+		if got := tagValues(a.Tags, key); len(got) != 0 || a.Info.Tags[key] != nil {
+			t.Errorf("the album carries %s: %q for the muxer, %q for the post-pass", key, got, a.Info.Tags[key])
 		}
-	}
-	if _, ok := a.Info.Tags["REPLAYGAIN_ALBUM_GAIN"]; ok {
-		t.Error("the album's Info carries the container's ReplayGain")
 	}
 	if len(a.Info.Chapters) != 0 || len(a.Info.Synced) != 0 {
 		t.Errorf("the album keeps %d chapters and %d synced lyrics", len(a.Info.Chapters), len(a.Info.Synced))
@@ -66,13 +66,27 @@ func TestReadAlbumCarriesWhatDescribesAPiece(t *testing.T) {
 	}
 }
 
+// TestReadAlbumLeavesTheMaskOfOtherChannels: the speakers FLAC names for its
+// channels ride onto pieces of those channels and no others.
+func TestReadAlbumLeavesTheMaskOfOtherChannels(t *testing.T) {
+	const mask = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"
+	for _, remixed := range []bool{false, true} {
+		m := &fakeMapper{info: &meta.Info{Tags: map[string][]string{"ALBUM": {"The Album"}, mask: {"0x3f"}}}}
+		a := ReadAlbum(context.Background(), m, nil, "flac", map[string][]string{mask: {"0x3f"}}, remixed, "flac", "", nil)
+		_, held := a.Info.Tags[mask]
+		if tagged := len(tagValues(a.Tags, mask)) > 0; tagged == remixed || held == remixed {
+			t.Errorf("remixed %v: the muxer's tags hold the mask %v, the post-pass's %v", remixed, tagged, held)
+		}
+	}
+}
+
 // TestReadAlbumNotesAFailedRead: a read that fails is a note, and the
 // container's tags still fold.
 func TestReadAlbumNotesAFailedRead(t *testing.T) {
 	readErr := errors.New("unreadable")
 	var notes []Note
 	a := ReadAlbum(context.Background(), &fakeMapper{readErr: readErr}, nil, "flac",
-		map[string][]string{"ALBUM": {"The Album"}}, "flac", "", func(n Note) { notes = append(notes, n) })
+		map[string][]string{"ALBUM": {"The Album"}}, false, "flac", "", func(n Note) { notes = append(notes, n) })
 	if len(notes) != 1 || notes[0].Kind != NoteMetadataUnread || !errors.Is(notes[0].Err, readErr) {
 		t.Errorf("notes = %+v, want the one unread note", notes)
 	}
@@ -88,7 +102,7 @@ func TestReadAlbumReportsNoCancel(t *testing.T) {
 	cancel()
 	m := &fakeMapper{readErr: waxerr.Wrap(waxerr.CodeCanceled, "meta: read canceled", ctx.Err())}
 	var notes []Note
-	a := ReadAlbum(ctx, m, nil, "flac", map[string][]string{"ALBUM": {"The Album"}}, "flac", "",
+	a := ReadAlbum(ctx, m, nil, "flac", map[string][]string{"ALBUM": {"The Album"}}, false, "flac", "",
 		func(n Note) { notes = append(notes, n) })
 	if len(notes) != 0 {
 		t.Errorf("notes = %+v, want none for a cancel", notes)
@@ -160,7 +174,7 @@ func TestPostPassSkipsWhatTheMuxerEmbedded(t *testing.T) {
 		{"no album, no post-pass", nil, "flac", 0},
 	} {
 		m := &fakeMapper{info: tc.info}
-		a := ReadAlbum(context.Background(), m, nil, "flac", nil, tc.format, "", nil)
+		a := ReadAlbum(context.Background(), m, nil, "flac", nil, false, tc.format, "", nil)
 		if err := a.PostPass(context.Background(), "piece.flac", nil, func(err error) { t.Errorf("%s: %v", tc.name, err) }); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -168,7 +182,7 @@ func TestPostPassSkipsWhatTheMuxerEmbedded(t *testing.T) {
 			t.Errorf("%s: %d post-passes, want %d", tc.name, m.applies, tc.wantApplyCall)
 		}
 	}
-	a := ReadAlbum(context.Background(), nil, nil, "flac", album, "flac", "", nil)
+	a := ReadAlbum(context.Background(), nil, nil, "flac", album, false, "flac", "", nil)
 	if err := a.PostPass(context.Background(), "piece.flac", nil, func(err error) { t.Errorf("a nil mapper: %v", err) }); err != nil {
 		t.Errorf("a nil mapper: %v", err)
 	}
@@ -182,7 +196,7 @@ func TestPostPassReturnsTheSplitsCancel(t *testing.T) {
 	album := &meta.Info{Tags: map[string][]string{"ALBUM": {"The Album"}}}
 	boom := errors.New("tag library failed")
 	m := &fakeMapper{info: album, applyErr: boom}
-	a := ReadAlbum(context.Background(), m, nil, "flac", nil, "flac", "", nil)
+	a := ReadAlbum(context.Background(), m, nil, "flac", nil, false, "flac", "", nil)
 	var failed []error
 	if err := a.PostPass(context.Background(), "piece.flac", nil, func(err error) { failed = append(failed, err) }); err != nil {
 		t.Errorf("a failed post-pass under a live context: %v, want nil", err)
@@ -194,7 +208,7 @@ func TestPostPassReturnsTheSplitsCancel(t *testing.T) {
 	for _, format := range []string{"flac", "wavpack"} {
 		ctx, cancel := context.WithCancel(context.Background())
 		m := &fakeMapper{info: album, applyErr: boom, onApply: cancel}
-		a := ReadAlbum(context.Background(), m, nil, "flac", nil, format, "", nil)
+		a := ReadAlbum(context.Background(), m, nil, "flac", nil, false, format, "", nil)
 		if format == "wavpack" {
 			cancel()
 		}
@@ -245,7 +259,7 @@ func TestPieceTagsMakeRoomForThePiece(t *testing.T) {
 			containerTags = album
 		}
 		var notes []Note
-		a := ReadAlbum(context.Background(), mapper, nil, "flac", containerTags, tc.format, tc.container,
+		a := ReadAlbum(context.Background(), mapper, nil, "flac", containerTags, false, tc.format, tc.container,
 			func(n Note) { notes = append(notes, n) })
 		for i, want := range [][]string{tc.first, tc.second} {
 			title := ""
@@ -293,7 +307,7 @@ func TestPieceTagsKeepATagTheWriterHolds(t *testing.T) {
 		{"wavpack", "", []string{"ALBUM", "TRACKNUMBER", "TRACKTOTAL"}, true},
 	} {
 		var notes []Note
-		a := ReadAlbum(context.Background(), &fakeMapper{info: &meta.Info{Tags: album}}, nil, "m4a", nil,
+		a := ReadAlbum(context.Background(), &fakeMapper{info: &meta.Info{Tags: album}}, nil, "m4a", nil, false,
 			tc.format, tc.container, func(n Note) { notes = append(notes, n) })
 		for i := range 2 {
 			if keys := tagKeys(a.PieceTags(i+1, 2, "")); !slices.Equal(keys, tc.keys) {

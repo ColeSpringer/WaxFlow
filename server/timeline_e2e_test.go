@@ -19,8 +19,11 @@ import (
 	"time"
 
 	"github.com/colespringer/waxflow"
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/client"
+	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/dsp/silence"
+	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/internal/hls"
 	"github.com/colespringer/waxflow/internal/timeline"
 	"github.com/colespringer/waxflow/server"
@@ -1129,5 +1132,68 @@ func TestDescriptorFloatsAreGuardedAtTheMint(t *testing.T) {
 	}
 	if floats < 2 {
 		t.Errorf("found %d float fields in hls.Descriptor, want segDur and crossfadeSeconds at least", floats)
+	}
+}
+
+// TestTimelineJoinsSurroundAlbums: a queue of a 4.0 album and a 5.1 one, whose
+// speakers no layout holds, plays to an output that folds each on its own, on
+// /stream and HLS alike, and is refused by name where they would be joined at
+// their own width. An album in 4.0 joins at it.
+func TestTimelineJoinsSurroundAlbums(t *testing.T) {
+	env, _ := timelineEnv(t)
+	for name, src := range map[string]string{
+		"40.flac": filepath.Join("..", "container", "flacn", "testdata", "ref-mask-40.flac"),
+		"51.flac": filepath.Join("..", "testdata", "sine-5_1-s16.flac"),
+	} {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(env.root, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mixed := mintTimeline(t, env, []string{"lib/40.flac", "lib/51.flac"})
+	if len(mixed.Boundaries) != 2 {
+		t.Errorf("%d boundaries for two members", len(mixed.Boundaries))
+	}
+	resp := env.get(t, "/stream?format=opus&gain=off&tl="+mixed.Tl, nil)
+	if body := readBody(t, resp); resp.StatusCode != http.StatusOK || len(body) == 0 {
+		t.Errorf("GET /stream to opus = %d: %s", resp.StatusCode, body)
+	}
+	resp = env.get(t, "/hls/master.m3u8?format=opus&gain=off&tl="+mixed.Tl, nil)
+	master := string(readBody(t, resp))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /hls/master.m3u8 to opus = %d: %s", resp.StatusCode, master)
+	}
+	for line := range strings.Lines(master) {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		resp := env.get(t, "/hls/"+strings.TrimPrefix(line, "/hls/"), nil)
+		if body := readBody(t, resp); resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s = %d: %s", line, resp.StatusCode, body)
+		}
+	}
+	for _, path := range []string{"/stream", "/hls/master.m3u8"} {
+		resp := env.get(t, path+"?format=flac&gain=off&tl="+mixed.Tl, nil)
+		if body := readBody(t, resp); resp.StatusCode != http.StatusUnsupportedMediaType || !strings.Contains(string(body), "member 0") {
+			t.Errorf("GET %s to flac = %d, want a 415 naming the member: %s", path, resp.StatusCode, body)
+		}
+	}
+
+	album := mintTimeline(t, env, []string{"lib/40.flac", "lib/40.flac"})
+	resp = env.get(t, "/stream?format=flac&gain=off&tl="+album.Tl, nil)
+	raw := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /stream of a 4.0 album = %d: %s", resp.StatusCode, raw)
+	}
+	med, err := format.Open(container.BytesSource(raw), "flac", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer med.Close()
+	if f := med.Info().Default().Fmt; f.Layout != audio.FrontLeft|audio.FrontRight|audio.FrontCenter|audio.BackCenter {
+		t.Errorf("a 4.0 album streams as %v", f.Layout)
 	}
 }

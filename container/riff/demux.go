@@ -516,8 +516,8 @@ func (d *Demuxer) parseFmt(b []byte, off int64) (waveFormat, error) {
 		default:
 			layout = mask
 		}
-		subTag := le.Uint16(b[24:])
-		if [14]byte(b[26:40]) != guidTail {
+		subTag, ok := waveformat.SubFormat(b[18:])
+		if !ok {
 			return wf, malformed("unknown extensible subformat GUID")
 		}
 		tag = subTag

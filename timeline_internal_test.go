@@ -209,6 +209,58 @@ func TestConcatTrackChannelsSetsTheEnvelope(t *testing.T) {
 	}
 }
 
+// TestConcatTrackHasItsMembersSpeakers: a timeline is laid out as its widest
+// members are, so an album in 4.0, or a WAV one in 5.1(side), joins as one in
+// 5.1 does, and a narrower member is placed among those speakers.
+func TestConcatTrackHasItsMembersSpeakers(t *testing.T) {
+	const front = audio.FrontLeft | audio.FrontRight
+	in := func(l audio.ChannelMask) audio.Format {
+		return audio.Format{Rate: 48000, Channels: l.Count(), Layout: l, Type: audio.Int, BitDepth: 16}
+	}
+	four0 := in(front | audio.FrontCenter | audio.BackCenter)
+	three0 := in(audio.DefaultLayout(3))
+	side51 := in(front | audio.FrontCenter | audio.LowFrequency | audio.SideLeft | audio.SideRight)
+	for _, tc := range []struct {
+		name string
+		in   []audio.Format
+		ch   int
+		want audio.Format
+	}{
+		{"4.0", []audio.Format{four0, four0}, 0, four0},
+		{"4.0 at its own count", []audio.Format{four0, four0}, 4, four0},
+		{"stereo beside 4.0", []audio.Format{stereo48, four0}, 0, four0},
+		{"mono beside 4.0", []audio.Format{four0, mono48}, 0, four0},
+		// The count's own convention, quad, has no place for a center.
+		{"3.0 beside 4.0", []audio.Format{three0, four0}, 0, four0},
+		{"stereo beside 5.1(side)", []audio.Format{side51, stereo48}, 0, side51},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			members := make([]ConcatSource, len(tc.in))
+			for i, f := range tc.in {
+				members[i] = fixedMember(f, 1000)
+			}
+			med, err := Concat(members, ConcatOptions{Channels: tc.ch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer med.Close()
+			if got := med.Info().Default().Fmt; got != tc.want {
+				t.Fatalf("envelope %v %v, want %v %v", got, got.Layout, tc.want, tc.want.Layout)
+			}
+			c := med.(*concat)
+			for i := range members {
+				if _, err := c.SeekSample(context.Background(), int64(i)*1000); err != nil {
+					t.Fatal(err)
+				}
+				openFirst(t, c)
+				if c.chain != nil && c.chain.Format() != tc.want {
+					t.Errorf("member %d is placed as %v, the envelope is %v", i, c.chain.Format().Layout, tc.want.Layout)
+				}
+			}
+		})
+	}
+}
+
 // TestConcatTrackRefusesAWidthItCannotReach: a width is refused at plan time,
 // which is the only place that can name the member, rather than one member
 // into the run.

@@ -36,7 +36,7 @@ func fixture(t testing.TB, name string) []byte {
 // NUL-terminated strings.
 func FuzzDemux(f *testing.F) {
 	for _, name := range []string{"seed-opus.webm", "seed-flac.mka", "seed-pcm.mka", "seed-cues.mka", "mp3.mka",
-		"headerstrip-mp3.mka", "mkvmerge-he-v2.mka", "gst-opus.webm"} {
+		"headerstrip-mp3.mka", "mkvmerge-he-v2.mka", "gst-opus.webm", "ffmpeg-mask-21.mka"} {
 		full := fixture(f, name)
 		f.Add(full)
 		f.Add(full[:len(full)/2])

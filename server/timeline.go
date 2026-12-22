@@ -429,24 +429,17 @@ func (s *Server) mintTimelineFrom(ctx context.Context, srcs []*source.File, span
 		return nil, err
 	}
 	// Planning the envelope now is what makes a mint mean something: a queue
-	// whose members cannot be concatenated (a member laid out for other
-	// speakers, say) fails here rather than at the first segment request. The
-	// boundaries fall out of the same walk, so the response can report where
-	// each member lands with no extra measurement.
+	// whose members cannot be concatenated (one shorter than its crossfade,
+	// say) fails here rather than at the first segment request. Members laid out
+	// for other speakers than each other's are a render's to refuse, since an
+	// output that folds each on its own joins them. The boundaries fall out of
+	// the same walk, so the response can report where each member lands with no
+	// extra measurement.
 	boundaries, env, err := waxflow.ConcatBoundaries(tracks, s.timelineOptions(crossfade))
 	if err != nil {
 		return nil, err
 	}
-	// The timeline's length is where the last member ends: it carries no tail
-	// zone, so its end (offset + duration) is starts[N], the same total
-	// ConcatTrack projects. Deriving it from the boundaries keeps every
-	// reported length reading one concatLayout.
-	var total int64
-	if n := len(boundaries); n > 0 {
-		last := boundaries[n-1]
-		total = last.OffsetSamples + last.DurationSamples
-	}
-	duration := DurationSeconds(total, env.Rate)
+	duration := timelineSeconds(boundaries, env.Rate)
 	// The store's rule is that a timeline outlives every URL minted against
 	// it. No URL exists yet, so the floor is what a default-TTL URL for this
 	// much audio would carry; /sign and every segment read extend it from
@@ -462,6 +455,14 @@ func (s *Server) mintTimelineFrom(ctx context.Context, srcs []*source.File, span
 		EnvelopeRate:    env.Rate,
 		Boundaries:      boundaries,
 	}, nil
+}
+
+// timelineSeconds is how long a timeline plays. It ends where its last member
+// does, which carries no tail zone: offset and duration sum to the total
+// waxflow.ConcatTrack projects.
+func timelineSeconds(boundaries []waxflow.MemberBoundary, rate int) float64 {
+	last := boundaries[len(boundaries)-1] // ConcatBoundaries refuses an empty queue
+	return DurationSeconds(last.OffsetSamples+last.DurationSamples, rate)
 }
 
 // timelineNeedsJob reports whether minting these members would be slow

@@ -1114,7 +1114,7 @@ func TestLegacyBlocksRankInFileOrder(t *testing.T) {
 // TestEncoderStampsAreNotes: ffmpeg's Matroska muxer stamps ENCODER at segment
 // and at track scope, Lavf beside Lavc, on every file it makes. The source
 // reads one ENCODER value and its stamps are notes, not warnings: a file
-// output drops the stamp anyway (meta.WithoutEncoding).
+// output drops the stamp anyway (meta.WithoutFileStamps).
 func TestEncoderStampsAreNotes(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "container", "mka", "testdata", "seed-flac.mka"))
 	if err != nil {

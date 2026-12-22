@@ -24,6 +24,7 @@ func FuzzDemux(f *testing.F) {
 	f.Add(full[:100])
 	f.Add([]byte("OggS\x00\x02" + "\x00\x00\x00\x00\x00\x00\x00\x00" + "\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x33"))
 	f.Add(fixture(f, "noise-s24.oga"))
+	f.Add(fixtureLocal(f, "ref-mask-40.oga"))
 	// Opus starting 1 s in, with a first page short of its own packets, and
 	// with a first page whose granule the next page disowns.
 	opus, _, _ := buildSyntheticOpus(312, 3, 4, 0)

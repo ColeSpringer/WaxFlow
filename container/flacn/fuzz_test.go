@@ -21,6 +21,7 @@ func FuzzDemux(f *testing.F) {
 	f.Add(full[:200])
 	f.Add(full[:4+4+34])
 	f.Add([]byte("fLaC\x80\x00\x00\x22"))
+	f.Add(packageFixture(f, "ref-mask-40.flac"))
 	noise := fixture(f, "noise-s16.flac")
 	f.Add(noise)
 	// A stream-copy cut's shape: the first frame numbered past 0.

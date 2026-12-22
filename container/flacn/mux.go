@@ -10,6 +10,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 	"github.com/colespringer/waxflow/internal/muxseek"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -135,10 +136,12 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 	table := m.patch.Seekable() && tableSamples > 0
 	// Before began: a Begin that refuses leaves the muxer unstarted, the way
 	// every other check above it does.
-	vc, err := buildComment(m.opts.Tags)
+	tags, speakers := flacmask.Fit(m.opts.Tags, tracks[0].Fmt)
+	vc, err := buildComment(tags)
 	if err != nil {
 		return err
 	}
+	vc = flacmask.Append(vc, speakers)
 	m.began = true
 	head := [4]byte{0x80} // STREAMINFO, last metadata block
 	if table || vc != nil {
@@ -319,7 +322,9 @@ func streamInfoFor(t container.Track) (si, srcSI flac.StreamInfo, body []byte, e
 		return si, srcSI, nil, err
 	}
 	si = srcSI
-	if want := si.PCMFormat(); t.Fmt != want {
+	want := si.PCMFormat()
+	want.Layout = t.Fmt.Layout
+	if t.Fmt != want {
 		return si, srcSI, nil, waxerr.New(waxerr.CodeUnsupportedFormat,
 			fmt.Sprintf("flac: track format %v does not match the STREAMINFO to write (want %v)", t.Fmt, want))
 	}

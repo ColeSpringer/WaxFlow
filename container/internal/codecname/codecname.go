@@ -19,9 +19,9 @@ import (
 )
 
 // WaveFormat names a WAVEFORMATEX format tag, or returns "" for one no name is
-// known for. A RIFF "fmt " chunk, an ASF Stream Properties object and a
-// QuickTime "ms" sample entry all describe their audio with this one number,
-// so one table serves all three.
+// known for. A RIFF "fmt " chunk, an ASF Stream Properties object, a QuickTime
+// "ms" sample entry and a Matroska A_MS/ACM track all describe their audio with
+// this one number, so one table serves all four.
 func WaveFormat(tag uint16) string {
 	switch tag {
 	case 0x0001:

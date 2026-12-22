@@ -44,6 +44,8 @@ import (
 // WarnFragmented clears the bar because a fragmented MP4's tags read exactly:
 // what degrades is the essence digest, which Read does not consume, and the
 // refused write is one WaxFlow never asks for.
+// WarnLeadingBytes clears it because the engine reports the same bytes as input
+// damage, and says they are dropped, where the library says they are preserved.
 // WarnMultiplexedStream clears it the same way: the audio stream's tags read
 // exactly, and what else an Ogg file multiplexes (a Skeleton index, a video
 // stream) is the demuxer's track choice, as in any container of several
@@ -55,6 +57,7 @@ var sourceLint = map[waxlabel.WarningCode]bool{
 	waxlabel.WarnTrailingID3v1:     true,
 	waxlabel.WarnLegacyAPE:         true,
 	waxlabel.WarnFragmented:        true,
+	waxlabel.WarnLeadingBytes:      true,
 	waxlabel.WarnMultiplexedStream: true,
 }
 
@@ -106,7 +109,7 @@ func NewLogged(log *slog.Logger) Mapper { return Mapper{log: log} }
 // source yields an empty Info with a warning: metadata stays best-effort, the
 // audio pipeline owns hard errors.
 func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts meta.ReadOptions) (*meta.Info, error) {
-	doc, err := waxlabel.Parse(ctx, src)
+	doc, err := waxlabel.Parse(ctx, &unmeasured{Source: src})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, waxerr.Wrap(waxerr.CodeCanceled, "meta: read canceled", ctx.Err())

@@ -82,7 +82,7 @@ func TestPlanRemuxDeclinesWhatItsMuxerRefuses(t *testing.T) {
 		{"a minimum block under 16 to native FLAC", minBlock, TranscodeOptions{Format: "flac"}, false},
 		{"a minimum block under 16 to Ogg", minBlock, TranscodeOptions{Format: "flac", Container: ContainerOgg}, true},
 		{"a minimum block under 16 to mka", minBlock, TranscodeOptions{Format: "flac", Container: "mka"}, true},
-		{"a layout STREAMINFO cannot state, to native FLAC", layout, TranscodeOptions{Format: "flac"}, false},
+		{"a layout STREAMINFO cannot state, to native FLAC", layout, TranscodeOptions{Format: "flac"}, true},
 		{"a layout STREAMINFO cannot state, to Ogg", layout, TranscodeOptions{Format: "flac", Container: ContainerOgg}, true},
 		{"a Vorbis config that will not split, to Ogg", vorbis, TranscodeOptions{Format: "vorbis"}, false},
 		{"a Vorbis config that will not split, to mka", vorbis, TranscodeOptions{Format: "vorbis", Container: "mka"}, true},

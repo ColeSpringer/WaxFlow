@@ -161,9 +161,12 @@ func TestRealLyricsTerminator(t *testing.T) {
 // truncated-audio. A stream with no frame count cut inside the header of the
 // frame after its last whole one ends at that frame. flac -c states its
 // input's true total in a header it cannot finish, and flac -d reports the
-// shortfall of a cut. An M4A cut in the boxes behind its sample table plays
+// shortfall of a cut. An M4A cut in the boxes behind its sample table, or in
+// the sound track's own udta, where GStreamer puts the tags and cover, plays
 // that table less its edit list, where ffmpeg plays every access unit whole
-// (45056).
+// (45056, 46080). WMA Pro, Lossless and Voice from Windows' encoders play the
+// frames held whole, as Windows plays them (ffmpeg adds a partial Lossless
+// frame of wrong audio).
 func TestRealCutShortReadsWhatItHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name, hint string
@@ -176,6 +179,10 @@ func TestRealCutShortReadsWhatItHolds(t *testing.T) {
 		{"cut-adts-in-last-header.aac", "aac", 45056},
 		{"cut-faststart.m4a", "m4a", 26624},
 		{"cut-in-cover.m4a", "m4a", 44100},
+		{"cut-gst-in-trak-cover.m4a", "m4a", 45137},
+		{"cut-wmapro.wma", "wma", 24576},
+		{"cut-wmalossless.wma", "wma", 8192},
+		{"cut-wmavoice.wma", "wma", 4800},
 		{"cut.flac", "flac", 32768},
 		{"cut-flac-pipe-at-frame.flac", "flac", 24576},
 		{"cut.wv", "wv", 64000},
@@ -307,8 +314,10 @@ func TestRealFLACUnfinishedStreaminfo(t *testing.T) {
 // the end, and to a pipe no Duration. Both readers count the blocks' samples
 // less the trims, the presented timeline, as ffmpeg plays Opus and Vorbis
 // (ffmpeg 8.0.1 applies no CodecDelay for MP3 or AAC, which the Matroska
-// specification says to). Beside a video track as alone: a yt-dlp merge,
-// whose Opus blocks the merge shifts 7 ms, and ffmpeg's H.264 with AAC.
+// specification says to). Beside a video track as alone: yt-dlp merges, whose
+// Opus blocks the merge shifts 7 ms, ffmpeg's H.264 with AAC, PCM and Vorbis,
+// and movies joined with mkvmerge's append, less the gaps the joins leave and
+// the DiscardPadding a joined part ends with.
 func TestRealMatroskaLength(t *testing.T) {
 	for _, tc := range []struct {
 		name, hint string
@@ -322,12 +331,17 @@ func TestRealMatroskaLength(t *testing.T) {
 		{"mka-length-opus-pipe.webm", "webm", 24000},
 		{"mkv-video-ytdlp.webm", "webm", 48000},
 		{"mkv-video-h264-aac.mkv", "mkv", 45056},
+		{"mkv-video-pcm.mkv", "mkv", 22050},
+		{"mkv-video-vorbis.mkv", "mkv", 45632},
+		{"webm-video-ytdlp-vorbis.webm", "webm", 45632},
+		{"mkv-append-opus.mkv", "mkv", 97560},
+		{"mkv-append-split-opus.mkv", "mkv", 144000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := readReal(t, realFile(t, tc.name), tc.hint)
-			if r.wlErr != nil || int64(r.total) != tc.held || r.decoded != tc.held || r.decodeErr != nil {
-				t.Errorf("waxlabel reads %d (%v), the engine decodes %d (%v); the presented timeline is %d",
-					r.total, r.wlErr, r.decoded, r.decodeErr, tc.held)
+			if r.wlErr != nil || int64(r.total) != tc.held || r.strict != tc.held || r.decoded != tc.held || r.decodeErr != nil {
+				t.Errorf("waxlabel reads %d (%v), the engine probes %d and decodes %d (%v); the presented timeline is %d",
+					r.total, r.wlErr, r.strict, r.decoded, r.decodeErr, tc.held)
 			}
 		})
 	}
@@ -550,5 +564,99 @@ func TestRealMatroskaProducers(t *testing.T) {
 					r.rate, r.ch, r.strict, r.decoded, r.decodeErr, tc.rate, tc.ch, tc.held)
 			}
 		})
+	}
+}
+
+// TestRealRadioRipMidFrame: curl recording an Icecast MP3, AAC or HE-AAC
+// mount starts at whatever byte the server sends first, and so does
+// streamripper's single-file mode. Both readers play from the first whole
+// frame, as mpg123 and faad do, and say what is ahead of it: the engine as
+// damage, which leaves waxlabel's word for it, that the bytes are preserved, a
+// note of the mapper's.
+func TestRealRadioRipMidFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name, hint string
+		held       int64
+	}{
+		{"rip-icecast-mp3.mp3", "mp3", 77184},
+		{"rip-icecast-aac.aac", "aac", 72704},
+		{"rip-icecast-heaac.aac", "aac", 59392},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readReal(t, realFile(t, tc.name), tc.hint)
+			rate, ch := r.wlFormat()
+			if r.wlErr != nil || int64(r.total) != tc.held || !r.warns(waxlabel.WarnLeadingBytes) || r.decoded != tc.held || r.decodeErr != nil {
+				t.Errorf("waxlabel reads %d (%v), leading-bytes %v; the engine decodes %d (%v); the whole frames hold %d",
+					r.total, r.wlErr, r.warns(waxlabel.WarnLeadingBytes), r.decoded, r.decodeErr, tc.held)
+			}
+			if rate != r.rate || ch != r.ch {
+				t.Errorf("waxlabel reads %d Hz %d ch, the engine %d Hz %d ch", rate, ch, r.rate, r.ch)
+			}
+			info, err := label.New().Read(t.Context(), container.BytesSource(realFile(t, tc.name)), tc.hint, meta.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lead := func(s string) bool { return strings.Contains(s, "leading-bytes") }
+			if slices.ContainsFunc(info.Warnings, lead) || !slices.ContainsFunc(info.Notes, lead) {
+				t.Errorf("the mapper warns %q and notes %q; want the leading bytes a note", info.Warnings, info.Notes)
+			}
+		})
+	}
+}
+
+// TestRealGStreamerTags: GStreamer's mp4mux and qtmux put a file's tags and
+// cover in the sound track's own udta. Both readers read the same tags there,
+// in a file cut inside that cover the ones ahead of it, and the movie's own
+// values first in one a tagger has edited since. The cover comes with the
+// mapper's.
+func TestRealGStreamerTags(t *testing.T) {
+	for _, tc := range []struct {
+		path, title string
+		covers      int
+	}{
+		{"container/mp4/testdata/gst-trak-tags.m4a", "Song", 1},
+		{"container/mp4/testdata/gst-trak-tags-frag.m4a", "Song", 1},
+		{"container/mp4/testdata/gst-trak-tags-retagged.m4a", "New Song", 1},
+		{"oracletest/testdata/real/cut-gst-in-trak-cover.m4a", "Song", 0},
+	} {
+		t.Run(filepath.Base(tc.path), func(t *testing.T) {
+			raw := repoFile(t, tc.path)
+			doc, err := waxlabel.Parse(t.Context(), container.BytesSource(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := format.Probe(t.Context(), container.BytesSource(raw), "m4a", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wl := map[string][]string{}
+			for k, v := range doc.Tags().All() {
+				wl[string(k)] = v
+			}
+			if !maps.EqualFunc(wl, info.Tags, slices.Equal) || !slices.Equal(wl["TITLE"], []string{tc.title}) || !slices.Equal(wl["ARTIST"], []string{"Band"}) {
+				t.Errorf("waxlabel reads %v\nthe engine %v; want the title %q and the artist Band", wl, info.Tags, tc.title)
+			}
+			mapped, err := label.New().Read(t.Context(), container.BytesSource(raw), "m4a", meta.ReadOptions{Pictures: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(mapped.Pictures) != tc.covers || mapped.HasPictures != (tc.covers > 0) {
+				t.Errorf("the mapper reads %d pictures, want %d", len(mapped.Pictures), tc.covers)
+			}
+		})
+	}
+}
+
+// TestRealCopiedSurroundWMA: ffmpeg's stream copy of a 5.1 WMA Pro file names
+// the codec in a WAVEFORMATEXTENSIBLE. Both readers read it as its source, and
+// its length as the frames play it, where ffmpeg states its last packet's end.
+func TestRealCopiedSurroundWMA(t *testing.T) {
+	r := readReal(t, repoFile(t, "container", "asf", "testdata", "copy-pro-51.wma"), "wma")
+	rate, ch := r.wlFormat()
+	if r.wlErr != nil || r.doc.Properties().Tracks[0].Codec != "WMA Pro" || rate != 44100 || ch != 6 || r.total != 16384 {
+		t.Errorf("waxlabel reads %d Hz %d ch, %d samples (%v); want WMA Pro at 44100 Hz, 6 ch, 16384", rate, ch, r.total, r.wlErr)
+	}
+	if r.rate != 44100 || r.ch != 6 || r.decoded != 16384 || r.decodeErr != nil {
+		t.Errorf("the engine reads %d Hz %d ch and decodes %d (%v); want 44100 Hz, 6 ch, 16384", r.rate, r.ch, r.decoded, r.decodeErr)
 	}
 }

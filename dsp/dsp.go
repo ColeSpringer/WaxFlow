@@ -158,6 +158,10 @@ type ChainSpec struct {
 	// no layout convention, or one with no place for a position the
 	// source holds, fails as unsupported. See mix.For.
 	Channels int
+	// Layout is where a mix to Channels puts them, 0 for the count's
+	// convention (audio.DefaultLayout). A source already at the count keeps
+	// its own.
+	Layout audio.ChannelMask
 	// BitDepth selects integer output at that depth (2..32), 0 to keep
 	// the source domain and depth. Reductions are dithered.
 	BitDepth int
@@ -257,6 +261,10 @@ func NewChain(src Stage, spec ChainSpec) (*Chain, error) {
 	if spec.Channels != 0 {
 		channels = spec.Channels
 	}
+	if spec.Layout != 0 && spec.Layout.Count() != channels {
+		return nil, waxerr.New(waxerr.CodeInvalidRequest,
+			fmt.Sprintf("dsp: layout %v for %d channels", spec.Layout, channels))
+	}
 	needRate := rate != in.Rate
 	needMix := channels != in.Channels
 	needGain := spec.GainDB != 0
@@ -307,7 +315,10 @@ func NewChain(src Stage, spec ChainSpec) (*Chain, error) {
 		if srcLayout == 0 {
 			srcLayout = audio.DefaultLayout(in.Channels)
 		}
-		dstLayout := audio.DefaultLayout(channels)
+		dstLayout := spec.Layout
+		if dstLayout == 0 {
+			dstLayout = audio.DefaultLayout(channels)
+		}
 		if srcLayout == 0 || dstLayout == 0 {
 			return nil, waxerr.New(waxerr.CodeUnsupportedFormat,
 				fmt.Sprintf("dsp: no layout convention for %d -> %d channels", in.Channels, channels))

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # How each file here was made: real producers' output, read by
-# oracletest/realfiles_test.go and realasks_test.go. Made with ffmpeg 8.0.1
+# oracletest/realfiles_test.go. Made with ffmpeg 8.0.1
 # (Lavf62.3.100, Lavc62.11.100), flac 1.5.0, mutagen 1.47.0, mppenc 1.16 and
 # Monkey's Audio 13.45 (testdata/tools), and, in the Docker images
 # waxflow-sweep:26.04 and waxflow-gpac:24.04, lame 3.101, opus-tools 0.2
@@ -256,10 +256,9 @@ rm -f yt-*.webm cp-src*.wav cp.mp3 cp.opus gst-src.wav splt-src.* fdk-src.wav he
 	ls-reopen-*.opus oga-src.wav wmf-src.wav wmf.wma cover-src.m4a cover.jpg cut-src.* tail-src.* pipe-src.*
 rm -rf splt
 
-# Matroska movies whose audio waxlabel measures by its timestamps: Vorbis and
-# PCM beside video (ffmpeg, and a yt-dlp merge), and movies joined with
-# mkvmerge's append (two 1 s movies; a 3 s movie split by mkvmerge and joined
-# back).
+# Matroska movies: Vorbis and PCM beside video (ffmpeg, and a yt-dlp merge),
+# and movies joined with mkvmerge's append (two 1 s movies; a 3 s movie split
+# by mkvmerge and joined back).
 sweep sh -c 'q="-v error -y"; vid="-f lavfi -i testsrc2=s=64x36:r=10:d=1"
 	ffmpeg $q $vid -f lavfi -i sine=f=440:r=44100:d=0.5 -c:v libx264 -preset ultrafast -b:v 20k -c:a pcm_s16le mkv-video-pcm.mkv
 	ffmpeg $q $vid -f lavfi -i sine=f=440:r=44100:d=1.013 -c:v libx264 -preset ultrafast -b:v 20k -c:a libvorbis mkv-video-vorbis.mkv

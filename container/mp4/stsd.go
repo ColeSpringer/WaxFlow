@@ -249,6 +249,9 @@ func (d *Demuxer) setFLAC(t *track, children []byte) error {
 	t.codec = codec.FLAC
 	t.codecConfig = si
 	t.fmt = parsed.PCMFormat()
+	if l := boxSpeakers(findChild(children, "chnl"), parsed.Channels); l != 0 {
+		t.fmt.Layout = l
+	}
 	return nil
 }
 

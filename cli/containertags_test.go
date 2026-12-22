@@ -13,6 +13,7 @@ import (
 
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/internal/testutil"
 	"github.com/colespringer/waxflow/server"
 )
 
@@ -438,6 +439,27 @@ func TestLoudnessMeasuresTheResolvedWidth(t *testing.T) {
 	}
 	if ip[0] != ep[0] {
 		t.Errorf("implicit fold published peak %s, explicit %s; the limiter ran either way", ip[0], ep[0])
+	}
+}
+
+// TestSplitLeavesTheMaskOfADownmix: ffmpeg and flac name a 5.1 FLAC's speakers
+// in a tag, true of FLAC pieces and false of the stereo an MP3 folds them to.
+func TestSplitLeavesTheMaskOfADownmix(t *testing.T) {
+	const mask = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"
+	src := testutil.PkgFile("..", "testdata", "sine-5_1-s16.flac")
+	for _, tc := range []struct {
+		format string
+		want   []string
+	}{{"flac", []string{"0x3f"}}, {"mp3", nil}} {
+		out := filepath.Join(t.TempDir(), tc.format)
+		if code, _, errOut := run(t, "split", "--at", "2000", "--format", tc.format, src, out); code != 0 {
+			t.Fatalf("split to %s exit = %d; stderr: %s", tc.format, code, errOut)
+		}
+		for _, name := range []string{"01." + tc.format, "02." + tc.format} {
+			if got := probeJSON(t, filepath.Join(out, name)).Tags[mask]; !slices.Equal(got, tc.want) {
+				t.Errorf("%s: %s = %q, want %q", name, mask, got, tc.want)
+			}
+		}
 	}
 }
 

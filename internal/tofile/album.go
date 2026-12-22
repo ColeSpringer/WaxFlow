@@ -35,13 +35,13 @@ type Album struct {
 }
 
 // ReadAlbum reads the source's metadata once for a whole split, with Run's
-// read and fold, for pieces written in formatName and containerName: a
-// failed read is a note and the container's tags still fold. A canceled read
-// reports nothing and returns an empty Album; the first piece's write then
-// fails on ctx.
+// read and fold, for pieces written in formatName and containerName, remixed
+// where their channels are not the source's: a failed read is a note and the
+// container's tags still fold. A canceled read reports nothing and returns an
+// empty Album; the first piece's write then fails on ctx.
 func ReadAlbum(ctx context.Context, mapper meta.Mapper, src container.Source, hint string, containerTags map[string][]string,
-	formatName, containerName string, note func(Note)) Album {
-	r := &run{ctx: ctx, req: Request{
+	remixed bool, formatName, containerName string, note func(Note)) Album {
+	r := &run{ctx: ctx, remixed: remixed, req: Request{
 		Source: src, Hint: hint, Mapper: mapper, Note: note,
 		Probe: &format.Info{Tags: containerTags},
 	}}
@@ -49,8 +49,8 @@ func ReadAlbum(ctx context.Context, mapper meta.Mapper, src container.Source, hi
 	if err != nil {
 		return Album{}
 	}
-	// The rip's ReplayGain measures the whole rip, and its chapters and
-	// synced lyrics are marks on the rip's timeline: none describes a piece.
+	// The rip's ReplayGain measures the whole rip, and its timeline is not a
+	// piece's.
 	info = withoutTimeline(meta.WithoutReplayGain(info))
 	a := Album{
 		Info: info, Tags: meta.FullTags(info), mapper: mapper, note: note, dropped: map[string]bool{},
@@ -63,13 +63,14 @@ func ReadAlbum(ctx context.Context, mapper meta.Mapper, src container.Source, hi
 	return a
 }
 
-// withoutTimeline is a shallow copy of info without its chapters and synced
-// lyrics.
+// withoutTimeline is a shallow copy of info without what is said of the whole
+// rip's timeline: its chapters and synced lyrics, the cue sheet a ripper embeds
+// as a tag, and the fingerprint of its first minutes.
 func withoutTimeline(info *meta.Info) *meta.Info {
 	if info == nil {
 		return nil
 	}
-	out := *info
+	out := *meta.Without(info, "CUESHEET", "ACOUSTID_FINGERPRINT")
 	out.Chapters, out.Synced = nil, nil
 	return &out
 }

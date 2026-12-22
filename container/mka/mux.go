@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
@@ -12,6 +13,7 @@ import (
 	"github.com/colespringer/waxflow/codec/flac"
 	"github.com/colespringer/waxflow/codec/vorbis"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
 	"github.com/colespringer/waxflow/internal/muxseek"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -286,7 +288,7 @@ func entryFor(t container.Track, webm bool) (codecID string, priv []byte, si fla
 		return "", nil, si, waxerr.New(waxerr.CodeUnsupportedFormat,
 			"mka: webm carries only Opus and Vorbis audio; use .mka for "+string(t.Codec))
 	}
-	if priv, err = codecPrivate(t.Codec, t.CodecConfig); err != nil {
+	if priv, err = codecPrivate(t); err != nil {
 		return "", nil, si, err
 	}
 	// WebM states an end trim on its last block alone, so one no packet of
@@ -892,9 +894,11 @@ func matroskaCodecID(id codec.ID, f audio.Format) (string, error) {
 // codecPrivate builds the CodecPrivate blob for the codec from the encoder's
 // codec config, the inverse of the demuxer's setup* functions. Opus, Vorbis,
 // and AAC pass their config through unchanged; FLAC wraps STREAMINFO in the
-// native "fLaC" magic plus a STREAMINFO metadata block; PCM has none.
-func codecPrivate(id codec.ID, cfg []byte) ([]byte, error) {
-	switch id {
+// native "fLaC" magic plus a STREAMINFO metadata block, with one behind it for
+// speakers FLAC does not assign to the count; PCM has none.
+func codecPrivate(t container.Track) ([]byte, error) {
+	cfg := t.CodecConfig
+	switch t.Codec {
 	case codec.Opus:
 		if len(cfg) < 19 || string(cfg[:8]) != "OpusHead" {
 			return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "mka: Opus track config is not an OpusHead")
@@ -915,11 +919,15 @@ func codecPrivate(id codec.ID, cfg []byte) ([]byte, error) {
 			return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "mka: FLAC track config is not a STREAMINFO block")
 		}
 		priv := append([]byte("fLaC"), 0x80, 0x00, 0x00, byte(flac.StreamInfoLen))
-		return append(priv, cfg...), nil
+		speakers := flacmask.Block(t.Fmt)
+		if speakers != nil {
+			priv[4] = 0x00 // STREAMINFO is not the last block
+		}
+		return slices.Concat(priv, cfg, speakers), nil
 	case codec.PCM:
 		return nil, nil
 	}
-	return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "mka: no CodecPrivate for codec "+string(id))
+	return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "mka: no CodecPrivate for codec "+string(t.Codec))
 }
 
 // pcmContainerBits is the Matroska BitDepth for a PCM track: the container word

@@ -8,6 +8,8 @@ import (
 
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/codecname"
+	"github.com/colespringer/waxflow/container/internal/waveformat"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -869,9 +871,15 @@ func isSegmentLevel(id uint32) bool {
 
 // codecName trims the Matroska "A_" prefix for diagnostics. The two MPEG
 // audio layers before III are named as well, since their CodecIDs say only
-// "L1" and "L2" and the decoder this build has is Layer III's alone.
-func codecName(codecID string) string {
+// "L1" and "L2" and the decoder this build has is Layer III's alone, and so is
+// an ACM track's codec, which the WAVEFORMATEX in private alone says.
+func codecName(codecID string, private []byte) string {
 	switch codecID {
+	case "A_MS/ACM":
+		ex, _ := waveformat.Parse(private)
+		if name := codecname.WaveFormat(ex.Format()); name != "" {
+			return "MS/ACM (" + name + ")"
+		}
 	case "":
 		return "unknown"
 	case "A_MPEG/L1":

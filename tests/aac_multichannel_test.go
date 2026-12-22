@@ -485,14 +485,11 @@ func TestAACConfig7Refused(t *testing.T) {
 // TestAACMultichannelToLossless pins the other end of the pipeline: a
 // decoded multichannel source has to survive an encode, not just decode.
 //
-// Every configuration runs, because the outcome is not the same for all
-// of them and testing only 5.1 hid that. FLAC fixes the speaker
-// assignment per channel count, and its four-channel assignment is quad
-// (FL FR BL BR). AAC's configuration 4 is a centre and a back centre, a
-// layout FLAC has no way to name, so it is refused -- correctly, but the
-// refusal has to say so, since audio.Format.String does not print the
-// layout and the message would otherwise name two identical formats.
-// WAV carries an explicit mask and takes all four.
+// Every configuration runs, because they are not stated alike and testing
+// only 5.1 hid that. FLAC assigns each channel count one set of speakers,
+// quad (FL FR BL BR) for four, and AAC's configuration 4 is a centre and a
+// back centre, which a FLAC names in a comment. WAV carries an explicit mask
+// for all of them.
 func TestAACMultichannelToLossless(t *testing.T) {
 	for _, l := range mcLayouts {
 		t.Run(l.name, func(t *testing.T) {
@@ -514,20 +511,6 @@ func TestAACMultichannelToLossless(t *testing.T) {
 			var flac bytes.Buffer
 			_, err := waxflow.New().Transcode(context.Background(), fileSource(t, mcFixture(t, l, "m4a")),
 				"m4a", &flac, waxflow.TranscodeOptions{Format: "flac"})
-			if l.want != audio.DefaultLayout(n) {
-				// The FLAC assignment for this count is a different set of
-				// speakers, so there is nowhere to put this layout.
-				if err == nil {
-					t.Fatalf("%s encoded to flac, whose %d-channel assignment is %v",
-						l.name, n, audio.DefaultLayout(n))
-				}
-				for _, want := range []string{l.want.String(), audio.DefaultLayout(n).String()} {
-					if !strings.Contains(err.Error(), want) {
-						t.Errorf("%s to flac: error = %q, want it to name %q", l.name, err, want)
-					}
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("%s to flac: %v", l.name, err)
 			}

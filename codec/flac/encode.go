@@ -137,9 +137,9 @@ type Encoder struct {
 }
 
 // NewEncoder returns an Encoder for integer PCM in format f. A nil opts
-// selects DefaultEncoderLevel. The format's layout must be the channel
-// convention FLAC implies (the default layout), which is what the
-// pipeline produces.
+// selects DefaultEncoderLevel. Any layout encodes alike: a stream's frames
+// name no speakers, and its container states the ones FLAC does not assign to
+// the channel count.
 func NewEncoder(f audio.Format, opts *EncoderOptions) (*Encoder, error) {
 	level := DefaultEncoderLevel
 	firstFrame := int64(0)
@@ -169,19 +169,9 @@ func NewEncoder(f audio.Format, opts *EncoderOptions) (*Encoder, error) {
 	if _, err := si.MarshalBinary(); err != nil {
 		return nil, err
 	}
-	if want := si.PCMFormat(); f != want {
-		if f.Layout != want.Layout && f.Rate == want.Rate && f.Channels == want.Channels &&
-			f.Type == want.Type && f.BitDepth == want.BitDepth {
-			// Only the layout differs, and audio.Format.String does not
-			// print it, so naming the two formats would print the same
-			// text twice. FLAC fixes the speaker assignment per channel
-			// count (four channels are quad), so a layout it does not name
-			// has nowhere to be stored: AAC's 4.0, a centre and a back
-			// centre, is the one that reaches here.
-			return nil, waxerr.New(waxerr.CodeUnsupportedFormat,
-				fmt.Sprintf("flac: cannot encode channel layout %v (FLAC assigns %d channels as %v)",
-					f.Layout, f.Channels, want.Layout))
-		}
+	want := si.PCMFormat()
+	want.Layout = f.Layout
+	if f != want {
 		return nil, waxerr.New(waxerr.CodeUnsupportedFormat,
 			fmt.Sprintf("flac: cannot encode format %v (nearest encodable is %v)", f, want))
 	}

@@ -3,6 +3,7 @@ package dsp
 import (
 	"io"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/audio"
@@ -688,6 +689,34 @@ func TestGainApplied(t *testing.T) {
 		if d := math.Abs(float64(b[i]) - float64(a[i])/2); d > 1.5 {
 			t.Fatalf("sample %d: %d vs source %d (want half, within dither)", i, b[i], a[i])
 		}
+	}
+}
+
+// TestMixLandsOnTheSpecsLayout: a count has one conventional layout, and a
+// caller whose speakers are others says so.
+func TestMixLandsOnTheSpecsLayout(t *testing.T) {
+	const four0 = audio.FrontLeft | audio.FrontRight | audio.FrontCenter | audio.BackCenter
+	mono := intFormat(48000, 1, 16)
+	src := sineBuf(mono, 1000, 440, 0.5)
+	defer audio.Put(src)
+	c, err := NewChain(NewSource(newMemSource(src, 1000), mono), ChainSpec{Channels: 4, Layout: four0, BitDepth: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	if got := c.Format().Layout; got != four0 {
+		t.Errorf("the chain delivers %v, want %v", got, four0)
+	}
+	out := readAll(t, c, 1000)
+	defer audio.Put(out)
+	for ch := range 4 {
+		loud := slices.ContainsFunc(out.ChanI(ch), func(v int32) bool { return v > 1000 })
+		if want := ch == 2; loud != want {
+			t.Errorf("channel %d of FL FR FC BC carries the mono source: %v, want %v", ch, loud, want)
+		}
+	}
+	if _, err := NewChain(NewSource(newMemSource(src, 1000), mono), ChainSpec{Channels: 6, Layout: four0}); err == nil {
+		t.Error("four speakers for six channels: want error")
 	}
 }
 
