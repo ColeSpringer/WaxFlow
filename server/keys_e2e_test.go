@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxflow"
+	"github.com/colespringer/waxflow/client"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/internal/meta"
 	"github.com/colespringer/waxflow/internal/testutil"
@@ -155,7 +156,6 @@ const (
 	spanAAC   = "&from=1024&to=4096"       // whole 1024-sample frames
 	spanRamp  = "&from=48000&to=96000"     // one second of the ramp
 	gainOff   = "&gain=off"                // a timeline refuses the daemon's tag mode
-	xfade     = "&crossfadeSeconds=2"      // fits the timeline's two members
 	seek      = "&t=1.5"                   // inside the ramp and the timeline
 	lossyQ    = "low med high"             // every q= preset
 	lossyRows = "mp3 opus aac he-aac"      // the rows a bit rate applies to
@@ -163,10 +163,11 @@ const (
 )
 
 // keyMatrix lists the requests, by the surface each asks and the rung each
-// takes. tl is a timeline of two 16-bit members, mixed one of a 16-bit and a
-// 24-bit member, and withWebM one of a WAV and a Matroska member, whose
-// demuxer's revision the timeline's key lists.
-func keyMatrix(tl, mixed, withWebM string) (cases []keyCase) {
+// takes. tl is a timeline of two 16-bit members, faded the same two with a
+// crossfade between them, mixed one of a 16-bit and a 24-bit member, and
+// withWebM one of a WAV and a Matroska member, whose demuxer's revision the
+// timeline's key lists.
+func keyMatrix(tl, faded, mixed, withWebM string) (cases []keyCase) {
 	type ask struct{ name, query string }
 	add := func(surface, rung string, asks []ask) {
 		for _, a := range asks {
@@ -275,8 +276,8 @@ func keyMatrix(tl, mixed, withWebM string) (cases []keyCase) {
 	add("timeline", "transcode", []ask{
 		{"tl-flac", "tl=" + tl + "&format=flac" + gainOff},
 		{"tl-opus", "tl=" + tl + "&format=opus" + gainOff},
-		{"tl-flac-crossfade", "tl=" + tl + "&format=flac" + gainOff + xfade},
-		{"tl-opus-crossfade", "tl=" + tl + "&format=opus" + gainOff + xfade},
+		{"tl-flac-crossfade", "tl=" + faded + "&format=flac" + gainOff},
+		{"tl-opus-crossfade", "tl=" + faded + "&format=opus" + gainOff},
 		{"tl-opus-seek", "tl=" + tl + "&format=opus" + gainOff + seek},
 		{"tl-opus-gain", "tl=" + tl + "&format=opus&gain=-3"},
 		{"tl-vorbis-q-high", "tl=" + tl + "&format=vorbis&q=high" + gainOff},
@@ -313,7 +314,7 @@ func keyMatrix(tl, mixed, withWebM string) (cases []keyCase) {
 		// A 20-bit FLAC cannot be copied: the segments carry it at 24.
 		{"hls-flac20", srcFLAC20 + "&format=flac"},
 		{"hls-tl-opus", "tl=" + tl + "&format=opus" + gainOff},
-		{"hls-tl-opus-crossfade", "tl=" + tl + "&format=opus" + gainOff + xfade},
+		{"hls-tl-opus-crossfade", "tl=" + faded + "&format=opus" + gainOff},
 		{"hls-tl-flac-mixed-width", "tl=" + mixed + "&format=flac" + gainOff},
 		{"hls-tl-flac-webm-member", "tl=" + withWebM + "&format=flac" + gainOff},
 		{"hls-ref-not-utf8", straySrc + "&format=flac"},
@@ -467,9 +468,10 @@ func TestGoldenCacheKeys(t *testing.T) {
 
 	env, log := keyEnv(t)
 	tl := mintTimeline(t, env, []string{"lib/tl-a.wav", "lib/tl-b.wav"}).Tl
+	faded := mintTimelineSrcs(t, env, []client.TimelineSrc{{Src: "lib/tl-a.wav", CrossfadeSeconds: 1}, {Src: "lib/tl-b.wav"}}).Tl
 	mixed := mintTimeline(t, env, []string{"lib/tl-a.wav", "lib/sine-s24.flac"}).Tl
 	withWebM := mintTimeline(t, env, []string{"lib/tl-a.wav", "lib/seed.webm"}).Tl
-	run(env, log, keyMatrix(tl, mixed, withWebM))
+	run(env, log, keyMatrix(tl, faded, mixed, withWebM))
 
 	// The cover and the lyric sheet answer to the direct key of their source.
 	// Only a daemon with a tag mapper serves them, so they have one of their

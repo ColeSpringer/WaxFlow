@@ -96,7 +96,7 @@ func TestJobCloneIsDeep(t *testing.T) {
 			Skip:         []int{0},
 			MemberTitles: []string{"One", "Two"},
 			Pieces:       []PieceTag{{Number: 1, Title: "One"}},
-			Spans:        []MemberSpan{{From: 10, To: 20}, {}},
+			Spans:        []MemberSpan{{From: 10, To: 20, CrossfadeSeconds: 6}, {}},
 		},
 		Created:  started,
 		Started:  &started,

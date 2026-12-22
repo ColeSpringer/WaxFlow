@@ -59,7 +59,7 @@ var hlsParamNames = map[string]bool{
 var hlsMintParamNames = map[string]bool{
 	"src": true, "tl": true, "format": true, "bitrate": true, "bitrates": true,
 	"hev2": true, "bits": true, "rate": true, "ch": true, "gain": true,
-	"dynamics": true, "segDur": true, "from": true, "to": true, "crossfadeSeconds": true,
+	"dynamics": true, "segDur": true, "from": true, "to": true,
 }
 
 // memberSource is one resolved source as a run needs it: a timeline's member,
@@ -77,6 +77,9 @@ type memberSource struct {
 	// below.
 	From int64
 	To   int64
+	// CrossfadeSeconds is the longest a timeline member fades into the next
+	// (memberCrossfades).
+	CrossfadeSeconds float64
 	// SrcTrack is the source's own pre-narrow track, measured whenever this
 	// member can be sliced (a timeline member, or a spanned single source).
 	// The worker re-anchors a freshly opened member's advisory declaration to
@@ -202,7 +205,7 @@ func (s *Server) prepareHLS(r *http.Request) (*hlsRequest, error) {
 		m = meta.WithContainerTags(s.readMeta(r.Context(), req.srcs[0], false), s.containerTagsFor(r.Context(), req.srcs[0]))
 		rmx = req.srcs[0]
 	}
-	if req.variantPlan, err = s.planHLSVariant(r.Context(), desc, memberTracks(req.members), m, rmx); err != nil {
+	if req.variantPlan, err = s.planHLSVariant(r.Context(), desc, req.members, m, rmx); err != nil {
 		return nil, err
 	}
 	canonical := canonicalHLSParams(req.plan, req.opts.GainDB, req.opts.Dynamics, descSpan(desc), req.opts.HEAACv2)
@@ -397,7 +400,7 @@ func (s *Server) resolveMember(ctx context.Context, i int, ref timeline.Member,
 	}
 	ok = true
 	return memberSource{Ref: string(ref.Src), ID: f.ID, Ext: f.Ext,
-		From: ref.From, To: ref.To, SrcTrack: srcTrack, Track: track}, f, nil
+		From: ref.From, To: ref.To, CrossfadeSeconds: ref.CrossfadeSeconds, SrcTrack: srcTrack, Track: track}, f, nil
 }
 
 // memberTracks are the members' tracks in order: what a variant or a timeline
@@ -416,14 +419,12 @@ func memberTracks(members []memberSource) []container.Track {
 // playthrough is not its first track's, just as a two-minute span's is not the
 // hour-long rip it was cut from.
 //
-// The span narrows the track through the same funnel planHLSVariant uses, so
-// the duration the TTL is sized from is the duration the playlist promises.
-// copts is what the timeline is built with for the same reason: a crossfade
-// shortens the stream, and a TTL sized from a length nothing delivers is one
-// more way for the plan and the run to disagree.
-func hlsDuration(desc hls.Descriptor, tracks []container.Track, copts waxflow.ConcatOptions) (float64, error) {
+// The span narrows the track through the same funnel planHLSVariant uses, and
+// a timeline's crossfades shorten it as they do the plan, so the duration the
+// TTL is sized from is the duration the playlist promises.
+func hlsDuration(desc hls.Descriptor, members []memberSource) (float64, error) {
 	if desc.Tl == "" {
-		track := tracks[0]
+		track := members[0].Track
 		if sp := descSpan(desc); sp.narrowed() {
 			var err error
 			if track, err = waxflow.SpanTrack(track, sp.from, sp.end()); err != nil {
@@ -432,7 +433,7 @@ func hlsDuration(desc hls.Descriptor, tracks []container.Track, copts waxflow.Co
 		}
 		return DurationSeconds(track.Samples, track.Fmt.Rate), nil
 	}
-	boundaries, env, err := waxflow.ConcatBoundaries(tracks, copts)
+	boundaries, env, err := timelineBoundaries(members)
 	if err != nil {
 		return 0, err
 	}
@@ -452,9 +453,10 @@ func hlsRef(desc hls.Descriptor) string {
 // source's own for a single-track stream, the digest for a timeline.
 //
 // The digest is enough by itself, which is the whole point of content-
-// addressing it. It covers every member's reference and identity, so any
-// change to any member is a different digest and therefore a different key,
-// and there is no second list identity that could disagree with it.
+// addressing it. It covers every member's reference, identity, window and
+// crossfade, so any change to any member is a different digest and therefore a
+// different key, and there is no second list identity that could disagree with
+// it.
 //
 // shown is the same identity as the sidecar records it: JSON, so the
 // reference is in text form where key hashes its own bytes.
@@ -481,8 +483,8 @@ func (s *Server) measureSamples(ctx context.Context, src *source.File) (containe
 
 // planHLSVariant maps one variant descriptor onto engine options and its
 // segment plan, mirroring planTranscode's policy checks so /stream and
-// HLS cannot drift. tracks is the single source's track, or the timeline's
-// members' tracks in order.
+// HLS cannot drift. members is the single source, or the timeline's members in
+// order, of which the plan reads the tracks and the crossfades.
 // rmx is the source to try the remux rung against, nil to skip it. The rung
 // changes what a plan prints (an HE-AAC copy answers the stream's own
 // signalling, mp4a.40.5 or mp4a.40.29, where the transcode rung answers an
@@ -493,9 +495,9 @@ func (s *Server) measureSamples(ctx context.Context, src *source.File) (containe
 // The playlist cap is checked here, where the mint, the master and every
 // per-variant handler all plan, so a URL that mints is one whose media
 // playlist lists.
-func (s *Server) planHLSVariant(ctx context.Context, desc hls.Descriptor, tracks []container.Track, m *meta.Info,
+func (s *Server) planHLSVariant(ctx context.Context, desc hls.Descriptor, members []memberSource, m *meta.Info,
 	rmx *source.File) (variantPlan, error) {
-	vp, err := s.planHLSRung(ctx, desc, tracks, m, rmx)
+	vp, err := s.planHLSRung(ctx, desc, members, m, rmx)
 	if err == nil && vp.plan.Segments > maxPlaylistSegments {
 		err = waxerr.New(waxerr.CodeInvalidRequest,
 			fmt.Sprintf("segment duration yields %d segments (max %d); raise segDur", vp.plan.Segments, maxPlaylistSegments))
@@ -563,7 +565,7 @@ func (s *Server) refuseHLSQuery(desc hls.Descriptor) error {
 
 // planHLSRung is planHLSVariant short of the playlist cap: the first rung that
 // serves the variant, and its plan.
-func (s *Server) planHLSRung(ctx context.Context, desc hls.Descriptor, tracks []container.Track, m *meta.Info,
+func (s *Server) planHLSRung(ctx context.Context, desc hls.Descriptor, members []memberSource, m *meta.Info,
 	rmx *source.File) (variantPlan, error) {
 	fail := func(err error) (variantPlan, error) { return variantPlan{}, err }
 	opts, err := s.hlsVariantOptions(desc, m)
@@ -577,24 +579,18 @@ func (s *Server) planHLSRung(ctx context.Context, desc hls.Descriptor, tracks []
 	var plan *waxflow.SegmentPlan
 	var copts waxflow.ConcatOptions
 	if desc.Tl != "" {
-		// The descriptor spells the crossfade in seconds; convert it on the
-		// members' fixed formats, once: the worker builds its Concat from these
-		// copts, so the plan's length and the run's cannot disagree. A crossfade
-		// too long for the members is refused here at plan time (checkCrossfade
-		// inside ConcatTrack), so an oversized or tampered value 400s rather than
-		// serving a playlist the stream cannot fill. The delivered width rides
-		// the same helper, so the timeline is planned at the width it is encoded
-		// at.
-		if copts, err = s.timelineOptionsFor(tracks, desc.CrossfadeSeconds, opts); err != nil {
+		// The worker builds its Concat from these copts, so the plan's length
+		// and the run's cannot disagree.
+		if copts, err = s.timelineOptionsFor(members, opts); err != nil {
 			return fail(err)
 		}
-		plan, err = s.eng.PlanSegmentsTimeline(tracks, copts, opts, desc.SegDur)
+		plan, err = s.eng.PlanSegmentsTimeline(memberTracks(members), copts, opts, desc.SegDur)
 	} else {
 		// The full source track, measured exact for a span (resolveMember). The
 		// copy rungs plan from it directly; only the transcode fallback narrows it
 		// to a virtual track, because only a decode addresses the span by re-timing.
 		// With no source to read (mint-time validation) only the transcode plans.
-		src := tracks[0]
+		src := members[0].Track
 		if rmx != nil {
 			if vp, ok, err := s.planHLSCopy(ctx, desc, rmx, src, opts); err != nil || ok {
 				return vp, err
@@ -733,16 +729,7 @@ func (s *Server) handleHLSMaster(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	tracks := memberTracks(req.members)
-	crossfade, err := waxflow.CrossfadeSamples(tracks, desc.CrossfadeSeconds)
-	if err != nil {
-		s.writeError(w, err)
-		return
-	}
-	// The TTL is sized from the delivered duration, which a crossfade shortens;
-	// hlsDuration reads the same copts the variants plan with so the lifetime and
-	// the playlists agree about how long the stream is.
-	duration, err := hlsDuration(desc, tracks, s.timelineOptions(crossfade))
+	duration, err := hlsDuration(desc, req.members)
 	if err != nil {
 		s.writeError(w, err)
 		return
@@ -774,7 +761,7 @@ func (s *Server) handleHLSMaster(w http.ResponseWriter, r *http.Request) {
 	var variants []m3u8.MasterVariant
 	for _, kbps := range desc.Ladder() {
 		vdesc := desc.Variant(kbps)
-		vp, err := s.planHLSVariant(r.Context(), vdesc, tracks, m, rmx)
+		vp, err := s.planHLSVariant(r.Context(), vdesc, req.members, m, rmx)
 		if err != nil {
 			s.writeError(w, err) // one bad rung fails the master honestly
 			return
@@ -1826,14 +1813,10 @@ func (s *Server) mintHLSDescriptor(ctx context.Context, params SignParams) (hls.
 		return hls.Descriptor{}, 0, err
 	}
 	d.From, d.To = sp.from, sp.to
-	// Each duration is refused here when it is not finite, before anything
-	// resolves; Canonical below refuses one for any float the descriptor
-	// holds, since it could not be encoded.
-	v, ok := get("crossfadeSeconds")
-	if d.CrossfadeSeconds, err = parseSeconds("crossfadeSeconds", "for a butt-join", v, ok); err != nil {
-		return hls.Descriptor{}, 0, err
-	}
-	v, ok = get("segDur")
+	// Refused here when it is not finite, before anything resolves; Canonical
+	// below refuses that for any float the descriptor holds, since it could not
+	// be encoded.
+	v, ok := get("segDur")
 	if d.SegDur, err = parseSeconds("segDur", "for the default segment duration", v, ok); err != nil {
 		return hls.Descriptor{}, 0, err
 	}
@@ -1891,22 +1874,17 @@ func (s *Server) mintHLSDescriptor(ctx context.Context, params SignParams) (hls.
 	if err := s.resolveHLSSources(ctx, req); err != nil {
 		return hls.Descriptor{}, 0, err
 	}
-	tracks := memberTracks(req.members)
 	for _, kbps := range out.Ladder() {
 		// Mint-time validation plans with nil metadata: the resolved gain
 		// value never shapes plan validity, only playback bytes. It hands the
 		// remux rung no source for the same reason: a mint validates that some
 		// rung can serve the variant, and rung 3 always can wherever rung 2
 		// could, so paying for a packet walk here would buy nothing.
-		if _, err := s.planHLSVariant(ctx, out.Variant(kbps), tracks, nil, nil); err != nil {
+		if _, err := s.planHLSVariant(ctx, out.Variant(kbps), req.members, nil, nil); err != nil {
 			return hls.Descriptor{}, 0, err
 		}
 	}
-	crossfade, err := waxflow.CrossfadeSamples(tracks, out.CrossfadeSeconds)
-	if err != nil {
-		return hls.Descriptor{}, 0, err
-	}
-	duration, err := hlsDuration(out, tracks, s.timelineOptions(crossfade))
+	duration, err := hlsDuration(out, req.members)
 	if err != nil {
 		return hls.Descriptor{}, 0, err
 	}

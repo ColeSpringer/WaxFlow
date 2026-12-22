@@ -27,19 +27,6 @@ func TestDescriptorRoundTrip(t *testing.T) {
 	}
 }
 
-// TestDescriptorCrossfadeRoundTrip pins that a timeline's crossfade survives the
-// wire form, so a signed URL carries the blend the mint was asked for.
-func TestDescriptorCrossfadeRoundTrip(t *testing.T) {
-	d := Descriptor{Tl: strings.Repeat("a", 43), Format: "opus", CrossfadeSeconds: 0.25}
-	got, err := DecodeDescriptor(d.Encode())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.CrossfadeSeconds != 0.25 {
-		t.Fatalf("crossfadeSeconds round-tripped to %v, want 0.25", got.CrossfadeSeconds)
-	}
-}
-
 func TestDescriptorLadder(t *testing.T) {
 	d := Descriptor{Src: "s", ID: "i", Format: "opus", Bitrates: []int{64, 96, 160}}
 	got, err := DecodeDescriptor(d.Encode())
@@ -77,7 +64,9 @@ func TestDescriptorRejections(t *testing.T) {
 		"zero-ladder-rung": enc(`{"ver":1,"src":"s","id":"i","format":"opus","bitrates":[96,0]}`),
 		"both-bitrates":    enc(`{"ver":1,"src":"s","id":"i","format":"opus","bitrate":96,"bitrates":[64]}`),
 		"oversized":        enc(`{"ver":1,"src":"` + strings.Repeat("a", maxDescriptorBytes) + `","id":"i","format":"opus"}`),
-		"neg-crossfade":    enc(`{"ver":1,"src":"s","id":"i","format":"opus","crossfadeSeconds":-1}`),
+		// A crossfade is a timeline member's, inside the digest: a URL signed
+		// when it was the descriptor's own does not play.
+		"a-crossfade": enc(`{"ver":1,"tl":"` + strings.Repeat("a", 43) + `","format":"opus","crossfadeSeconds":6}`),
 		// Decoding these would substitute U+FFFD and hand back a src naming a
 		// different file, so they are refused instead.
 		"not-utf8":       enc("{\"ver\":1,\"src\":\"caf\xe9\",\"id\":\"i\",\"format\":\"opus\"}"),
@@ -91,9 +80,7 @@ func TestDescriptorRejections(t *testing.T) {
 		// every & as the six-byte \u0026.
 		"inflates-by-escaping": enc(`{"ver":1,"src":"s","id":"` +
 			strings.Repeat("&", maxDescriptorBytes/2) + `","format":"opus"}`),
-		// A crossfade blends a timeline's seam; a single source has none.
-		"src-and-crossfade": enc(`{"ver":1,"src":"s","id":"i","format":"opus","crossfadeSeconds":0.5}`),
-		"malformed-escape":  enc(`{"ver":1,"src":"pct:lib/100%.flac","id":"i","format":"opus"}`),
+		"malformed-escape": enc(`{"ver":1,"src":"pct:lib/100%.flac","id":"i","format":"opus"}`),
 	}
 	for name, v := range cases {
 		if _, err := DecodeDescriptor(v); waxerr.CodeOf(err) != waxerr.CodeInvalidRequest {
@@ -208,7 +195,7 @@ func TestCanonicalRefusesANonFiniteFloat(t *testing.T) {
 		}
 		field.SetFloat(keep)
 	}
-	if floats < 2 {
-		t.Errorf("found %d float fields, want segDur and crossfadeSeconds at least", floats)
+	if floats == 0 {
+		t.Error("found no float field, want segDur at least")
 	}
 }

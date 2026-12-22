@@ -224,8 +224,8 @@ func (d *Demuxer) advanceBlock(ctx context.Context) error {
 func (d *Demuxer) stepSegment(ctx context.Context) (done bool, err error) {
 	if d.recording && d.walkLimit >= 0 && d.curOff >= d.walkLimit {
 		// Stopping before the element is read is what makes the walk
-		// resumable: curOff is exactly the limit cluster's first byte and
-		// enterCluster has not stamped it, so a resume stamps it once.
+		// resumable: curOff is exactly the limit cluster's first byte, so a
+		// resume enters it, and indexes it, once.
 		d.walkStopped = true
 		return true, nil
 	}
@@ -283,12 +283,10 @@ func (d *Demuxer) stepSegment(ctx context.Context) (done bool, err error) {
 }
 
 // enterCluster positions the cursor inside a cluster and records its extent.
-// While ensureWalk is recording, it also stamps the cluster's start offset with
-// the exact cumulative sample position of its first frame.
+// A walk also notes where the cluster starts, for walkFrame to index.
 func (d *Demuxer) enterCluster(e element, startOff int64) {
-	if d.recording && len(d.clusterIndex) < maxClusters {
-		d.clusterIndex = append(d.clusterIndex, clusterPos{off: startOff, sample: d.walkCumulative,
-			frames: int64(d.walkFrames), bytes: d.walkBytes})
+	if d.recording {
+		d.walkCluster = startOff
 	}
 	d.inCluster = true
 	d.clusterCursor = e.dataOff
@@ -497,9 +495,11 @@ func (d *Demuxer) loadBlockGroup(g element) (bool, error) {
 	return d.loadBlock(blockOff, blockSize, discardNS)
 }
 
-// clusterPos anchors a cluster's start offset to the exact cumulative sample
-// position of its first frame, and counts the selected track's frames and
-// their bytes before it, which mp3Backoff measures main data by.
+// clusterPos anchors a cluster's start offset to the exact position a decode
+// begun there first delivers: its first frame's start, or for Vorbis the
+// position behind that frame, which a restarted decoder only primes on. It
+// also counts the selected track's frames and their bytes before the cluster,
+// which mp3Backoff measures main data by.
 type clusterPos struct {
 	off    int64
 	sample int64
@@ -636,7 +636,7 @@ func (d *Demuxer) walk(ctx context.Context, limit int64) error {
 		d.walkMid, d.walkMidCount = 0, 0
 		d.walkTail, d.walkTailOver, d.walkTailTrims = 0, 0, d.walkTailTrims[:0]
 		d.walkTailCount = 0
-		d.walkFrames = 0
+		d.walkFrames, d.walkCluster = 0, 0
 		d.midTrims = nil
 		d.clusterIndex = d.clusterIndex[:0]
 		d.resetReading(d.firstClusterOff)
@@ -691,14 +691,15 @@ func (d *Demuxer) walk(ctx context.Context, limit int64) error {
 	return nil
 }
 
-// walkFrame counts one frame into the walk. Its trim comes off the running
-// position, so cluster anchors are the positions a read delivers. The trims
-// that run up to the newest frame are the end-trim candidate (walkTail): a
-// frame trimmed whole extends them, and one that plays anything turns them
-// into inner trims, which is what makes walkMid and the recorded positions
-// the inner trims alone. A position is on the raw timeline (every frame
-// whole), clamped to its frame; past maxMidTrims the sum keeps counting and
-// the list stops.
+// walkFrame counts one frame into the walk, and indexes the cluster it is the
+// first frame of, so one with no frame of the track is not a landing. Its trim
+// comes off the running position, so cluster anchors are the positions a read
+// delivers. The trims that run up to the newest frame are the end-trim
+// candidate (walkTail): a frame trimmed whole extends them, and one that plays
+// anything turns them into inner trims, which is what makes walkMid and the
+// recorded positions the inner trims alone. A position is on the raw timeline
+// (every frame whole), clamped to its frame; past maxMidTrims the sum keeps
+// counting and the list stops.
 func (d *Demuxer) walkFrame(f frameLoc) {
 	clamped := min(f.pad, f.dur)
 	if clamped < f.dur && d.walkTail > 0 {
@@ -706,6 +707,17 @@ func (d *Demuxer) walkFrame(f frameLoc) {
 		d.walkMidCount += d.walkTailCount
 		d.midTrims = append(d.midTrims, d.walkTailTrims[:min(len(d.walkTailTrims), maxMidTrims-len(d.midTrims))]...)
 		d.walkTail, d.walkTailCount, d.walkTailTrims = 0, 0, d.walkTailTrims[:0]
+	}
+	if d.walkCluster > 0 {
+		at := d.walkCumulative
+		if d.setup.id == codec.Vorbis {
+			at += f.dur - clamped
+		}
+		if len(d.clusterIndex) < maxClusters {
+			d.clusterIndex = append(d.clusterIndex, clusterPos{off: d.walkCluster, sample: at,
+				frames: int64(d.walkFrames) - 1, bytes: d.walkBytes})
+		}
+		d.walkCluster = 0
 	}
 	d.walkCumulative += f.dur - clamped
 	d.walkRaw += f.dur
@@ -820,7 +832,7 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 	searchRaw := max(sample-d.seekPreRollSamples, 0)
 	clusterOff, landed := d.firstClusterOff, int64(0)
 	if len(d.clusterIndex) > 0 {
-		// The last cluster whose first frame is at or before the search point.
+		// The last cluster anchored at or before the search point.
 		idx := sort.Search(len(d.clusterIndex), func(i int) bool {
 			return d.clusterIndex[i].sample > searchRaw
 		}) - 1

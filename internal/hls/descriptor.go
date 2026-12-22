@@ -102,20 +102,6 @@ type Descriptor struct {
 	// track boundary of a gapless album.
 	From int64 `json:"from,omitempty"`
 	To   int64 `json:"to,omitempty"`
-	// CrossfadeSeconds blends each timeline seam over this many seconds,
-	// equal-power; 0 (the default) is a butt-join, exactly as before crossfade
-	// existed on the wire. It is seconds rather than samples because a client
-	// cannot know the envelope rate (the maximum member rate) and so cannot
-	// express the blend in samples; the server converts it once the members are
-	// measured (waxflow.CrossfadeSamples).
-	//
-	// It rides the descriptor as a rendering option, not a timeline-identity
-	// input: the tl= digest covers the members alone, so two renders
-	// of one timeline that differ only by crossfade share a digest and are kept
-	// apart downstream by the cache key (crossfadeVersion). A crossfade is
-	// meaningless on a single source, which has no seam, so it is exclusive with
-	// Src exactly as a span is exclusive with Tl.
-	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
 // Canonical returns d as a request carrying it would decode, which is the
@@ -123,14 +109,8 @@ type Descriptor struct {
 // through here before it is encoded: it refuses a float that is not finite,
 // which Encode cannot write and no decode can produce.
 func (d Descriptor) Canonical() (Descriptor, error) {
-	for _, f := range []struct {
-		name string
-		x    float64
-	}{{"segDur", d.SegDur}, {"crossfadeSeconds", d.CrossfadeSeconds}} {
-		if math.IsNaN(f.x) || math.IsInf(f.x, 0) {
-			return Descriptor{}, waxerr.New(waxerr.CodeInvalidRequest,
-				fmt.Sprintf("hls: descriptor %s must be finite", f.name))
-		}
+	if math.IsNaN(d.SegDur) || math.IsInf(d.SegDur, 0) {
+		return Descriptor{}, waxerr.New(waxerr.CodeInvalidRequest, "hls: descriptor segDur must be finite")
 	}
 	return DecodeDescriptor(d.Encode())
 }
@@ -271,18 +251,6 @@ func DecodeDescriptor(s string) (Descriptor, error) {
 		// while a descriptor-level span here would have to address the
 		// timeline's own envelope, which is not what these samples mean.
 		return bad("names a tl and a span; a span bounds one source")
-	case d.CrossfadeSeconds < 0:
-		// Non-negative here; finiteness is guarded server-side before Encode,
-		// because JSON carries no NaN or Inf (the decoder rejects an overflowing
-		// number outright) and Marshal would panic on one, so neither can reach a
-		// decoded descriptor.
-		return bad("crossfadeSeconds %g is negative", d.CrossfadeSeconds)
-	case d.CrossfadeSeconds > 0 && d.Src != "":
-		// The mirror of the span rule above: a crossfade blends a seam between
-		// two members, and a single source has none. Refused rather than
-		// silently ignored, so a caller who spelled it on the wrong URL learns
-		// it did nothing.
-		return bad("names a src and a crossfade; a crossfade blends a timeline's seams")
 	}
 	if err := CheckBitrate(d.Bitrate); err != nil {
 		return bad("%s", waxerr.Message(err))

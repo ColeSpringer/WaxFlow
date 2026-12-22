@@ -230,11 +230,11 @@ func TestAMistypedFieldIsNamedByItsKey(t *testing.T) {
 		{"/jobs", `{"type": "merge", "srcs": "lib/sine.wav"}`, "request body: srcs: want an array"},
 		{"/jobs", `[]`, "request body: want an object"},
 		{"/hls/timeline", `{"srcs": [{"src": "lib/sine.wav", "from": "x"}]}`, "request body: srcs.from: want an integer"},
-		{"/hls/timeline", `{"srcs": [], "crossfadeSeconds": "2"}`, "request body: crossfadeSeconds: want a number"},
+		{"/hls/timeline", `{"srcs": [{"src": "lib/sine.wav", "crossfadeSeconds": "2"}]}`, "request body: srcs.crossfadeSeconds: want a number"},
 		{"/probe", `{"src": "lib/sine.wav", "strict": "yes"}`, "request body: strict: want a boolean"},
 		// A number the key's type cannot hold is named, not asked for again.
 		{"/jobs", job + `"vorbisQuality": 1e400}`, "request body: vorbisQuality: 1e400 is out of range"},
-		{"/hls/timeline", `{"srcs": [], "crossfadeSeconds": -1e400}`, "request body: crossfadeSeconds: -1e400 is out of range"},
+		{"/hls/timeline", `{"srcs": [{"src": "lib/sine.wav", "crossfadeSeconds": -1e400}]}`, "request body: srcs.crossfadeSeconds: -1e400 is out of range"},
 		{"/jobs", job + `"bitrate": 99999999999999999999}`, "request body: bitrate: 99999999999999999999 is out of range"},
 		{"/jobs", `{"type": "split", "src": "lib/sine.wav", "format": "flac", "cuts": [99999999999999999999]}`,
 			"request body: cuts: 99999999999999999999 is out of range"},

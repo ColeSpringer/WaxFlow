@@ -626,7 +626,7 @@ type ConcatSource struct {
 // ConcatOptions configures a Concat. Build one and hand the same value to the
 // plan (PlanSegmentsTimeline or PlanTranscodeTimeline) and to the run
 // (Concat); Engine.ConcatOptionsFor builds it for a transcode. Nothing checks
-// that the two match. A Profile mismatch is a wrong cache key, a Crossfade
+// that the two match. A Profile mismatch is a wrong cache key, a Crossfades
 // mismatch a plan and a run that disagree about the timeline's length, and a
 // Channels mismatch a conversion the run refuses (Engine.TimelineChannels).
 type ConcatOptions struct {
@@ -635,14 +635,15 @@ type ConcatOptions struct {
 	// TranscodeOptions.ResampleProfile.
 	Profile resample.Profile
 
-	// Crossfade is how many envelope samples of each seam blend the two
-	// members meeting there; N members deliver sum(len) - (N-1)*Crossfade.
-	// Zero, the default, is a butt-join: sample len(a) is b's sample 0. There
-	// is no nonzero default. The blend is equal-power (cos/sin).
-	// ConcatTrack refuses with CodeInvalidRequest a negative value, a member
-	// shorter than the zones it carries (one on each edge member), and a zone
-	// over maxCrossfadeBytes.
-	Crossfade int64
+	// Crossfades is how many envelope samples blend the two members meeting at
+	// each seam: entry i is between members i and i+1, and N members deliver
+	// sum(len) less all N-1 entries. Zero is a butt-join, where sample len(a)
+	// is b's sample 0; nil, the default, is a butt-join at every seam. The
+	// blend is equal-power (cos/sin). ConcatTrack refuses with
+	// CodeInvalidRequest a list that is not one entry per seam, a negative
+	// entry, a member shorter than the two zones it carries, and a zone over
+	// maxCrossfadeBytes. FitCrossfades makes a list that passes.
+	Crossfades []int64
 
 	// Channels is the timeline's channel count. Zero keeps the envelope's, the
 	// widest member's. Nonzero makes it the envelope's, and each member of
@@ -656,10 +657,12 @@ type ConcatOptions struct {
 	Channels int
 }
 
-// maxCrossfadeBytes bounds one blend buffer at the largest buffer audio.Get
-// pools (its top size class, 4 Mi samples of 4 bytes): one sample more and
-// every seam allocates and drops 16 MiB.
-const maxCrossfadeBytes = 16 << 20
+// maxCrossfadeBytes bounds one blend buffer, which is what one request can make
+// a run hold. It carries 12 s of 5.1 at 192 kHz.
+const maxCrossfadeBytes = 64 << 20
+
+// maxCrossfadeFrames is maxCrossfadeBytes in frames of channels samples.
+func maxCrossfadeFrames(channels int) int64 { return maxCrossfadeBytes / (4 * int64(channels)) }
 
 // concatLayout is the timeline ConcatTrack and Concat build: concatShape's, with
 // a place in it for every member's speakers.
@@ -705,8 +708,8 @@ func concatSpeakers(tracks []container.Track, env audio.Format) error {
 // envelope, each member's normalized length (lens), the starts, the total, and
 // every refusal but concatSpeakers', which turns on the width of the output and
 // moves none of these. starts has len(tracks)+1 entries: starts[i] is member
-// i's first sample and the last is the total. Under a crossfade of X,
-// starts[i+1]-starts[i] is lens[i]-X, while member i still occupies lens[i]
+// i's first sample and the last is the total. starts[i+1]-starts[i] is lens[i]
+// less the crossfade at the seam, while member i still occupies lens[i]
 // samples.
 func concatShape(tracks []container.Track, opts ConcatOptions) (env audio.Format, lens, starts []int64, total int64, err error) {
 	if len(tracks) == 0 {
@@ -766,36 +769,33 @@ func concatShape(tracks []container.Track, opts ConcatOptions) (env audio.Format
 	}
 
 	lens = make([]int64, len(tracks))
-	starts = make([]int64, len(tracks)+1)
 	for i, t := range tracks {
 		lens[i] = concatMemberSamples(t, env)
-		total += lens[i]
-		// The next member begins at this one's tail zone, X before its end. The
-		// last carries no tail, so starts[N] is the total.
-		tail := int64(0)
-		if i < len(tracks)-1 {
-			tail = opts.Crossfade
-		}
-		starts[i+1] = starts[i] + lens[i] - tail
 	}
-	if err := checkCrossfade(lens, env.Rate, max(widest, env.Channels), opts.Crossfade); err != nil {
+	if err := checkCrossfades(lens, env.Rate, max(widest, env.Channels), opts.Crossfades); err != nil {
 		return audio.Format{}, nil, nil, 0, err
 	}
-	// One zone per seam, after every member's own ceil; starts[N] agrees.
-	total -= int64(len(tracks)-1) * opts.Crossfade
-	return env, lens, starts, total, nil
+	starts = make([]int64, len(tracks)+1)
+	for i, l := range lens {
+		// The next member begins at this one's tail zone. The last carries
+		// none, so starts[N] is the total.
+		starts[i+1] = starts[i] + l
+		if i < len(opts.Crossfades) {
+			starts[i+1] -= opts.Crossfades[i]
+		}
+	}
+	return env, lens, starts, starts[len(tracks)], nil
 }
 
 // ConcatTrack is the synthetic track a Concat of these members presents:
 // PCM in the envelope format (the highest rate, the most channels or
 // opts.Channels, laid out as the members of that count are, the deepest bit
-// depth, float if any member is float), the summed normalized length less one
-// Crossfade per seam, exact, and no trims. It is a pure function of the
-// headers, so a plan and a run agree. It refuses an empty list and a member
-// whose length is unknown or advisory (see ConcatSource.Track) with
-// CodeInvalidRequest; an invalid member format, and a member layout the
-// envelope cannot take, with CodeUnsupportedFormat; and what ConcatOptions
-// lists. The track carries no
+// depth, float if any member is float), the summed normalized length less the
+// Crossfades, exact, and no trims. It is a pure function of the headers, so a
+// plan and a run agree. It refuses an empty list and a member whose length is
+// unknown or advisory (see ConcatSource.Track) with CodeInvalidRequest; an
+// invalid member format, and a member layout the envelope cannot take, with
+// CodeUnsupportedFormat; and what ConcatOptions lists. The track carries no
 // mark of a timeline, so a plan built from it alone will not refuse a
 // conversion across a seam; the run does, off the Media. Ask
 // Engine.TimelineChannels for the width first.
@@ -822,10 +822,9 @@ func concatSynthetic(env audio.Format, total int64) container.Track {
 
 // MemberBoundary is one member's place on a concatenated timeline, in
 // samples at the envelope rate: OffsetSamples is its start on the timeline
-// and DurationSamples its own normalized length. Under a crossfade of X the
-// members overlap: member i occupies the DurationSamples from its offset,
-// which run X past the next member's offset, so the durations sum to the
-// total plus (N-1)X. At X=0 the members tile.
+// and DurationSamples its own normalized length. The crossfade at the seam
+// behind a member is its offset plus its duration, less the next member's
+// offset: 0 where the two join.
 type MemberBoundary struct {
 	OffsetSamples   int64 `json:"offsetSamples"`
 	DurationSamples int64 `json:"durationSamples"`
@@ -834,9 +833,9 @@ type MemberBoundary struct {
 // ConcatBoundaries reports each member's MemberBoundary and the envelope
 // format they are measured on, from the headers alone. It reads the shape
 // ConcatTrack and Concat read, so a boundary is where the run plays the
-// member; under a crossfade the boundaries overlap. Members whose speakers do
-// not join at the envelope's width, which ConcatTrack refuses, are measured:
-// they do at one that folds them (Engine.TimelineChannels).
+// member. Members whose speakers do not join at the envelope's width, which
+// ConcatTrack refuses, are measured: they do at one that folds them
+// (Engine.TimelineChannels).
 func ConcatBoundaries(tracks []container.Track, opts ConcatOptions) ([]MemberBoundary, audio.Format, error) {
 	env, lens, starts, _, err := concatShape(tracks, opts)
 	if err != nil {
@@ -866,28 +865,48 @@ func mixedWidthConversion(members []container.Track, env audio.Format, channels 
 	return false
 }
 
-// CrossfadeSamples converts a crossfade in seconds, as the wire spells it, to
-// the envelope samples ConcatOptions.Crossfade takes, rounded to the nearest.
-// The rate is the one the run blends at, a pure function of the members'
-// formats, so a plan and a run convert one signed number alike. A
-// non-positive or NaN seconds is 0, without reading tracks. A value too large
-// clamps to math.MaxInt64, which ConcatTrack then refuses; the bounds are
-// its to enforce. A refusal of the members (ConcatBoundaries') is returned as
-// it is.
-func CrossfadeSamples(tracks []container.Track, seconds float64) (int64, error) {
-	if !(seconds > 0) {
-		// False for <=0 and for NaN.
-		return 0, nil
+// FitCrossfades turns the crossfade asked for at each seam, in seconds, into a
+// ConcatOptions.Crossfades these members can carry: the nearest sample at the
+// envelope's rate, shortened to half of either member and to the longest zone
+// a timeline holds. +Inf asks for the longest that fits. The answer is nil when
+// nothing fades, because nothing was asked for (which reads no track) or
+// because nothing is left. A list that is not one entry per seam, and a
+// negative or NaN entry, are CodeInvalidRequest; a refusal of the members
+// (ConcatBoundaries') is returned as it is. ConcatTrack takes the answer over
+// the same tracks, at any Channels no wider than the widest of them.
+func FitCrossfades(tracks []container.Track, seconds []float64) ([]int64, error) {
+	if err := checkSeams(len(seconds), len(tracks)); err != nil {
+		return nil, err
 	}
-	env, _, _, _, err := concatShape(tracks, ConcatOptions{})
+	asked := false
+	for i, x := range seconds {
+		if !(x >= 0) { // a NaN too
+			return nil, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+				"waxflow: the crossfade between timeline members %d and %d is %g seconds; want 0 or more", i, i+1, x))
+		}
+		asked = asked || x > 0
+	}
+	if !asked {
+		return nil, nil
+	}
+	env, lens, _, _, err := concatShape(tracks, ConcatOptions{})
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	x := math.Round(seconds * float64(env.Rate))
-	if x >= float64(math.MaxInt64) {
-		return math.MaxInt64, nil
+	fades := make([]int64, len(seconds))
+	fits := false
+	for i, x := range seconds {
+		fades[i] = min(maxCrossfadeFrames(env.Channels), lens[i]/2, lens[i+1]/2)
+		// Compared before it is converted: no count holds the largest seconds.
+		if n := math.Round(x * float64(env.Rate)); n < float64(fades[i]) {
+			fades[i] = int64(n)
+		}
+		fits = fits || fades[i] > 0
 	}
-	return int64(x), nil
+	if !fits {
+		return nil, nil
+	}
+	return fades, nil
 }
 
 // TimelineChannels is the width to build a timeline of these members at when
@@ -930,15 +949,15 @@ func (e *Engine) TimelineChannels(tracks []container.Track, opts TranscodeOption
 
 // ConcatOptionsFor is the ConcatOptions convention as one call: the options a
 // timeline of tracks transcoded with opts must be built and planned with. The
-// profile is opts.ResampleProfile, crossfade is in envelope samples (see
-// CrossfadeSamples) and passes through, and the width is TimelineChannels'
-// answer, whose errors propagate as they are.
-func (e *Engine) ConcatOptionsFor(tracks []container.Track, crossfade int64, opts TranscodeOptions) (ConcatOptions, error) {
+// profile is opts.ResampleProfile, crossfades (see FitCrossfades) passes
+// through, and the width is TimelineChannels' answer, whose errors propagate
+// as they are.
+func (e *Engine) ConcatOptionsFor(tracks []container.Track, crossfades []int64, opts TranscodeOptions) (ConcatOptions, error) {
 	ch, err := e.TimelineChannels(tracks, opts)
 	if err != nil {
 		return ConcatOptions{}, err
 	}
-	return ConcatOptions{Profile: opts.ResampleProfile, Crossfade: crossfade, Channels: ch}, nil
+	return ConcatOptions{Profile: opts.ResampleProfile, Crossfades: crossfades, Channels: ch}, nil
 }
 
 // refuseMixedWidthConversion refuses with CodeInvalidRequest converting to
@@ -1064,44 +1083,55 @@ func chainWidths(ctx context.Context, med format.Media) (bool, error) {
 	return format.MediaMixedWidth(med), nil
 }
 
-// checkCrossfade holds a crossfade x to what the members can carry, refusing
-// with CodeInvalidRequest a negative x, a zone over maxCrossfadeBytes at
-// channels, and a member shorter than the zones it carries. lens are the
-// members' normalized lengths, at rate. channels is the wider of the
-// envelope's count and the widest member's, so a fold never loosens a bound
-// the members pass at their own width.
-func checkCrossfade(lens []int64, rate, channels int, x int64) error {
-	if x == 0 {
+// checkSeams refuses with CodeInvalidRequest a list of n crossfades that is
+// neither empty nor one entry per seam of a timeline of members.
+func checkSeams(n, members int) error {
+	if n == 0 || n == members-1 {
 		return nil
 	}
-	if x < 0 {
-		return waxerr.New(waxerr.CodeInvalidRequest,
-			fmt.Sprintf("waxflow: negative crossfade %d", x))
+	return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+		"waxflow: %d crossfades for a timeline of %d members; want one per seam, or none", n, members))
+}
+
+// checkCrossfades holds a crossfade per seam to what the members can carry
+// (ConcatOptions.Crossfades), refusing with CodeInvalidRequest. lens are the
+// members' normalized lengths, at rate. channels is the wider of the envelope's
+// count and the widest member's, so a fold never loosens a bound the members
+// pass at their own width.
+func checkCrossfades(lens []int64, rate, channels int, fades []int64) error {
+	if len(fades) == 0 {
+		return nil
 	}
-	// Divide, not multiply: x*ch*4 overflows on exactly the inputs this
-	// refuses, so the message quotes no byte count either.
-	if perFrame := int64(channels) * 4; x > maxCrossfadeBytes/perFrame {
-		limit := maxCrossfadeBytes / perFrame
-		// In the caller's units: frames, and seconds at the rate in use.
-		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
-			"waxflow: a crossfade of %d samples is more than this timeline can blend; the most it can is "+
-				"%d samples (%.1f s at %d Hz, %d channels), which is the largest buffer the sample pool holds",
-			x, limit, float64(limit)/float64(rate), rate, channels))
+	if err := checkSeams(len(fades), len(lens)); err != nil {
+		return err
 	}
-	// head+tail <= L: an edge member carries one zone, a lone member none.
-	for i, l := range lens {
-		var need int64
-		if i > 0 {
-			need += x
-		}
-		if i < len(lens)-1 {
-			need += x
-		}
-		if need > l {
+	longest := maxCrossfadeFrames(channels)
+	for i, x := range fades {
+		if x < 0 {
 			return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
-				"waxflow: timeline member %d is %d samples, too short for the %d samples of crossfade it carries "+
-					"(a crossfade of %d, on %d of its seams)",
-				i, l, need, x, need/x))
+				"waxflow: the crossfade between timeline members %d and %d is %d samples; want 0 or more", i, i+1, x))
+		}
+		// Frames against frames: a byte count overflows on exactly the inputs
+		// this refuses, so the message quotes none either.
+		if x > longest {
+			return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+				"waxflow: the crossfade between timeline members %d and %d is %d samples, more than this timeline can blend; "+
+					"the most it can is %d (%.1f s at %d Hz, %d channels)",
+				i, i+1, x, longest, float64(longest)/float64(rate), rate, channels))
+		}
+	}
+	for i, l := range lens {
+		var head, tail int64
+		if i > 0 {
+			head = fades[i-1]
+		}
+		if i < len(fades) {
+			tail = fades[i]
+		}
+		if head+tail > l {
+			return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+				"waxflow: timeline member %d is %d samples, too short for the crossfades it carries (%d samples in and %d out)",
+				i, l, head, tail))
 		}
 	}
 	return nil
@@ -1136,14 +1166,13 @@ func concatSpec(env audio.Format, opts ConcatOptions) dsp.ChainSpec {
 }
 
 // Concat sequences members into one gapless format.Media whose sample len(a)
-// is b's sample 0, unless opts.Crossfade blends the seam. Its track
-// is ConcatTrack's. It returns ConcatTrack's refusals, and
-// CodeInvalidRequest for a member with no Open. Members open on demand and
-// close on advance, so one is open at a time, and a member already in the
-// envelope's format is read through with no chain. The returned Media opens
-// nothing until it is read or seeked, and closes what it opened on Close. It
-// satisfies format.Composite, so a consumer keying its own cache can reach
-// the members' tracks.
+// is b's sample 0, unless opts.Crossfades blends the seam. Its track is
+// ConcatTrack's. It returns ConcatTrack's refusals, and CodeInvalidRequest for
+// a member with no Open. Members open on demand and close on advance, so one is
+// open at a time, and a member already in the envelope's format is read through
+// with no chain. The returned Media opens nothing until it is read or seeked,
+// and closes what it opened on Close. It satisfies format.Composite, so a
+// consumer keying its own cache can reach the members' tracks.
 func Concat(members []ConcatSource, opts ConcatOptions) (format.Media, error) {
 	tracks := make([]container.Track, len(members))
 	for i := range members {
@@ -1157,6 +1186,7 @@ func Concat(members []ConcatSource, opts ConcatOptions) (format.Media, error) {
 	if err != nil {
 		return nil, err
 	}
+	opts.Crossfades = slices.Clone(opts.Crossfades)
 	return &concat{
 		members: members,
 		tracks:  tracks,
@@ -1179,9 +1209,9 @@ type concat struct {
 	info    *format.Info
 	fmt     audio.Format
 	// starts[i] is member i's first timeline sample and starts[len(members)]
-	// the total; lens[i] is member i's normalized length. A crossfade of X
-	// makes them differ (starts[i+1]-starts[i] is lens[i]-X), so a length read
-	// off starts is short by the overlap and desyncs the prefix sum.
+	// the total; lens[i] is member i's normalized length. A crossfade makes
+	// them differ (see concatShape), so a length read off starts is short by
+	// the overlap and desyncs the prefix sum.
 	starts []int64
 	lens   []int64
 
@@ -1211,8 +1241,8 @@ type concat struct {
 	closed  bool
 	// blend is the previous member's captured tail while the open member's
 	// head zone is read (the same region of the timeline); nil when no zone is
-	// in flight, and always at Crossfade 0. It outlives closeMember, since the
-	// tail's member closes before its zone is mixed.
+	// in flight, and always where nothing fades. It outlives closeMember, since
+	// the tail's member closes before its zone is mixed.
 	blend    *audio.Buffer
 	blendOff int // frames of blend already mixed out
 	// unpositioned latches a failed seek: pos no longer describes where the
@@ -1522,7 +1552,7 @@ func (c *concat) seekTo(ctx context.Context, target int64) (int64, error) {
 	off := target - c.starts[i]
 	// Inside member i's head zone, which is member i-1's tail: a blend no one
 	// member's seek reaches.
-	if i > 0 && off < c.opts.Crossfade {
+	if i > 0 && off < c.tailOf(i-1) {
 		return c.seekIntoBlend(ctx, i, off)
 	}
 	if c.med == nil || c.cur != i {
@@ -1548,9 +1578,9 @@ func (c *concat) seekTo(ctx context.Context, target int64) (int64, error) {
 // seekBody positions the open member at local and refuses with
 // CodeMalformedInput a landing past the member's body (all of it but its
 // tail zone). container.Seeker allows a late landing, and one inside the
-// tail zone would capture a tail shorter than X and blend it against a zone
-// that declared X, silently. Landing exactly at the body's end is legal:
-// bound() is 0 there and the ordinary capture follows.
+// tail zone would capture a tail shorter than the zone it is blended over,
+// silently. Landing exactly at the body's end is legal: bound() is 0 there and
+// the ordinary capture follows.
 func (c *concat) seekBody(ctx context.Context, local int64) (int64, error) {
 	landed, err := c.seekMember(ctx, local)
 	if err != nil {
@@ -1581,8 +1611,8 @@ func (c *concat) seekIntoBlend(ctx context.Context, i int, off int64) (int64, er
 		return 0, err
 	}
 	// seekBody refuses a landing past the body and captureTail one short of
-	// it, so the tail captured below is the full X the zone declares.
-	landed, err := c.seekBody(ctx, c.lens[i-1]-c.opts.Crossfade)
+	// it, so the tail captured below is the whole zone.
+	landed, err := c.seekBody(ctx, c.lens[i-1]-c.tailOf(i-1))
 	if err != nil {
 		return 0, err
 	}
@@ -1689,21 +1719,21 @@ func (c *concat) readMember(dst *audio.Buffer) error {
 	return err
 }
 
-// tailOf is member i's tail zone: X for every member but the last. The head
-// zone (X for all but the first) is the previous member's tail, arriving as
-// the blend, so it has no function.
+// tailOf is member i's tail zone, the crossfade at the seam behind it. The
+// head zone is the previous member's tail, arriving as the blend, so it has no
+// function.
 func (c *concat) tailOf(i int) int64 {
-	if i >= len(c.members)-1 {
+	if i >= len(c.opts.Crossfades) {
 		return 0
 	}
-	return c.opts.Crossfade
+	return c.opts.Crossfades[i]
 }
 
 // bound is how many frames the next read may take, or -1 for no bound; it is
 // the one place the zone geometry is read. The fit rule (head+tail <= L)
 // keeps a member's zones disjoint, so the live blend bounds the read, then
-// the member's tail zone. A member with no tail zone, every one at Crossfade
-// 0, is unbounded, so a butt-join never pays the bounded read's copy.
+// the member's tail zone. A member whose next seam does not fade has no tail
+// zone and is unbounded, so a butt-join never pays the bounded read's copy.
 func (c *concat) bound() int64 {
 	if c.blend != nil {
 		return int64(c.blend.N - c.blendOff)
@@ -1737,8 +1767,8 @@ func (c *concat) readBounded(dst *audio.Buffer, n int64) error {
 // advances to the next member, whose head zone the buffer is; publishing it
 // before a failed advance would mix a member into its own tail. It reads to
 // io.EOF, so count and advance hold the member to its length as on any read,
-// and since capture starts at local == L-X, count's ceiling (local <= L) is
-// the buffer's (blend.N <= X). That start is checked for this reason: a seek
+// and since capture starts at the zone, count's ceiling (local <= L) is
+// the buffer's. That start is checked for this reason: a seek
 // landing elsewhere is CodeMalformedInput, since a short start would overrun
 // the buffer with no other check behind it.
 func (c *concat) captureTail() error {
@@ -1780,7 +1810,7 @@ func (c *concat) captureTail() error {
 // mixBlend blends the captured tail into dst, which holds the incoming
 // member's head zone, and retires the buffer when it is spent.
 func (c *concat) mixBlend(dst *audio.Buffer) {
-	blendFrames(dst, c.blend, c.blendOff, int(c.opts.Crossfade))
+	blendFrames(dst, c.blend, c.blendOff, c.blend.N)
 	c.blendOff += dst.N
 	if c.blendOff >= c.blend.N {
 		c.releaseBlend()

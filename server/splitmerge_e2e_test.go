@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -508,35 +510,47 @@ func TestTimelineJobResultIsItsDigest(t *testing.T) {
 	}
 }
 
-// TestTimelineCrossfadeThroughJob pins that the 202 async mint threads the
-// crossfade too, so a cold queue that becomes a job shapes the same
-// crossfade-shortened response the inline fast path would. The sync path pins
-// the exact arithmetic (TestTimelineCrossfadeReshapesResponse); here it is
-// enough to prove the crossfade reached the job's mint, which the members
-// overlapping shows (a butt-join would tile them exactly).
+// TestTimelineCrossfadeThroughJob: a cold queue that fades mints through a job
+// the timeline the inline mint makes of the same body, and of the body that
+// leaves the last member's fade out: one digest, over one set of boundaries.
 func TestTimelineCrossfadeThroughJob(t *testing.T) {
 	env := mp3TimelineEnv(t)
-	resp := env.postJSON(t, "/hls/timeline",
-		`{"srcs":[{"src":"lib/noise.mp3"},{"src":"lib/noise.mp3"}],"crossfadeSeconds":0.01}`)
+	const alike = `{"srcs":[{"src":"lib/noise.mp3","crossfadeSeconds":0.01},{"src":"lib/noise.mp3","crossfadeSeconds":0.01}]}`
+	resp := env.postJSON(t, "/hls/timeline", alike)
 	b := readBody(t, resp)
 	if resp.StatusCode != http.StatusAccepted {
-		t.Skipf("the cold MP3 queue minted inline (%d), so there is no timeline job to check: %s",
-			resp.StatusCode, b)
+		t.Fatalf("a cold MP3 queue minted inline (%d), so there is no timeline job to check: %s", resp.StatusCode, b)
 	}
 	var created jobs.Job
 	if err := json.Unmarshal(b, &created); err != nil {
 		t.Fatal(err)
 	}
-	job := awaitJob(t, env, created.ID)
-	tl := job.Timeline
-	if tl == nil || len(tl.Boundaries) != 2 {
-		t.Fatalf("the finished crossfaded timeline job carries no boundaries: %+v", job)
+	if want := []jobs.MemberSpan{{CrossfadeSeconds: 0.01}, {}}; !slices.Equal(created.Request.Spans, want) {
+		t.Errorf("the job carries the spans %+v, want %+v", created.Request.Spans, want)
 	}
-	end0 := tl.Boundaries[0].OffsetSamples + tl.Boundaries[0].DurationSamples
-	if tl.Boundaries[1].OffsetSamples >= end0 {
-		t.Errorf("member 1 starts at %d and member 0 ends at %d; the async job's members tile instead of "+
-			"overlapping, so the crossfade did not thread through the job",
-			tl.Boundaries[1].OffsetSamples, end0)
+	tl := awaitJob(t, env, created.ID).Timeline
+	if tl == nil || len(tl.Boundaries) != 2 {
+		t.Fatalf("the finished job's timeline is %+v, want two boundaries", tl)
+	}
+	if got := tl.Boundaries[0].OffsetSamples + tl.Boundaries[0].DurationSamples - tl.Boundaries[1].OffsetSamples; got != 441 {
+		t.Errorf("the job's members overlap by %d samples, want 441 (0.01 s at 44.1 kHz)", got)
+	}
+	for name, body := range map[string]string{
+		"the same body":           alike,
+		"without the last's fade": `{"srcs":[{"src":"lib/noise.mp3","crossfadeSeconds":0.01},{"src":"lib/noise.mp3"}]}`,
+	} {
+		warm := env.postJSON(t, "/hls/timeline", body)
+		wb := readBody(t, warm)
+		if warm.StatusCode != http.StatusCreated {
+			t.Fatalf("%s, warm = %d, want 201: %s", name, warm.StatusCode, wb)
+		}
+		var inline jobs.Timeline
+		if err := json.Unmarshal(wb, &inline); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(inline, *tl) {
+			t.Errorf("%s mints %+v inline, the job minted %+v", name, inline, *tl)
+		}
 	}
 }
 

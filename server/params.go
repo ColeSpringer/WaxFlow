@@ -193,7 +193,7 @@ var streamParamNames = map[string]bool{
 	"src": true, "format": true, "rate": true, "ch": true, "bits": true,
 	"gain": true, "dynamics": true, "t": true, "track": true, "maxBitRate": true,
 	"bitrate": true, "q": true, "hev2": true, "container": true, "from": true, "to": true,
-	"id": true, "tl": true, "crossfadeSeconds": true,
+	"id": true, "tl": true,
 	sign.ParamExp: true, sign.ParamKID: true, sign.ParamSig: true,
 }
 
@@ -269,8 +269,6 @@ type streamParams struct {
 	// tl is a minted timeline's digest, "" for a single source; the two are
 	// exclusive.
 	tl string
-	// crossfade is the timeline's seam blend in seconds, 0 for a butt-join.
-	crossfade float64
 	// shape is the output shape as sent, its format "auto" when absent.
 	shape outshape.Params
 	// q is the quality preset as sent, "" when absent; the resolved format
@@ -316,16 +314,6 @@ func parseStreamParams(q url.Values, defaultGain gainspec.Spec) (*streamParams, 
 	} else if p.src == "" {
 		return bad("src is required")
 	}
-	x, err := parseSeconds("crossfadeSeconds", "for a butt-join", q.Get("crossfadeSeconds"), q.Has("crossfadeSeconds"))
-	if err != nil {
-		return nil, err
-	}
-	// Refused rather than ignored, as on the HLS descriptor: one source has
-	// no seam, so a crossfade on it would silently do nothing.
-	if x > 0 && p.tl == "" {
-		return bad("crossfadeSeconds %g on a src: a crossfade blends a timeline's seams, and one source has none", x)
-	}
-	p.crossfade = x
 	get := func(name string) (string, bool) { return q.Get(name), q.Has(name) }
 	// q stays as sent until the format resolves: what it selects is the
 	// format's (streamOptions).

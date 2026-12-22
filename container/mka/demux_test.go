@@ -379,21 +379,16 @@ func readAll(t *testing.T, med format.Media) (i32 []int32, f32 []float32) {
 	return i32, f32
 }
 
-// TestSeekLossy exercises the seek path for the position-exact lossy codecs,
-// where the per-codec pre-roll lets the decoder rebuild its state. It compares
-// a seek-and-read against our own linear decode from the same offset (past a
-// convergence margin), which isolates seek behavior from ffmpeg's codec-delay
-// quirks. Opus packets are independently decodable and AAC frames are
-// fixed-length, so a seek lands sample-exact once the pre-roll has warmed the
-// decoder. Vorbis is excluded: its overlap-add packets re-prime after a
-// mid-stream Reset, shifting the post-seek timeline by about a half block, so
-// its MKV seek is approximate by construction (the pre-roll still reconverges
-// the audio).
+// TestSeekLossy exercises the seek path for the lossy codecs, where the
+// per-codec pre-roll lets the decoder rebuild its state. It compares a
+// seek-and-read against our own linear decode from the same offset: the
+// length exactly, and the samples past a convergence margin. Vorbis converges
+// at once (TestVorbisSeeksReadTheLinearTail).
 func TestSeekLossy(t *testing.T) {
 	testutil.FFmpeg(t)
 	dir := t.TempDir()
 	for _, s := range specs {
-		if s.lossless || s.codec == codec.Vorbis {
+		if s.lossless {
 			continue
 		}
 		t.Run(s.name, func(t *testing.T) {
@@ -424,9 +419,9 @@ func TestSeekLossy(t *testing.T) {
 			const skip = 4096
 			lo := skip * s.channels
 			from := int(target) * s.channels
-			n := min(len(gotF), len(ref.f32)-from)
-			if n <= lo {
-				t.Fatalf("post-seek decode too short: %d samples", n)
+			n := len(ref.f32) - from
+			if len(gotF) != n {
+				t.Fatalf("after a seek to %d: %d samples, want %d", target, len(gotF)/s.channels, n/s.channels)
 			}
 			d := testutil.CompareF32(gotF[lo:n], ref.f32[from+lo:from+n])
 			if tol := lossyTolerance(s.codec); d.RMS > tol {

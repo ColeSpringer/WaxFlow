@@ -270,27 +270,26 @@ func TestStreamTimelineRefusals(t *testing.T) {
 	}
 }
 
-// TestStreamTimelineCrossfadeKeysApart pins that a blended render is its own
-// stream: shorter by a crossfade per seam, and never served the butt-join's
-// cached entry, though both share one digest.
+// TestStreamTimelineCrossfadeKeysApart: a queue that fades is its own stream,
+// shorter by a crossfade per seam, and never served the cached entry of the
+// same queue joined.
 func TestStreamTimelineCrossfadeKeysApart(t *testing.T) {
 	env, refs := timelineEnv(t)
-	tl := mintTimeline(t, env, refs)
-	butt := tlStream(tl.Tl, "flac")
-	readBody(t, env.get(t, butt, nil))
+	joined := tlStream(mintTimeline(t, env, refs).Tl, "flac")
+	readBody(t, env.get(t, joined, nil))
 	waitForIdle(t, env)
-	wantCached(t, env, butt)
+	wantCached(t, env, joined)
 
-	resp := env.get(t, butt+"&crossfadeSeconds=0.1", nil)
+	resp := env.get(t, tlStream(mintTimelineSrcs(t, env, fadedSrcs(refs, 0.1)).Tl, "flac"), nil)
 	body := readBody(t, resp)
 	if resp.StatusCode != 200 {
-		t.Fatalf("the blended render = %d: %s", resp.StatusCode, body)
+		t.Fatalf("the faded queue = %d: %s", resp.StatusCode, body)
 	}
 	if got := resp.Header.Get("X-Content-Duration"); got != "2.800" {
 		t.Errorf("X-Content-Duration = %q, want 2.800 (two seams of 0.1 s)", got)
 	}
 	if got := decodePCM(t, body); got.N != 3*48000-2*4800 {
-		t.Errorf("the blended render decodes to %d frames, want %d", got.N, 3*48000-2*4800)
+		t.Errorf("the faded queue decodes to %d frames, want %d", got.N, 3*48000-2*4800)
 	}
 }
 
@@ -561,19 +560,12 @@ func TestStreamTimelineAndSrcAreExclusive(t *testing.T) {
 }
 
 // TestStreamTimelineParameterValidation is the tl half of TestParameterValidation:
-// a malformed digest and an unusable crossfade fail before anything resolves,
-// and a crossfade on a single source is refused, since it has no seam to blend.
+// a malformed digest fails before anything resolves.
 func TestStreamTimelineParameterValidation(t *testing.T) {
-	env, refs := timelineEnv(t)
-	tl := mintTimeline(t, env, refs)
+	env, _ := timelineEnv(t)
 	for _, tc := range []struct{ name, query, want string }{
 		{"an empty tl", "tl=&format=flac", "tl is present but empty"},
 		{"a tl that is no digest", "tl=nope&format=flac", "not a timeline digest"},
-		{"a negative crossfade", "tl=" + tl.Tl + "&format=flac&gain=off&crossfadeSeconds=-1", "non-negative"},
-		{"a NaN crossfade", "tl=" + tl.Tl + "&format=flac&gain=off&crossfadeSeconds=NaN", "non-negative and finite"},
-		{"an empty crossfade", "tl=" + tl.Tl + "&format=flac&gain=off&crossfadeSeconds=", "crossfadeSeconds is present but empty"},
-		{"a crossfade that is no number", "tl=" + tl.Tl + "&format=flac&gain=off&crossfadeSeconds=soft", "want seconds"},
-		{"a crossfade on one source", "src=lib/sine.wav&format=flac&crossfadeSeconds=1", "a crossfade blends a timeline's seams"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantRefusal(t, env.get(t, "/stream?"+tc.query, nil), http.StatusBadRequest, waxerr.CodeInvalidRequest, tc.want)
@@ -671,9 +663,6 @@ func TestStreamTimelineSigned(t *testing.T) {
 			waxerr.CodeNotFound},
 		{"a format with no streaming form", map[string]string{"tl": tl.Tl, "format": "aiff", "gain": "off"},
 			waxerr.CodeUnsupportedFormat},
-		{"a crossfade the shortest member cannot carry",
-			map[string]string{"tl": tl.Tl, "format": "flac", "gain": "off", "crossfadeSeconds": "0.6"},
-			waxerr.CodeInvalidRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := c.Sign(t.Context(), client.SignRequest{Path: "/stream", Params: tc.params})
@@ -838,14 +827,14 @@ func TestStreamTimelineSeeksIntoABlend(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tl := mintTimeline(t, env, refs)
+	tl := mintTimelineSrcs(t, env, fadedSrcs(refs, 0.1))
 	for _, f := range []string{"flac", "mp3"} {
 		for _, tc := range []struct {
 			seek string
 			want int64
 		}{{"0.95", 88800}, {"0.5", 110400}} {
 			t.Run(f+" t="+tc.seek, func(t *testing.T) {
-				resp := env.get(t, tlStream(tl.Tl, f)+"&crossfadeSeconds=0.1&t="+tc.seek, nil)
+				resp := env.get(t, tlStream(tl.Tl, f)+"&t="+tc.seek, nil)
 				body := readBody(t, resp)
 				if resp.StatusCode != 200 {
 					t.Fatalf("/stream = %d: %s", resp.StatusCode, body)

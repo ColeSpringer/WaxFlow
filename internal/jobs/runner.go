@@ -52,10 +52,9 @@ type Config struct {
 	// its identity rules belong to the server, and a job here is only the
 	// async wrapper the measuring needs. The runner supplies the progress
 	// callback so a cold mint of a long queue reports where it is, and passes
-	// the request's crossfade and member spans so the async mint shapes the
-	// same duration and boundaries, and mints the same digest, the sync path
-	// would.
-	MintTimeline func(ctx context.Context, srcs []source.Ref, spans []MemberSpan, crossfadeSeconds float64, progress func(done, total int64)) (*Timeline, error)
+	// the request's spans so the async mint names the digest the sync one
+	// would, over the same boundaries.
+	MintTimeline func(ctx context.Context, srcs []source.Ref, spans []MemberSpan, progress func(done, total int64)) (*Timeline, error)
 	// MeasureTrack reports a source's default track with an authoritative
 	// length, walking the source when its headers cannot declare one. Nil
 	// disables merge jobs.
@@ -740,7 +739,7 @@ func (r *Runner) runTimeline(ctx context.Context, j *Job) error {
 	if r.cfg.MintTimeline == nil {
 		return waxerr.New(waxerr.CodeInvalidRequest, "jobs: timelines are not configured on this daemon")
 	}
-	tl, err := r.cfg.MintTimeline(ctx, j.Request.Srcs, j.Request.Spans, j.Request.CrossfadeSeconds, r.progressFunc(ctx, j.ID, "measure"))
+	tl, err := r.cfg.MintTimeline(ctx, j.Request.Srcs, j.Request.Spans, r.progressFunc(ctx, j.ID, "measure"))
 	if err != nil {
 		return err
 	}
@@ -1124,12 +1123,9 @@ func (r *Runner) runMerge(ctx context.Context, j *Job) error {
 			Open:  func() (format.Media, error) { return r.openMemberMedia(ctx, j.ID, req, i) },
 		}
 	}
-	// The daemon's profile and no crossfade, built by the same call the server
+	// The daemon's profile and no crossfades, built by the same call the server
 	// validated the merge's envelope with (Engine.ConcatOptionsFor), so the two
-	// agree by construction. A merge has no crossfade because nothing on the
-	// wire asks for one. Thread a crossfade to a job and this 0 is the second
-	// place it has to reach, or the 201 validates an envelope of sum-(N-1)X
-	// while this delivers the full sum.
+	// agree by construction. Nothing on the wire asks a merge to blend.
 	//
 	// One copts (not one layout) is handed to the plan, Concat and the chapter
 	// offsets: ConcatOptions' convention is that the plan and the run take the
@@ -1150,7 +1146,7 @@ func (r *Runner) runMerge(ctx context.Context, j *Job) error {
 	// since both are per-track answers and this has N tracks in and one file
 	// out. The server refuses them at creation; this is only where that shows.
 	opts := req.TranscodeOptions(0, r.cfg.Profile)
-	copts, err := r.cfg.Engine.ConcatOptionsFor(tracks, 0, opts)
+	copts, err := r.cfg.Engine.ConcatOptionsFor(tracks, nil, opts)
 	if err != nil {
 		return err
 	}

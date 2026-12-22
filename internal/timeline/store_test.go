@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,10 +39,10 @@ func later() time.Time { return time.Now().Add(time.Hour) }
 // member is inside it. If a member could change without the digest changing,
 // a stale timeline would keep serving under a key that says it is current.
 func TestDigestIsIdentity(t *testing.T) {
-	base := []Member{{Src: "a.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4"}}
+	base := []Member{{Src: "a.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4", CrossfadeSeconds: 6}, {Src: "c.flac", ID: "5-6"}}
 	d := Digest(base)
 
-	if d != Digest([]Member{{Src: "a.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4"}}) {
+	if d != Digest(slices.Clone(base)) {
 		t.Fatal("the same members digest differently on a second call")
 	}
 	if len(d) != digestLen || !ValidDigest(d) {
@@ -49,39 +50,40 @@ func TestDigestIsIdentity(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		in   []Member
+		name   string
+		change func(m []Member) []Member
 	}{
-		{"a member's identity changed (its file was replaced)",
-			[]Member{{Src: "a.flac", ID: "9-9"}, {Src: "b.flac", ID: "3-4"}}},
-		{"a member's reference changed",
-			[]Member{{Src: "c.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4"}}},
-		{"the order changed, which is a different timeline",
-			[]Member{{Src: "b.flac", ID: "3-4"}, {Src: "a.flac", ID: "1-2"}}},
-		{"a member was dropped", []Member{{Src: "a.flac", ID: "1-2"}}},
+		{"a member's identity changed (its file was replaced)", func(m []Member) []Member { m[0].ID = "9-9"; return m }},
+		{"a member's reference changed", func(m []Member) []Member { m[0].Src = "z.flac"; return m }},
+		{"the order changed, which is a different timeline", func(m []Member) []Member { m[0], m[1] = m[1], m[0]; return m }},
+		{"a member was dropped", func(m []Member) []Member { return m[1:] }},
 		{"a window was added, which names different samples of the same file",
-			[]Member{{Src: "a.flac", ID: "1-2", From: 100, To: 200}, {Src: "b.flac", ID: "3-4"}}},
-		{"a window's end moved, so the member is a different track",
-			[]Member{{Src: "a.flac", ID: "1-2", To: 300}, {Src: "b.flac", ID: "3-4"}}},
+			func(m []Member) []Member { m[0].From, m[0].To = 100, 200; return m }},
+		{"a window's end moved, so the member is a different track", func(m []Member) []Member { m[0].To = 300; return m }},
+		{"a fade was added", func(m []Member) []Member { m[0].CrossfadeSeconds = 6; return m }},
+		{"a fade was dropped", func(m []Member) []Member { m[1].CrossfadeSeconds = 0; return m }},
+		{"a fade's length changed", func(m []Member) []Member { m[1].CrossfadeSeconds = 4.5; return m }},
+		{"a fade moved to another seam", func(m []Member) []Member {
+			m[0].CrossfadeSeconds, m[1].CrossfadeSeconds = m[1].CrossfadeSeconds, 0
+			return m
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if Digest(tc.in) == d {
+			if Digest(tc.change(slices.Clone(base))) == d {
 				t.Fatal("the digest did not change, so the old cache key would survive the change")
 			}
 		})
 	}
 }
 
-// TestDigestUnchangedForWholeFileMembers pins the literal pre-window digest,
-// computed on main before Member gained From/To. Whole-file members marshal
-// without the window fields (omitempty), so every digest, stored document,
-// and tl: cache identity minted before the change must survive it
-// byte-identically; a drift here orphans all of them at once.
-func TestDigestUnchangedForWholeFileMembers(t *testing.T) {
+// TestDigestUnchangedForPlainMembers pins the literal digest of members with
+// no window and no fade, from before Member held either. They marshal without
+// those fields (omitempty), so every digest, stored document, and tl: cache
+// identity minted then survives; a drift here orphans all of them at once.
+func TestDigestUnchangedForPlainMembers(t *testing.T) {
 	got := Digest([]Member{{Src: "a.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4"}})
 	if want := "J8nqSMd1b9sKJGl38axuitrabpSbf1S5oNFxC7Jjq8M"; got != want {
-		t.Fatalf("a whole-file timeline digests to %q, want the pre-window %q; "+
-			"every stored timeline and tl: cache entry is now orphaned", got, want)
+		t.Fatalf("a plain timeline digests to %q, want %q; every stored timeline and tl: cache entry is now orphaned", got, want)
 	}
 }
 
@@ -131,11 +133,14 @@ func TestPutIsIdempotent(t *testing.T) {
 
 func TestMembersRoundTrip(t *testing.T) {
 	s := testStore(t)
-	// One windowed member among whole-file ones: the window must survive the
-	// round trip verbatim (To 0 staying 0, not resolving to anything), and
-	// the load path's content-address re-check must pass over a document
-	// whose canonical JSON now carries window fields.
-	want := []Member{{Src: "a.flac", ID: "1-2"}, {Src: "b.flac", ID: "3-4", From: 4410, To: 88200}, {Src: "c.flac", ID: "5-6", From: 100}}
+	// Windows and fades among plain members must survive the round trip as
+	// they were declared (To 0 staying 0), and the load path's content-address
+	// re-check must pass over a document that carries them.
+	want := []Member{
+		{Src: "a.flac", ID: "1-2", CrossfadeSeconds: 4.5},
+		{Src: "b.flac", ID: "3-4", From: 4410, To: 88200, CrossfadeSeconds: 0.1},
+		{Src: "c.flac", ID: "5-6", From: 100},
+	}
 	digest, err := s.Put(want, later())
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +178,35 @@ func TestPutRefusesBadWindows(t *testing.T) {
 				t.Fatalf("Put stored a member with %s: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+// TestPutRefusesBadFades: a fade is a length of time out of a member into the
+// next one, so one that is not a finite length, and any on the last member, is
+// refused by the same check Put and load share.
+func TestPutRefusesBadFades(t *testing.T) {
+	s := testStore(t)
+	for _, tc := range []struct {
+		name  string
+		fades [3]float64
+	}{
+		{"negative", [3]float64{1, -1, 0}},
+		{"not a number", [3]float64{math.NaN(), 0, 0}},
+		{"without end", [3]float64{0, math.Inf(1), 0}},
+		{"out of the last member", [3]float64{1, 1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := members("a.flac", "b.flac", "c.flac")
+			for i, x := range tc.fades {
+				m[i].CrossfadeSeconds = x
+			}
+			if _, err := s.Put(m, later()); waxerr.CodeOf(err) != waxerr.CodeInvalidRequest {
+				t.Fatalf("Put stored the fades %v: %v", tc.fades, err)
+			}
+		})
+	}
+	if n := s.Entries(); n != 0 {
+		t.Errorf("the store holds %d timelines after refusing every one", n)
 	}
 }
 

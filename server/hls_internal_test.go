@@ -240,7 +240,7 @@ func TestResolveTimelineMembersStopsWhenCanceled(t *testing.T) {
 // why nothing broke and why nothing caught it either.
 func TestHLSDurationIsTheStreamsOwn(t *testing.T) {
 	// An hour at 44100, so the file and any span of it are far apart.
-	tracks := []container.Track{{Samples: 3600 * 44100, Fmt: audio.Format{Rate: 44100}}}
+	members := []memberSource{{Track: container.Track{Samples: 3600 * 44100, Fmt: audio.Format{Rate: 44100}}}}
 	for _, tc := range []struct {
 		name     string
 		from, to int64
@@ -258,7 +258,7 @@ func TestHLSDurationIsTheStreamsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			desc := hls.Descriptor{Ver: hls.DescriptorVersion, Src: "lib/rip.flac", Format: "aac",
 				From: tc.from, To: tc.to}
-			got, err := hlsDuration(desc, tracks, waxflow.ConcatOptions{})
+			got, err := hlsDuration(desc, members)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,6 +268,24 @@ func TestHLSDurationIsTheStreamsOwn(t *testing.T) {
 					tc.from, tc.to, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestHLSDurationCountsTheCrossfades: a timeline's URL is sized from what the
+// queue plays, its crossfades taken out, one that does not fit at the length
+// it is shortened to.
+func TestHLSDurationCountsTheCrossfades(t *testing.T) {
+	member := func(seconds int64, fade float64) memberSource {
+		return memberSource{CrossfadeSeconds: fade, Track: container.Track{Samples: seconds * 48000, SamplesExact: true,
+			Fmt: audio.Format{Rate: 48000, Channels: 2, Layout: audio.DefaultLayout(2), Type: audio.Int, BitDepth: 16}}}
+	}
+	got, err := hlsDuration(hls.Descriptor{Ver: hls.DescriptorVersion, Tl: "any", Format: "aac"},
+		[]memberSource{member(600, 12), member(10, 12), member(600, 0), member(600, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 1810.0 - 5 - 5; got != want {
+		t.Errorf("hlsDuration = %g s, want %g", got, want)
 	}
 }
 

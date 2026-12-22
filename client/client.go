@@ -262,6 +262,11 @@ type CapsDelivery struct {
 	// which 400s a windowed member as an unknown field: route by presence
 	// and fall back (per-item URLs) rather than trying.
 	TimelineMemberWindows bool `json:"timelineMemberWindows,omitempty"`
+	// TimelineMemberCrossfades: timeline members take CrossfadeSeconds, so a
+	// queue can fade at one seam and join at another. Absent means a daemon
+	// too old to have the field, which 400s it as unknown: route by presence,
+	// as for TimelineMemberWindows, and mint the queue without.
+	TimelineMemberCrossfades bool `json:"timelineMemberCrossfades,omitempty"`
 	// TimelineStream: /stream takes tl, serving a minted timeline as one
 	// progressive stream, so a player without HLS plays a queue gaplessly.
 	// Absent means the daemon does not: one too old to have it 400s tl on
@@ -300,28 +305,29 @@ type UploadResponse struct {
 // TimelineRequest is the POST /hls/timeline body: a play queue, in order.
 type TimelineRequest struct {
 	Srcs []TimelineSrc `json:"srcs"`
-	// CrossfadeSeconds blends each seam over this many seconds when the timeline
-	// is rendered; 0 (the default) is a gapless butt-join. It shapes the mint's
-	// durationSeconds and boundaries only and is not part of the identity, so two
-	// mints of one queue at different crossfades share a tl. A client that mints
-	// with a crossfade must pass the same crossfadeSeconds on the signed
-	// master.m3u8 it builds, since the boundaries reflect the value minted with.
-	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
-// TimelineSrc is one member of a timeline request.
+// TimelineSrc is one member of a timeline request. The digest covers all of
+// it: another window or another crossfade is another timeline.
 type TimelineSrc struct {
 	Src string `json:"src"`
 	// From and To bound the member to the sample window [From, To) of its
 	// own source, with /stream's span semantics: source samples, To
 	// exclusive, 0 (or absent) running to the end, the zero pair the whole
 	// file. A window that does not fit the measured source is refused, never
-	// clamped. Unlike CrossfadeSeconds the window is identity: two
-	// windowings of one file are two timelines with two digests. Send only
-	// when the daemon advertises delivery.timelineMemberWindows; an older
-	// daemon 400s the field as unknown.
+	// clamped. Send only when the daemon advertises
+	// delivery.timelineMemberWindows; an older daemon 400s the field as
+	// unknown.
 	From int64 `json:"from,omitempty"`
 	To   int64 `json:"to,omitempty"`
+	// CrossfadeSeconds is the longest this member fades into the next; 0 (or
+	// absent) joins them gaplessly. The daemon shortens it to half of either
+	// member and to what a blend can hold, and the response's Boundaries say
+	// what was applied. The last member's is ignored, so every member can be
+	// set alike. Send only when the daemon advertises
+	// delivery.timelineMemberCrossfades; an older daemon 400s the field as
+	// unknown.
+	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
 // TimelineResponse is POST /hls/timeline's 201 body.
@@ -346,9 +352,8 @@ type TimelineResponse struct {
 // MemberBoundary is one member's place on a concatenated timeline, mirroring
 // waxflow.MemberBoundary. Both fields are in samples at the envelope rate.
 // OffsetSamples is the member's actual start; DurationSamples is its own raw
-// normalized length. Under a crossfade consecutive members overlap, so
-// OffsetSamples + DurationSamples can exceed the next member's OffsetSamples;
-// only without one do the members tile exactly.
+// normalized length. The two sum to the next member's OffsetSamples where the
+// members join, and to past it, by the crossfade applied, where they fade.
 type MemberBoundary struct {
 	OffsetSamples   int64 `json:"offsetSamples"`
 	DurationSamples int64 `json:"durationSamples"`
@@ -436,13 +441,13 @@ type RootStatus struct {
 //
 // Echo-only, daemon-set (leave zero on create; the daemon refuses each
 // with a 400 there, since unknown create fields are errors): SourceID,
-// SourceIDs, CrossfadeSeconds, Spans, Pieces, and TrackTotal. The identity
-// pins are computed server-side so a client cannot send the ones it wishes
-// were true, a timeline job's crossfade and member windows are set from
-// the POST /hls/timeline body (a timeline is not a /jobs type; see
-// CreateTimeline), and a split's pieces are named from Titles or its
-// sheet. A fetched job's Request carries them set, so zero them before
-// reusing one as a create body.
+// SourceIDs, Spans, Pieces, and TrackTotal. The identity pins are computed
+// server-side so a client cannot send the ones it wishes were true, a
+// timeline job's member windows and crossfades are set from the POST
+// /hls/timeline body (a timeline is not a /jobs type; see CreateTimeline),
+// and a split's pieces are named from Titles or its sheet. A fetched job's
+// Request carries them set, so zero them before reusing one as a create
+// body.
 //
 // Create-only, never echoed: Cue, and a split's Titles. Cue resolves
 // into Cuts at validation, so the document carries the boundaries the
@@ -528,19 +533,19 @@ type JobRequest struct {
 	SilenceThresholdDB float64 `json:"silenceThresholdDb,omitempty"`
 	SilenceMinSeconds  float64 `json:"silenceMinSeconds,omitempty"`
 
-	// CrossfadeSeconds is a timeline job's per-seam blend. Echo-only.
-	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
-	// Spans are a timeline job's per-member sample windows, index-aligned
-	// with Srcs (empty means every member is its whole file). Echo-only.
+	// Spans are a timeline job's per-member windows and crossfades,
+	// index-aligned with Srcs (empty means every member is its whole file,
+	// joined to the next). Echo-only.
 	Spans []MemberSpan `json:"spans,omitempty"`
 }
 
-// MemberSpan is one timeline member's sample window on its own source, as a
-// timeline job's request echoes it: To exclusive, 0 running to the end, the
-// zero value the whole file (TimelineSrc's From/To semantics).
+// MemberSpan is one timeline member's window and crossfade as a timeline job's
+// request echoes them, with TimelineSrc's semantics; the zero value is the
+// whole file, joined to the next.
 type MemberSpan struct {
-	From int64 `json:"from,omitempty"`
-	To   int64 `json:"to,omitempty"`
+	From             int64   `json:"from,omitempty"`
+	To               int64   `json:"to,omitempty"`
+	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
 // JobOutput describes one of a finished job's product files, which
@@ -786,19 +791,14 @@ func (c *Client) Sign(ctx context.Context, req SignRequest) (*SignResponse, erro
 
 // CreateTimeline mints a multi-source timeline from a play queue and returns
 // the digest a tl= parameter names, for a signed /hls/master.m3u8 over the whole
-// queue. It takes the request whole, like Sign, so the members and an optional
-// CrossfadeSeconds ride one value the wire mirrors.
+// queue. The digest covers each member's window and crossfade, so a URL that
+// names it needs neither.
 //
 // A member whose headers cannot declare an exact length has to be measured,
 // which means decoding it; the daemon then answers with a job rather than a
 // digest, and jobID names it. Exactly one of tl and jobID is set. A queue of
 // FLACs, of tagged MP3s, or any queue minted before (the daemon memoizes per
 // file) returns the digest directly.
-//
-// A crossfade rides the response, not the digest: the returned boundaries and
-// duration reflect req.CrossfadeSeconds, but the render must pass the same
-// crossfadeSeconds on the master.m3u8 it signs, since the digest covers the
-// members alone. See TimelineRequest.CrossfadeSeconds.
 //
 // Follow that job with Job or its JobEvents stream; the finished job's
 // Timeline field carries the same values this returns.

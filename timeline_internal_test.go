@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"math"
+	"math/rand/v2"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -491,7 +494,7 @@ func TestConcatCrossfadeRefusesAShortSeekLanding(t *testing.T) {
 	const n, x = 1000, 256
 	open := func() (format.Media, error) { return &shortSeekMedia{newFixedMedia(stereo48, n)}, nil }
 	track := container.Track{Codec: codec.PCM, Fmt: stereo48, Samples: n, SamplesExact: true, Default: true}
-	med, err := Concat([]ConcatSource{{Track: track, Open: open}, {Track: track, Open: open}}, ConcatOptions{Crossfade: x})
+	med, err := Concat([]ConcatSource{{Track: track, Open: open}, {Track: track, Open: open}}, ConcatOptions{Crossfades: []int64{x}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +540,7 @@ func TestConcatCrossfadeRefusesALandingPastTheBody(t *testing.T) {
 	const n, x = 1000, 256
 	open := func() (format.Media, error) { return &longSeekMedia{newFixedMedia(stereo48, n)}, nil }
 	track := container.Track{Codec: codec.PCM, Fmt: stereo48, Samples: n, SamplesExact: true, Default: true}
-	med, err := Concat([]ConcatSource{{Track: track, Open: open}, {Track: track, Open: open}}, ConcatOptions{Crossfade: x})
+	med, err := Concat([]ConcatSource{{Track: track, Open: open}, {Track: track, Open: open}}, ConcatOptions{Crossfades: []int64{x}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,56 +612,62 @@ func TestConcatSeekPreRollRefusesAStalledMember(t *testing.T) {
 	}
 }
 
-// TestConcatTrackCrossfadeRefusals pins every crossfade refusal, and pins them
-// through both entry points.
-//
-// The funnel is the claim under test rather than the messages. ConcatTrack is
-// where a crossfade is checked, and Concat resolves through it, so a request
-// that cannot be planned must be one that cannot be run: if the two ever
-// disagree, a plan promises a length no run delivers, which is the prefix-sum
-// desync. Asserting both is what makes that structural rather than a comment.
+// TestConcatTrackCrossfadeRefusals pins every crossfade refusal through both
+// entry points: a list that cannot be planned is one that cannot be run. Each
+// refusal names the seam or the member it is about, which in a long queue is
+// the one thing a caller cannot work out alone.
 func TestConcatTrackCrossfadeRefusals(t *testing.T) {
-	// The memory cap in the envelope's own terms: X*ch <= 4 Mi, which for
-	// stereo is 2 Mi frames.
 	const stereoCap = maxCrossfadeBytes / (2 * 4)
 	for _, tc := range []struct {
-		name  string
-		lens  []int64
-		x     int64
-		want  bool
-		names string
+		name     string
+		lens     []int64
+		fades    []int64
+		channels int      // ConcatOptions.Channels, over stereo members
+		want     []string // in the refusal; nil for a list that fits
 	}{
-		{name: "zero is a butt-join", lens: []int64{1000, 1000}, x: 0},
-		{name: "the ordinary declick", lens: []int64{1000, 1000}, x: 256},
-		{name: "negative", lens: []int64{1000, 1000}, x: -1, want: true, names: "-1"},
-		// Equality is legal at both bounds, and both are worth pinning: an
-		// off-by-one in either refuses a request that fits exactly.
-		{name: "fit exactly, two members", lens: []int64{256, 256}, x: 256},
-		{name: "fit exactly, three members", lens: []int64{256, 512, 256}, x: 256},
-		{name: "one short, edge member", lens: []int64{255, 256}, x: 256, want: true, names: "255"},
-		{name: "one short, middle member", lens: []int64{256, 511, 256}, x: 256, want: true, names: "511"},
-		// N=1 has no seam, so it passes for free rather than by special case:
-		// its only member is both first and last and carries no zone at all.
-		{name: "a single member never blends", lens: []int64{1}, x: stereoCap},
-		{name: "the memory cap, exactly", lens: []int64{stereoCap, stereoCap}, x: stereoCap},
-		{name: "one sample past the cap", lens: []int64{1 << 24, 1 << 24}, x: stereoCap + 1, want: true, names: "2097153"},
-		// The cap is checked by dividing, never by multiplying: x*channels*4
-		// wraps an int64 long before a number this size fails any comparison,
-		// and a wrapped product compares small and is accepted. Neither the
-		// check nor its message may touch the product, which is why the
-		// message quotes no byte count.
-		//
-		// The members are absurd on purpose, and they are what makes this row
-		// test the cap rather than the fit rule. Nothing in the tree bounds a
-		// member's declared length above, so a header can say 2^62 samples;
-		// with members that long, a 2^61 crossfade passes the fit rule
-		// honestly and arrives at the cap as the only thing standing between
-		// it and a multiply that overflows to zero.
+		{name: "no list is a butt-join", lens: []int64{1000, 1000}},
+		{name: "nor an empty one", lens: []int64{1000, 1000}, fades: []int64{}},
+		{name: "nor zeros", lens: []int64{1000, 1000}, fades: []int64{0}},
+		{name: "the ordinary declick", lens: []int64{1000, 1000}, fades: []int64{256}},
+		{name: "a fade at one seam of two", lens: []int64{1000, 1000, 1000}, fades: []int64{0, 256}},
+
+		{name: "a list short of a seam", lens: []int64{1000, 1000, 1000}, fades: []int64{256},
+			want: []string{"1 crossfades", "3 members"}},
+		{name: "a list with a seam too many", lens: []int64{1000, 1000}, fades: []int64{0, 0},
+			want: []string{"2 crossfades", "2 members"}},
+		{name: "a fade for a lone member", lens: []int64{1000}, fades: []int64{256},
+			want: []string{"1 crossfades", "1 members"}},
+
+		{name: "negative", lens: []int64{1000, 1000, 1000}, fades: []int64{256, -1},
+			want: []string{"members 1 and 2", "-1"}},
+
+		// Equality is legal at both bounds, where an off-by-one in either would
+		// refuse a request that fits exactly.
+		{name: "fit exactly, two members", lens: []int64{256, 256}, fades: []int64{256}},
+		{name: "fit exactly, two widths in the middle", lens: []int64{256, 640, 384}, fades: []int64{256, 384}},
+		{name: "one short, the first member", lens: []int64{255, 256}, fades: []int64{256},
+			want: []string{"member 0 is 255 samples"}},
+		{name: "one short, the last member", lens: []int64{1000, 256, 383}, fades: []int64{0, 384},
+			want: []string{"member 1 is 256 samples"}},
+		{name: "one short, the last member alone", lens: []int64{1000, 1000, 383}, fades: []int64{0, 384},
+			want: []string{"member 2 is 383 samples"}},
+		{name: "one short, both of a member's zones", lens: []int64{256, 639, 384}, fades: []int64{256, 384},
+			want: []string{"member 1 is 639 samples", "256", "384"}},
+		// A zero-length member is refused by name while a client can still act,
+		// and only where something fades into it.
+		{name: "a zero-length member that fades", lens: []int64{0, 1000}, fades: []int64{256},
+			want: []string{"member 0 is 0 samples"}},
+		{name: "a zero-length member that does not", lens: []int64{0, 1000, 1000}, fades: []int64{0, 256}},
+
+		{name: "the memory cap, exactly", lens: []int64{stereoCap, stereoCap}, fades: []int64{stereoCap}},
+		{name: "one sample past the cap", lens: []int64{1 << 26, 1 << 26, 1 << 26}, fades: []int64{stereoCap, stereoCap + 1},
+			want: []string{"members 1 and 2", "8388609", "8388608"}},
+		{name: "past the cap at the members' own width, folded to mono", lens: []int64{1 << 26, 1 << 26}, fades: []int64{stereoCap + 1},
+			channels: 1, want: []string{"8388608", "2 channels"}},
+		// Members this long pass the fit rule at any fade, so only the cap
+		// stands before a byte count that wraps an int64. The check divides.
 		{name: "a crossfade whose byte count would overflow", lens: []int64{1 << 62, 1 << 62},
-			x: 1 << 61, want: true, names: "2305843009213693952"},
-		// A zero-length member is refused by name at mint time, where a client
-		// can still act, rather than surfacing as a blend against nothing.
-		{name: "a zero-length member", lens: []int64{0, 1000}, x: 256, want: true, names: "0"},
+			fades: []int64{1 << 61}, want: []string{"2305843009213693952"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tracks := make([]container.Track, len(tc.lens))
@@ -667,84 +676,96 @@ func TestConcatTrackCrossfadeRefusals(t *testing.T) {
 				tracks[i] = container.Track{Codec: codec.PCM, Fmt: stereo48, Samples: l, SamplesExact: true, Default: true}
 				members[i] = fixedMember(stereo48, l)
 			}
-			opts := ConcatOptions{Crossfade: tc.x}
+			opts := ConcatOptions{Crossfades: tc.fades, Channels: tc.channels}
 			_, planErr := ConcatTrack(tracks, opts)
 			med, runErr := Concat(members, opts)
 			if runErr == nil {
 				med.Close()
 			}
-			if (planErr != nil) != tc.want {
-				t.Fatalf("ConcatTrack error = %v, want refusal = %v", planErr, tc.want)
+			if (planErr != nil) != (tc.want != nil) || (runErr != nil) != (tc.want != nil) {
+				t.Fatalf("ConcatTrack answers %v and Concat %v, want refusal = %v from both", planErr, runErr, tc.want != nil)
 			}
-			if (runErr != nil) != tc.want {
-				t.Fatalf("Concat error = %v, want refusal = %v; the plan said %v. "+
-					"ConcatTrack is the single funnel, so the two cannot disagree", runErr, tc.want, planErr)
+			if tc.want == nil {
+				return
 			}
-			// The number the caller has to act on is the one they set, or the
-			// one that did not fit. A refusal they cannot locate is one they
-			// answer by guessing.
-			if tc.want && !strings.Contains(planErr.Error(), tc.names) {
-				t.Errorf("the refusal does not name %s, so a caller cannot tell which member or which number is the problem: %v",
-					tc.names, planErr)
+			if got := waxerr.CodeOf(planErr); got != waxerr.CodeInvalidRequest {
+				t.Errorf("code = %s, want %s", got, waxerr.CodeInvalidRequest)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(planErr.Error(), want) {
+					t.Errorf("the refusal does not say %q: %v", want, planErr)
+				}
 			}
 		})
 	}
 }
 
-// TestConcatCrossfadeStartsOverlap pins the arithmetic that the naive prefix
-// sum gets wrong.
-//
-// starts and lens are separate facts once members overlap, and the trap is the
-// last hop: the last member has no tail zone, so subtracting X on every hop
-// leaves the timeline X short of the length its own track declares. That is a
-// tail 404, and it is invisible until the last segment of a stream.
+// TestConcatCrossfadeStartsOverlap: each member begins its own seam's fade
+// before the one ahead of it ends, a zero seam's at its end, and the last
+// member carries no fade out, so the walk ends where the track says. A member
+// is as long as it is wherever it sits, which is why lens is its own field.
 func TestConcatCrossfadeStartsOverlap(t *testing.T) {
-	const x = 256
-	lens := []int64{1000, 2000, 3000}
+	lens := []int64{1000, 2000, 3000, 500}
+	fades := []int64{256, 0, 100}
 	members := make([]ConcatSource, len(lens))
 	tracks := make([]container.Track, len(lens))
 	for i, l := range lens {
 		members[i] = fixedMember(stereo48, l)
-		tracks[i] = container.Track{Codec: codec.PCM, Fmt: stereo48, Samples: l, SamplesExact: true, Default: true}
+		tracks[i] = members[i].Track
 	}
-	med, err := Concat(members, ConcatOptions{Crossfade: x})
+	med, err := Concat(members, ConcatOptions{Crossfades: fades})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer med.Close()
 	c := med.(*concat)
-
-	// Member i begins where the previous one's tail zone does: X before it
-	// ends, because that region is the same region.
-	wantStarts := []int64{0, 1000 - x, 1000 - x + 2000 - x, 6000 - 2*x}
-	for i, want := range wantStarts {
-		if c.starts[i] != want {
-			t.Errorf("starts[%d] = %d, want %d", i, c.starts[i], want)
-		}
+	if want := []int64{0, 744, 2744, 5644, 6144}; !slices.Equal(c.starts, want) {
+		t.Errorf("starts = %v, want %v", c.starts, want)
 	}
-	// lens is untouched by the overlap: a member is as long as it is, wherever
-	// it sits. Conflating the two is what the second field exists to prevent.
-	for i, want := range lens {
-		if c.lens[i] != want {
-			t.Errorf("lens[%d] = %d, want %d; a member's length is not the distance to the next one's start", i, c.lens[i], want)
-		}
+	if !slices.Equal(c.lens, lens) {
+		t.Errorf("lens = %v, want the members' own %v", c.lens, lens)
 	}
-	env, err := ConcatTrack(tracks, ConcatOptions{Crossfade: x})
+	env, err := ConcatTrack(tracks, ConcatOptions{Crossfades: fades})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.starts[len(lens)] != env.Samples {
-		t.Fatalf("the walk ends at %d and the track declares %d: the plan and the run disagree about "+
-			"how long this timeline is, which is the tail 404 the exact-length walk exists to prevent",
-			c.starts[len(lens)], env.Samples)
+		t.Errorf("the walk ends at %d and the track declares %d", c.starts[len(lens)], env.Samples)
 	}
 }
 
-// TestConcatBoundaries pins the exported boundary contract A17 puts on the
-// wire, so a consumer built on it is not surprised when a crossfade lands.
+// TestConcatOwnsItsCrossfades: a caller that reuses its list after building a
+// timeline moves nothing in it.
+func TestConcatOwnsItsCrossfades(t *testing.T) {
+	fades := []int64{64}
+	med, err := Concat([]ConcatSource{fixedMember(stereo48, 1000), fixedMember(stereo48, 1000)}, ConcatOptions{Crossfades: fades})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer med.Close()
+	fades[0] = 500
+	buf := audio.Get(stereo48, 4096)
+	defer audio.Put(buf)
+	var n int64
+	for {
+		err := med.ReadChunk(buf)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += int64(buf.N)
+	}
+	if want := med.Info().Default().Samples; n != want || n != 2000-64 {
+		t.Errorf("the timeline read %d samples and declares %d, want %d", n, want, 2000-64)
+	}
+}
+
+// TestConcatBoundaries pins the exported boundary contract the wire carries.
 // OffsetSamples is an actual timeline position and DurationSamples is the raw
-// per-member length: at X=0 they tile (offset[i+1] == offset[i] + duration[i]),
-// and under a crossfade of X they OVERLAP by exactly X.
+// per-member length: they tile where a seam does not fade, and overlap by
+// exactly the fade where it does.
 func TestConcatBoundaries(t *testing.T) {
 	lens := []int64{1000, 2000, 3000}
 	tracks := make([]container.Track, len(lens))
@@ -776,9 +797,9 @@ func TestConcatBoundaries(t *testing.T) {
 		}
 	})
 
-	t.Run("crossfade overlaps", func(t *testing.T) {
-		const x = 256
-		bounds, _, err := ConcatBoundaries(tracks, ConcatOptions{Crossfade: x})
+	t.Run("each seam overlaps by its own crossfade", func(t *testing.T) {
+		fades := []int64{256, 0}
+		bounds, _, err := ConcatBoundaries(tracks, ConcatOptions{Crossfades: fades})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -788,14 +809,9 @@ func TestConcatBoundaries(t *testing.T) {
 				t.Errorf("boundaries[%d].DurationSamples = %d, want the raw %d", i, bounds[i].DurationSamples, l)
 			}
 		}
-		for i := 0; i+1 < len(bounds); i++ {
-			end := bounds[i].OffsetSamples + bounds[i].DurationSamples
-			if end <= bounds[i+1].OffsetSamples {
-				t.Errorf("member %d ends at %d and member %d starts at %d; a crossfade shares that region, so they must overlap",
-					i, end, i+1, bounds[i+1].OffsetSamples)
-			}
-			if got, want := bounds[i+1].OffsetSamples, end-x; got != want {
-				t.Errorf("member %d starts at %d, want %d (X before the previous member's end)", i+1, got, want)
+		for i, x := range fades {
+			if got := bounds[i].OffsetSamples + bounds[i].DurationSamples - bounds[i+1].OffsetSamples; got != x {
+				t.Errorf("members %d and %d overlap by %d, want their seam's %d", i, i+1, got, x)
 			}
 		}
 	})
@@ -832,128 +848,215 @@ func TestConcatBoundaries(t *testing.T) {
 		if _, _, err := ConcatBoundaries(nil, ConcatOptions{}); err == nil {
 			t.Error("an empty timeline returned no error")
 		}
-		if _, _, err := ConcatBoundaries(tracks, ConcatOptions{Crossfade: -1}); err == nil {
+		if _, _, err := ConcatBoundaries(tracks, ConcatOptions{Crossfades: []int64{0, -1}}); err == nil {
 			t.Error("a negative crossfade returned no error")
 		}
-		// Longer than the shortest member (1000 samples): refused by
-		// checkCrossfade inside concatLayout, which the wrapper must relay.
-		if _, _, err := ConcatBoundaries(tracks, ConcatOptions{Crossfade: 100000}); err == nil {
-			t.Error("a crossfade longer than the shortest member returned no error")
+		// Longer than the member it leaves (1000 samples), which checkCrossfades
+		// refuses inside concatShape and the wrapper must relay.
+		if _, _, err := ConcatBoundaries(tracks, ConcatOptions{Crossfades: []int64{1001, 0}}); err == nil {
+			t.Error("a crossfade longer than its member returned no error")
 		}
 	})
 }
 
-// TestCrossfadeSamples pins the seconds-to-envelope-samples conversion the wire
-// depends on: a crossfade is spelled in seconds because a caller cannot know the
-// envelope rate, and the plan and the run agree only if they both convert it the
-// same way, on that rate.
-func TestCrossfadeSamples(t *testing.T) {
-	mk := func(f audio.Format, samples int64) container.Track {
-		return container.Track{Codec: codec.PCM, Fmt: f, Samples: samples, SamplesExact: true, Default: true}
-	}
-	// Long members, so the fit rule never intrudes on the conversion itself.
-	stereo := []container.Track{mk(stereo48, 1<<30), mk(stereo48, 1<<30)}
-	// A 44.1 kHz member beside a 48 kHz one: the envelope rate is the maximum,
-	// 48 kHz, so the crossfade is counted on 48 kHz and not on either member's
-	// own rate.
-	mixed := []container.Track{mk(stereo44, 1<<30), mk(stereo48, 1<<30)}
-
-	t.Run("counts on the envelope rate", func(t *testing.T) {
-		got, err := CrossfadeSamples(stereo, 0.5)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != 24000 {
-			t.Errorf("0.5 s at 48 kHz = %d samples, want 24000", got)
-		}
-		if got, _ := CrossfadeSamples(mixed, 0.5); got != 24000 {
-			t.Errorf("0.5 s of a mixed-rate timeline = %d, want 24000 (the 48 kHz envelope), not 22050", got)
-		}
-	})
-
-	t.Run("a non-positive seconds is a butt-join", func(t *testing.T) {
-		for _, sec := range []float64{0, -1, -0.001} {
-			if got, err := CrossfadeSamples(stereo, sec); err != nil || got != 0 {
-				t.Errorf("CrossfadeSamples(%v) = (%d, %v), want (0, nil): a non-positive crossfade is a butt-join", sec, got, err)
-			}
-		}
-		// A butt-join needs no envelope, so an empty timeline is not an error
-		// on this path: it is the members the render will refuse, not here.
-		if got, err := CrossfadeSamples(nil, 0); err != nil || got != 0 {
-			t.Errorf("CrossfadeSamples(nil, 0) = (%d, %v), want (0, nil)", got, err)
-		}
-	})
-
-	t.Run("rounds to the nearest sample", func(t *testing.T) {
-		// 100.7 and 100.2 samples' worth of seconds at 48 kHz: the round is what
-		// keeps the plan and the run from splitting on a sub-sample.
-		if got, _ := CrossfadeSamples(stereo, 100.7/48000); got != 101 {
-			t.Errorf("100.7 samples rounded to %d, want 101", got)
-		}
-		if got, _ := CrossfadeSamples(stereo, 100.2/48000); got != 100 {
-			t.Errorf("100.2 samples rounded to %d, want 100", got)
-		}
-	})
-
-	t.Run("an absurd seconds clamps rather than wraps", func(t *testing.T) {
-		// The refusal is checkCrossfade's, so the converter must hand it a value
-		// too large to blend rather than a silently wrapped small one.
-		if got, err := CrossfadeSamples(stereo, 1e300); err != nil || got != math.MaxInt64 {
-			t.Errorf("CrossfadeSamples(1e300) = (%d, %v), want (MaxInt64, nil)", got, err)
-		}
-	})
-
-	t.Run("surfaces the layout refusal for a blend", func(t *testing.T) {
-		// A crossfade needs an envelope, so an unbuildable timeline is refused
-		// here rather than read as a zero count.
-		if _, err := CrossfadeSamples(nil, 0.5); err == nil {
-			t.Error("a crossfade of an empty timeline returned no error")
-		}
-	})
+// fitTrack is a measured PCM member of samples frames at rate and channels.
+func fitTrack(rate, channels int, samples int64) container.Track {
+	return container.Track{Codec: codec.PCM, Samples: samples, SamplesExact: true, Default: true,
+		Fmt: audio.Format{Rate: rate, Channels: channels, Layout: audio.DefaultLayout(channels), Type: audio.Int, BitDepth: 24}}
 }
 
-// TestConcatButtJoinTakesNoBound pins the zero-copy claim at the only level it
-// is observable.
-//
-// A bound costs a right-sized audio.Get and a CopyFrames, because Cap() ==
-// Stride and a buffer has no sub-buffer view. Computed unconditionally, the
-// bound would put the last chunk of every member of every butt-joined timeline
-// through that copy: today's timelines, all of them, paying for a feature none
-// of them use. bound() returning -1 is what makes X=0 take today's path
-// structurally, and this is the assertion that it does.
-func TestConcatButtJoinTakesNoBound(t *testing.T) {
-	med, err := Concat([]ConcatSource{
-		fixedMember(stereo48, 5000),
-		fixedMember(stereo48, 5000),
-	}, ConcatOptions{})
+// TestFitCrossfades pins what a fade asked for in seconds becomes: that many
+// samples at the rate the timeline runs at, cut to half of either member and
+// to the longest blend it can hold. The queues are ones a daemon is asked for.
+func TestFitCrossfades(t *testing.T) {
+	song := func(rate, channels int) container.Track { return fitTrack(rate, channels, int64(rate)*200) }
+	inf := math.Inf(1)
+	interlude, hour := fitTrack(44100, 2, 441000), fitTrack(48000, 2, 48000*3600)
+	window, err := SpanTrack(song(44100, 2), 44100, 44100*9)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer med.Close()
-	c := med.(*concat)
+	for _, tc := range []struct {
+		name    string
+		tracks  []container.Track
+		seconds []float64
+		want    []int64
+	}{
+		{"seconds at the rate", []container.Track{song(48000, 2), song(48000, 2)}, []float64{0.5}, []int64{24000}},
+		{"the envelope's rate, not the member's", []container.Track{song(44100, 2), song(48000, 2)}, []float64{0.5}, []int64{24000}},
+		{"rounded up", []container.Track{song(48000, 2), song(48000, 2)}, []float64{100.7 / 48000}, []int64{101}},
+		{"rounded down", []container.Track{song(48000, 2), song(48000, 2)}, []float64{100.2 / 48000}, []int64{100}},
+		{"each seam its own", []container.Track{song(48000, 2), song(48000, 2), song(48000, 2), song(48000, 2)},
+			[]float64{0, 6, 1.5}, []int64{0, 288000, 72000}},
 
-	buf := audio.Get(stereo48, 1024)
-	defer audio.Put(buf)
-	for {
-		// Checked before every read, including the reads that straddle both
-		// seams, which is where a computed bound would bite.
-		if got := c.bound(); got != -1 {
-			t.Fatalf("bound() = %d at member %d local %d; a butt-joined timeline has no tail zone anywhere, "+
-				"so it must have no bound to compute", got, c.cur, c.local)
+		{"an interlude that carries them", []container.Track{song(44100, 2), interlude, song(44100, 2)},
+			[]float64{4, 4}, []int64{176400, 176400}},
+		{"an interlude shorter than its two fades", []container.Track{song(44100, 2), interlude, song(44100, 2)},
+			[]float64{12, 6}, []int64{220500, 220500}},
+		{"a short track at the head", []container.Track{interlude, song(44100, 2)}, []float64{8}, []int64{220500}},
+		{"a short track at the end", []container.Track{song(44100, 2), interlude}, []float64{8}, []int64{220500}},
+		{"an odd length", []container.Track{fitTrack(48000, 2, 1001), song(48000, 2)}, []float64{1}, []int64{500}},
+		{"a window, by its own length", []container.Track{song(44100, 2), window}, []float64{12}, []int64{4 * 44100}},
+		{"a resampled member, by its length on the timeline", []container.Track{fitTrack(44100, 2, 44100), song(48000, 2)},
+			[]float64{12}, []int64{24000}},
+
+		{"24/192 stereo", []container.Track{song(44100, 2), song(192000, 2), song(44100, 2)}, []float64{12, 12}, []int64{2304000, 2304000}},
+		{"24/96 5.1", []container.Track{song(44100, 2), song(96000, 6)}, []float64{12}, []int64{1152000}},
+		{"24/192 5.1", []container.Track{song(44100, 2), song(192000, 6)}, []float64{12}, []int64{2304000}},
+		{"24/192 7.1, past what it can hold", []container.Track{song(44100, 2), song(44100, 2), song(192000, 8)},
+			[]float64{12, 1}, []int64{2097152, 192000}},
+
+		{"as long as fits", []container.Track{song(48000, 2), fitTrack(48000, 2, 48000)}, []float64{inf}, []int64{24000}},
+		{"as long as it can hold", []container.Track{hour, hour}, []float64{inf}, []int64{maxCrossfadeBytes / 8}},
+		{"seconds past any count", []container.Track{hour, hour}, []float64{1e300}, []int64{maxCrossfadeBytes / 8}},
+
+		{"an empty member fades on neither side", []container.Track{song(48000, 2), fitTrack(48000, 2, 0), song(48000, 2), song(48000, 2)},
+			[]float64{6, 6, 6}, []int64{0, 0, 288000}},
+		{"nothing left is no list", []container.Track{song(48000, 2), fitTrack(48000, 2, 1)}, []float64{6}, nil},
+		{"too short to be a sample", []container.Track{song(48000, 2), song(48000, 2)}, []float64{1e-9}, nil},
+		{"nothing asked is no list", []container.Track{song(48000, 2), song(48000, 2)}, []float64{0}, nil},
+		{"a lone member", []container.Track{song(48000, 2)}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := FitCrossfades(tc.tracks, tc.seconds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Fatalf("FitCrossfades(%v) = %v, want %v", tc.seconds, got, tc.want)
+			}
+			// Whatever the output folds them to, the timeline takes the answer.
+			for _, channels := range []int{0, 1, 2} {
+				if _, err := ConcatTrack(tc.tracks, ConcatOptions{Crossfades: got, Channels: channels}); err != nil {
+					t.Errorf("at Channels %d the timeline refuses what was fitted to it: %v", channels, err)
+				}
+			}
+		})
+	}
+}
+
+// TestFitCrossfadesRefuses pins what is an error rather than a shorter fade.
+func TestFitCrossfadesRefuses(t *testing.T) {
+	song := fitTrack(48000, 2, 48000*200)
+	unmeasured := song
+	unmeasured.Samples = -1
+	two := []container.Track{song, song}
+	for _, tc := range []struct {
+		name    string
+		tracks  []container.Track
+		seconds []float64
+		want    string
+	}{
+		{"negative", []container.Track{song, song, song}, []float64{1, -1}, "members 1 and 2"},
+		{"not a number", two, []float64{math.NaN()}, "members 0 and 1"},
+		{"a seam short", []container.Track{song, song, song}, []float64{1}, "3 members"},
+		{"a seam too many", two, []float64{0, 0}, "2 members"},
+		{"no members", nil, []float64{1}, "0 members"},
+		{"a member nobody measured", []container.Track{song, unmeasured}, []float64{1}, "member 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := FitCrossfades(tc.tracks, tc.seconds)
+			if waxerr.CodeOf(err) != waxerr.CodeInvalidRequest || got != nil {
+				t.Fatalf("FitCrossfades = %v, %v; want %s", got, err, waxerr.CodeInvalidRequest)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the refusal does not say %q: %v", tc.want, err)
+			}
+		})
+	}
+	// With no fade asked for, what the members are is nobody's question yet.
+	if got, err := FitCrossfades([]container.Track{song, unmeasured}, []float64{0}); got != nil || err != nil {
+		t.Errorf("FitCrossfades of no fade = %v, %v; want nil, nil", got, err)
+	}
+}
+
+// TestFitCrossfadesAlwaysFits: whatever the queue, the timeline takes the
+// answer, no fade is longer than was asked for, and one that is shorter is
+// half a member or the most the timeline holds.
+func TestFitCrossfadesAlwaysFits(t *testing.T) {
+	rng := rand.New(rand.NewPCG(11, 12))
+	rates, widths := []int{8000, 44100, 48000, 96000, 192000}, []int{1, 2, 6, 8}
+	for range 3000 {
+		tracks := make([]container.Track, 1+rng.IntN(6))
+		for i := range tracks {
+			// From nothing to ten minutes, as often short as long.
+			tracks[i] = fitTrack(rates[rng.IntN(len(rates))], widths[rng.IntN(len(widths))], int64(math.Exp(rng.Float64()*18.5))-1)
 		}
-		if c.blend != nil {
-			t.Fatalf("a butt-joined timeline captured a blend buffer at member %d", c.cur)
+		seconds := make([]float64, len(tracks)-1)
+		for i := range seconds {
+			if rng.IntN(3) > 0 {
+				seconds[i] = rng.Float64() * 20
+			}
 		}
-		err := c.ReadChunk(buf)
-		if err == io.EOF {
-			break
-		}
+		fades, err := FitCrossfades(tracks, seconds)
 		if err != nil {
 			t.Fatal(err)
 		}
+		copts := ConcatOptions{Crossfades: fades}
+		if _, err := ConcatTrack(tracks, copts); err != nil {
+			t.Fatalf("%v over %v fitted to %v, which the timeline refuses: %v", seconds, tracks, fades, err)
+		}
+		bounds, env, err := ConcatBoundaries(tracks, copts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		most := maxCrossfadeBytes / (4 * int64(env.Channels))
+		for i, x := range fades {
+			asked := int64(math.Round(seconds[i] * float64(env.Rate)))
+			if want := min(asked, most, bounds[i].DurationSamples/2, bounds[i+1].DurationSamples/2); x != want {
+				t.Fatalf("seam %d of %v over %v fades %d samples, want %d", i, seconds, tracks, x, want)
+			}
+		}
 	}
-	if c.blend != nil {
-		t.Fatal("a butt-joined timeline held a blend buffer at the end of the stream")
+}
+
+// TestConcatButtJoinTakesNoBound pins the zero-copy claim at the only level it
+// is observable. A bound sends the chunk that reaches it through a right-sized
+// buffer and a copy, so a member whose next seam does not fade has none, in a
+// timeline that blends elsewhere too.
+func TestConcatButtJoinTakesNoBound(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fades []int64
+		bound []int // the members that end in a fade
+	}{
+		{"nothing fades", nil, nil},
+		{"zeros", []int64{0, 0, 0}, nil},
+		{"one seam fades", []int64{0, 512, 0}, []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			med, err := Concat([]ConcatSource{
+				fixedMember(stereo48, 5000), fixedMember(stereo48, 5000), fixedMember(stereo48, 5000), fixedMember(stereo48, 5000),
+			}, ConcatOptions{Crossfades: tc.fades})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer med.Close()
+			c := med.(*concat)
+			buf := audio.Get(stereo48, 1024)
+			defer audio.Put(buf)
+			bounded := map[int]bool{}
+			for {
+				// Before every read, those that straddle a seam included. A blend
+				// in flight bounds its own zone, whatever the member's next seam.
+				if c.blend == nil && c.bound() != -1 {
+					bounded[c.cur] = true
+				}
+				err := c.ReadChunk(buf)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.blend != nil {
+				t.Error("a blend buffer is still held at the end of the stream")
+			}
+			if got := slices.Sorted(maps.Keys(bounded)); !slices.Equal(got, tc.bound) {
+				t.Errorf("members %v read under a bound, want %v", got, tc.bound)
+			}
+		})
 	}
 }
 

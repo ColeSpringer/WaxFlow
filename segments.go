@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -322,10 +323,10 @@ func timelineVersions(tracks []container.Track, env audio.Format, copts ConcatOp
 			out = append(out, v)
 		}
 	}
-	// Both terms only when nonzero, so a timeline that sets neither keys
-	// exactly as one without them.
-	if copts.Crossfade != 0 {
-		add(crossfadeVersion(copts.Crossfade))
+	// Each term only where it says something, so a timeline that neither fades
+	// nor pins its width keys exactly as one without them.
+	if v := crossfadeVersion(copts.Crossfades); v != "" {
+		add(v)
 	}
 	if copts.Channels != 0 {
 		add(timelineWidthVersion(copts.Channels))
@@ -359,10 +360,25 @@ func timelineVersions(tracks []container.Track, env audio.Format, copts ConcatOp
 	return out, nil
 }
 
-// crossfadeVersion is a blended timeline's cache-key term. It names the blend
-// length too, since blends of different lengths are different audio out of
-// the same code. No comma, so strings.Join(versions, ",") stays unambiguous.
-func crossfadeVersion(x int64) string { return fmt.Sprintf("xfade-%d-1", x) }
+// crossfadeVersion is a blended timeline's cache-key term, "" when nothing
+// fades. It spells the list in runs of equal seams ("11x0-1x288000"), since
+// blends of other lengths or at other seams are other audio out of the same
+// code. No comma, so strings.Join(versions, ",") stays unambiguous.
+func crossfadeVersion(fades []int64) string {
+	if !slices.ContainsFunc(fades, func(x int64) bool { return x != 0 }) {
+		return ""
+	}
+	term := []byte("xfade-")
+	for i := 0; i < len(fades); {
+		end := i + 1
+		for end < len(fades) && fades[end] == fades[i] {
+			end++
+		}
+		term = fmt.Appendf(term, "%dx%d-", end-i, fades[i])
+		i = end
+	}
+	return string(append(term, '1'))
+}
 
 // timelineWidthVersion is a width-pinned timeline's cache-key term, naming
 // the width for crossfadeVersion's reason: each member is folded or placed to

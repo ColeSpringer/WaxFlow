@@ -6,8 +6,10 @@ package server_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -225,90 +227,179 @@ func postTimeline(t *testing.T, env *testEnv, req client.TimelineRequest) *http.
 	return env.postJSON(t, "/hls/timeline", string(body))
 }
 
-// mintTimelineXfade posts a queue with a crossfade and returns the decoded 201.
-func mintTimelineXfade(t *testing.T, env *testEnv, refs []string, seconds float64) client.TimelineResponse {
-	t.Helper()
-	resp := postTimeline(t, env, client.TimelineRequest{Srcs: timelineSrcsOf(refs), CrossfadeSeconds: seconds})
-	raw := readBody(t, resp)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /hls/timeline (crossfade %v) = %d, want 201: %s", seconds, resp.StatusCode, raw)
+// fadedSrcs is a queue whose every member fades for seconds, the last one
+// included, as a client that sets them all alike sends it.
+func fadedSrcs(refs []string, seconds float64) []client.TimelineSrc {
+	srcs := timelineSrcsOf(refs)
+	for i := range srcs {
+		srcs[i].CrossfadeSeconds = seconds
 	}
-	var v client.TimelineResponse
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v
+	return srcs
 }
 
-// TestTimelineCrossfadeReshapesResponse pins A16 at the mint: crossfadeSeconds
-// shapes the response's duration and boundaries. A crossfade of X at each of the
-// N-1 seams shortens the timeline by (N-1)X, the members' raw durations are
-// unchanged, and their offsets overlap by X.
+// appliedFades are the crossfades a mint's boundaries report, one per seam:
+// how far each member runs past the next one's start.
+func appliedFades(tl client.TimelineResponse) []int64 {
+	var fades []int64
+	for i := 0; i+1 < len(tl.Boundaries); i++ {
+		b := tl.Boundaries[i]
+		fades = append(fades, b.OffsetSamples+b.DurationSamples-tl.Boundaries[i+1].OffsetSamples)
+	}
+	return fades
+}
+
+// TestTimelineCrossfadeReshapesResponse: each member's crossfade shortens the
+// mint's timeline by its own length at the seam behind it, and moves no
+// member's duration.
 func TestTimelineCrossfadeReshapesResponse(t *testing.T) {
 	env, refs := timelineEnv(t) // 48000, 24000, 72000 samples at 48 kHz
-	const seconds = 0.1
-	const x = 4800 // round(0.1 * 48000)
-	tl := mintTimelineXfade(t, env, refs, seconds)
+	srcs := timelineSrcsOf(refs)
+	srcs[0].CrossfadeSeconds, srcs[1].CrossfadeSeconds = 0.1, 0.2
+	tl := mintTimelineSrcs(t, env, srcs)
 
-	// sum(members) - (N-1)X = 144000 - 2*4800 = 134400 samples = 2.8 s.
-	if want := (144000.0 - 2*float64(x)) / 48000.0; tl.DurationSeconds != want {
-		t.Fatalf("durationSeconds = %v, want %v (sum - (N-1)X)", tl.DurationSeconds, want)
+	if want := (144000.0 - 4800 - 9600) / 48000; tl.DurationSeconds != want {
+		t.Errorf("durationSeconds = %v, want %v (the members less their crossfades)", tl.DurationSeconds, want)
 	}
-	wantDur := []int64{48000, 24000, 72000}
-	wantOff := []int64{0, 48000 - x, 48000 - x + 24000 - x} // 0, 43200, 62400
-	for i := range refs {
-		if tl.Boundaries[i].DurationSamples != wantDur[i] {
-			t.Errorf("boundaries[%d].durationSamples = %d, want the raw %d (a blend does not shorten a member)",
-				i, tl.Boundaries[i].DurationSamples, wantDur[i])
-		}
-		if tl.Boundaries[i].OffsetSamples != wantOff[i] {
-			t.Errorf("boundaries[%d].offsetSamples = %d, want %d", i, tl.Boundaries[i].OffsetSamples, wantOff[i])
-		}
+	want := []client.MemberBoundary{
+		{OffsetSamples: 0, DurationSamples: 48000},
+		{OffsetSamples: 48000 - 4800, DurationSamples: 24000},
+		{OffsetSamples: 48000 - 4800 + 24000 - 9600, DurationSamples: 72000},
 	}
-	// Consecutive members overlap: the crossfade shares the seam region.
-	for i := 0; i+1 < len(tl.Boundaries); i++ {
-		end := tl.Boundaries[i].OffsetSamples + tl.Boundaries[i].DurationSamples
-		if end <= tl.Boundaries[i+1].OffsetSamples {
-			t.Errorf("member %d ends at %d but member %d starts at %d; a crossfade must overlap them",
-				i, end, i+1, tl.Boundaries[i+1].OffsetSamples)
-		}
+	if !slices.Equal(tl.Boundaries, want) {
+		t.Errorf("boundaries = %+v, want %+v", tl.Boundaries, want)
 	}
 }
 
-// TestTimelineCrossfadeKeepsOneDigest pins the identity decision: a crossfade
-// is a render option, not part of the timeline's identity.
-// The same members minted with and without a crossfade name one tl=; only the
-// response the mint shapes differs.
-func TestTimelineCrossfadeKeepsOneDigest(t *testing.T) {
+// TestTimelineCrossfadeIsIdentity: a queue that fades is another timeline than
+// one that joins, as is one that fades at another seam or for another length,
+// so a URL's digest says how it plays; and one body names one digest.
+func TestTimelineCrossfadeIsIdentity(t *testing.T) {
 	env, refs := timelineEnv(t)
-	plain := mintTimeline(t, env, refs)
-	faded := mintTimelineXfade(t, env, refs, 0.1)
-	if faded.Tl != plain.Tl {
-		t.Fatalf("crossfade changed the digest (%q vs %q); it is a render option, not identity", faded.Tl, plain.Tl)
-	}
-	if !(faded.DurationSeconds < plain.DurationSeconds) {
-		t.Fatalf("the crossfade did not take: faded duration %v is not shorter than plain %v",
-			faded.DurationSeconds, plain.DurationSeconds)
-	}
-}
-
-// TestTimelineCrossfadeMintRefusals pins that a crossfade the members cannot
-// carry, or a nonsensical one, is refused at the mint where the client can act
-// on it rather than at the first segment request.
-func TestTimelineCrossfadeMintRefusals(t *testing.T) {
-	env, refs := timelineEnv(t)
+	seen := map[string]string{mintTimeline(t, env, refs).Tl: "no fade"}
 	for _, tc := range []struct {
-		name    string
-		seconds float64
+		name  string
+		fades [2]float64
 	}{
-		{"a negative crossfade", -1},
-		{"a crossfade longer than the shortest member can carry", 100},
+		{"a fade at each seam", [2]float64{0.1, 0.1}},
+		{"at the first alone", [2]float64{0.1, 0}},
+		{"at the second alone", [2]float64{0, 0.1}},
+		{"by another length", [2]float64{0.1, 0.2}},
+	} {
+		srcs := timelineSrcsOf(refs)
+		srcs[0].CrossfadeSeconds, srcs[1].CrossfadeSeconds = tc.fades[0], tc.fades[1]
+		tl := mintTimelineSrcs(t, env, srcs).Tl
+		if other, ok := seen[tl]; ok {
+			t.Errorf("%s and %s share the digest %s", tc.name, other, tl)
+		}
+		seen[tl] = tc.name
+		if again := mintTimelineSrcs(t, env, srcs).Tl; again != tl {
+			t.Errorf("%s minted %s, then %s", tc.name, tl, again)
+		}
+	}
+}
+
+// TestTimelineCrossfadeOnTheLastMemberIsNone: a client may set every member
+// alike. The last one fades into nothing, so what it says changes neither the
+// digest nor the boundaries, in a queue of any length.
+func TestTimelineCrossfadeOnTheLastMemberIsNone(t *testing.T) {
+	env, refs := timelineEnv(t)
+	for _, queue := range [][]string{refs, refs[:2], refs[:1]} {
+		alike := mintTimelineSrcs(t, env, fadedSrcs(queue, 100))
+		srcs := fadedSrcs(queue, 100)
+		srcs[len(srcs)-1].CrossfadeSeconds = 0
+		if without := mintTimelineSrcs(t, env, srcs); !reflect.DeepEqual(alike, without) {
+			t.Errorf("%d members set alike mint %+v, without the last one's %+v", len(queue), alike, without)
+		}
+	}
+	// A lone member has no seam, so it is the timeline it is with no fade.
+	if one, plain := mintTimelineSrcs(t, env, fadedSrcs(refs[:1], 100)), mintTimeline(t, env, refs[:1]); !reflect.DeepEqual(one, plain) {
+		t.Errorf("a lone member that fades mints %+v, want %+v", one, plain)
+	}
+}
+
+// TestTimelineCrossfadeIsShortenedToFit: a crossfade takes at most half of
+// either member, a window counted by its own length. The boundaries say what
+// was applied, and what plays is as long as they promise, over HLS and on
+// /stream.
+func TestTimelineCrossfadeIsShortenedToFit(t *testing.T) {
+	env, refs := timelineEnv(t) // 48000, 24000, 72000 samples at 48 kHz
+	for _, tc := range []struct {
+		name string
+		srcs []client.TimelineSrc
+		want []int64
+	}{
+		{"a short track between two", fadedSrcs(refs, 12), []int64{12000, 12000}},
+		{"a short track at the end", fadedSrcs([]string{refs[2], refs[1]}, 0.6), []int64{12000}},
+		{"a short window between two", []client.TimelineSrc{
+			{Src: refs[2], CrossfadeSeconds: 0.1}, {Src: refs[2], From: 1000, To: 3400, CrossfadeSeconds: 0.1}, {Src: refs[0]},
+		}, []int64{1200, 1200}},
+		{"beside one that fits", []client.TimelineSrc{
+			{Src: refs[0], CrossfadeSeconds: 0.5}, {Src: refs[2], CrossfadeSeconds: 0.5}, {Src: refs[1]},
+		}, []int64{24000, 12000}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := postTimeline(t, env, client.TimelineRequest{Srcs: timelineSrcsOf(refs), CrossfadeSeconds: tc.seconds})
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Fatalf("mint with a %v s crossfade = %d, want 400: %s", tc.seconds, resp.StatusCode, readBody(t, resp))
+			tl := mintTimelineSrcs(t, env, tc.srcs)
+			if got := appliedFades(tl); !slices.Equal(got, tc.want) {
+				t.Errorf("the boundaries fade by %v samples, want %v", got, tc.want)
 			}
+			last := tl.Boundaries[len(tl.Boundaries)-1]
+			total := last.OffsetSamples + last.DurationSamples
+			if want := float64(total) / 48000; tl.DurationSeconds != want {
+				t.Errorf("durationSeconds = %v, want the boundaries' %v", tl.DurationSeconds, want)
+			}
+			resp := env.get(t, tlStream(tl.Tl, "flac"), nil)
+			body := readBody(t, resp)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("/stream = %d: %s", resp.StatusCode, body)
+			}
+			if got := decodePCM(t, body); int64(got.N) != total {
+				t.Errorf("/stream decodes to %d samples, the mint promised %d", got.N, total)
+			}
+			seconds, _ := renderTimeline(t, env, mintHLS(t, env, map[string]string{"tl": tl.Tl, "format": "flac", "gain": "off", "segDur": "1"}))
+			if math.Abs(seconds-tl.DurationSeconds) > 1e-3 {
+				t.Errorf("the playlist holds %.4f s, the mint promised %.4f", seconds, tl.DurationSeconds)
+			}
+		})
+	}
+}
+
+// TestTimelineCrossfadeMintRefusals: a fade that is no length of time is the
+// client's to fix, whichever member says it, and is refused before a source
+// is touched: the one here does not exist.
+func TestTimelineCrossfadeMintRefusals(t *testing.T) {
+	env, refs := timelineEnv(t)
+	queue := append(slices.Clone(refs), "lib/missing.wav")
+	for _, i := range []int{0, 1, len(queue) - 1} {
+		srcs := timelineSrcsOf(queue)
+		srcs[i].CrossfadeSeconds = -1
+		wantRefusal(t, postTimeline(t, env, client.TimelineRequest{Srcs: srcs}), http.StatusBadRequest, waxerr.CodeInvalidRequest,
+			fmt.Sprintf("member %d: crossfadeSeconds -1 must be non-negative", i))
+	}
+}
+
+// TestCrossfadeSecondsIsAMembersAlone: a crossfade is a member's, minted into
+// the timeline, so every other place it could be said refuses it as unknown,
+// the ones that once took it included.
+func TestCrossfadeSecondsIsAMembersAlone(t *testing.T) {
+	env, refs := timelineEnv(t)
+	tl := mintTimeline(t, env, refs)
+	sign := func(path string) *http.Response {
+		return env.postJSON(t, "/sign", `{"path":"`+path+`","params":{"tl":"`+tl.Tl+`","format":"flac","gain":"off","crossfadeSeconds":"1"}}`)
+	}
+	v := base64.RawURLEncoding.EncodeToString([]byte(`{"ver":1,"tl":"` + tl.Tl + `","format":"flac","gain":"off","crossfadeSeconds":1}`))
+	for _, tc := range []struct {
+		name string
+		resp *http.Response
+	}{
+		{"the mint's body", env.postJSON(t, "/hls/timeline", `{"srcs":[{"src":"`+refs[0]+`"},{"src":"`+refs[1]+`"}],"crossfadeSeconds":1}`)},
+		{"/stream", env.get(t, tlStream(tl.Tl, "flac")+"&crossfadeSeconds=1", nil)},
+		{"/sign for /stream", sign("/stream")},
+		{"/sign for a master", sign("/hls/master.m3u8")},
+		{"the keyed master", env.get(t, "/hls/master.m3u8?format=flac&gain=off&crossfadeSeconds=1&tl="+tl.Tl, nil)},
+		{"a descriptor", env.get(t, "/hls/media.m3u8?v="+v, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantRefusal(t, tc.resp, http.StatusBadRequest, waxerr.CodeInvalidRequest, "unknown")
 		})
 	}
 }
@@ -335,128 +426,44 @@ func renderTimeline(t *testing.T, env *testEnv, masterURL string) (totalSeconds 
 	return totalSeconds, seg0
 }
 
-// TestTimelineCrossfadeRender pins the render half of A16: the signed master
-// carries crossfadeSeconds, the media playlist promises the shortened length,
-// and the crossfaded render does not collide in the cache with the butt-joined
-// one. The two renders share one tl= and one canonical parameter set, so only
-// the crossfadeVersion the plan folds into the cache key keeps them apart; if it
-// did not, the faded render would serve the plain render's cached segment.
+// TestTimelineCrossfadeRender: a faded queue plays shorter than the same queue
+// joined, and is never served the joined one's cached segments.
 func TestTimelineCrossfadeRender(t *testing.T) {
 	env, refs := timelineEnv(t)
-	tl := mintTimeline(t, env, refs)
-
 	// segDur 2 s puts both seams (at 1 s and 1.5 s) inside segment 0, so the
 	// blend is observable there.
-	base := map[string]string{"tl": tl.Tl, "format": "opus", "gain": "off", "segDur": "2"}
-	faded := map[string]string{"tl": tl.Tl, "format": "opus", "gain": "off", "segDur": "2", "crossfadeSeconds": "0.2"}
-
-	plainTotal, plainSeg0 := renderTimeline(t, env, mintHLS(t, env, base))
-	fadedTotal, fadedSeg0 := renderTimeline(t, env, mintHLS(t, env, faded))
-
-	// A 0.2 s blend at 2 seams shortens the timeline by ~0.4 s.
-	if !(fadedTotal < plainTotal-0.3) {
-		t.Fatalf("faded playlist promises %.3f s, plain %.3f s; a 0.2 s crossfade at 2 seams should shorten it ~0.4 s",
-			fadedTotal, plainTotal)
+	render := func(tl client.TimelineResponse) (float64, []byte) {
+		return renderTimeline(t, env, mintHLS(t, env, map[string]string{"tl": tl.Tl, "format": "opus", "gain": "off", "segDur": "2"}))
 	}
-	if bytes.Equal(plainSeg0, fadedSeg0) {
-		t.Fatal("the crossfaded and butt-joined renders returned identical segment 0 bytes: " +
-			"either the blend did not apply or the cache key did not separate the two renders of one tl=")
+	joined, joinedSeg0 := render(mintTimeline(t, env, refs))
+	faded, fadedSeg0 := render(mintTimelineSrcs(t, env, fadedSrcs(refs, 0.2)))
+	if got := joined - faded; math.Abs(got-0.4) > 0.01 {
+		t.Errorf("the faded playlist is %.3f s shorter than the joined one, want 0.4 (two seams of 0.2 s)", got)
+	}
+	if bytes.Equal(joinedSeg0, fadedSeg0) {
+		t.Error("the faded and the joined render share segment 0")
 	}
 }
 
-// TestTimelineCrossfadeSignRefusals pins that an invalid crossfade in a
-// URL-minting request is refused at sign time, not served: an oversized one on a
-// timeline (refused at plan time by checkCrossfade), and any crossfade on a
-// single source (which has no seam).
-func TestTimelineCrossfadeSignRefusals(t *testing.T) {
-	env, refs := timelineEnv(t)
-	tl := mintTimeline(t, env, refs)
-	c, err := client.New(env.ts.URL, testKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		params map[string]string
-	}{
-		{"a crossfade longer than the shortest member is refused at plan time",
-			map[string]string{"tl": tl.Tl, "format": "opus", "gain": "off", "crossfadeSeconds": "100"}},
-		{"a crossfade on a single source is refused",
-			map[string]string{"src": refs[0], "format": "opus", "crossfadeSeconds": "0.1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := c.Sign(t.Context(), client.SignRequest{Path: "/hls/master.m3u8", Params: tc.params})
-			switch {
-			case err == nil:
-				t.Fatal("signing accepted an invalid crossfade")
-			case waxerr.CodeOf(err) != waxerr.CodeInvalidRequest:
-				t.Fatalf("refusal was %v, want an invalid-request", waxerr.CodeOf(err))
-			}
-		})
-	}
-}
-
-// TestTimelineCrossfadeSingleMemberIsButtJoin pins a deliberate N=1 edge: a
-// one-member timeline accepts a crossfade and applies it to its zero seams (a
-// butt-join) rather than refusing it. This is the engine's documented N=1
-// handling (checkCrossfade "makes N=1 pass with no special case") surfaced on
-// the wire, and it is on purpose: a queue-driven client sends one render for a
-// queue of any length, so a crossfade that happens to meet a single-track queue
-// must no-op, not 400. It differs from a single src= URL, which refuses a
-// crossfade because that is a different kind of URL (one file, no seam by type,
-// not a timeline with a count of one).
-func TestTimelineCrossfadeSingleMemberIsButtJoin(t *testing.T) {
-	env, refs := timelineEnv(t)
-	one := refs[:1]
-	plain := mintTimeline(t, env, one)
-	faded := mintTimelineXfade(t, env, one, 0.5)
-	if faded.Tl != plain.Tl {
-		t.Fatalf("a crossfade changed a one-member timeline's digest (%q vs %q)", faded.Tl, plain.Tl)
-	}
-	if len(faded.Boundaries) != 1 {
-		t.Fatalf("got %d boundaries, want 1", len(faded.Boundaries))
-	}
-	if faded.DurationSeconds != plain.DurationSeconds {
-		t.Errorf("a crossfade shortened a seamless one-member timeline: %v vs %v (there is no seam to blend)",
-			faded.DurationSeconds, plain.DurationSeconds)
-	}
-	// The one bound that still applies at N=1 is the blend buffer: an absurd
-	// crossfade is refused even with no seam, which is why the no-op is scoped to
-	// "for want of a seam" and not "never refused".
-	resp := postTimeline(t, env, client.TimelineRequest{Srcs: timelineSrcsOf(one), CrossfadeSeconds: 100})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("an oversized crossfade on a one-member timeline = %d, want 400 (the blend-buffer bound "+
-			"applies at any length): %s", resp.StatusCode, readBody(t, resp))
-	}
-}
-
-// TestClientCreateTimelineCrossfade pins that the Go client can actually mint a
-// crossfaded timeline: CreateTimeline takes the request whole (like Sign), so
-// its CrossfadeSeconds reaches the wire and the response reflects it. The field
-// on TimelineRequest would be unreachable through the client without this.
+// TestClientCreateTimelineCrossfade: the Go client's crossfade reaches the
+// wire, on the member that carries it.
 func TestClientCreateTimelineCrossfade(t *testing.T) {
 	env, refs := timelineEnv(t)
 	c, err := client.New(env.ts.URL, testKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tl, jobID, err := c.CreateTimeline(t.Context(), client.TimelineRequest{
-		Srcs: timelineSrcsOf(refs), CrossfadeSeconds: 0.1,
-	})
+	srcs := timelineSrcsOf(refs)
+	srcs[1].CrossfadeSeconds = 0.1
+	tl, jobID, err := c.CreateTimeline(t.Context(), client.TimelineRequest{Srcs: srcs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if jobID != "" || tl == nil {
 		t.Fatalf("CreateTimeline returned job %q / tl %v, want an inline digest", jobID, tl)
 	}
-	if len(tl.Boundaries) != len(refs) {
-		t.Fatalf("got %d boundaries, want one per member (%d)", len(tl.Boundaries), len(refs))
-	}
-	// The crossfade took: consecutive members overlap (a butt-join would tile).
-	end0 := tl.Boundaries[0].OffsetSamples + tl.Boundaries[0].DurationSamples
-	if tl.Boundaries[1].OffsetSamples >= end0 {
-		t.Errorf("member 1 starts at %d and member 0 ends at %d; the client's crossfade did not reach the wire",
-			tl.Boundaries[1].OffsetSamples, end0)
+	if got, want := appliedFades(*tl), []int64{0, 4800}; !slices.Equal(got, want) {
+		t.Errorf("the seams fade by %v samples, want %v", got, want)
 	}
 }
 
@@ -665,6 +672,10 @@ func TestTimelineCapsAreHonest(t *testing.T) {
 	if !caps.Delivery.TimelineMemberWindows {
 		t.Error("/caps does not advertise timelineMemberWindows on a daemon that serves them")
 	}
+	// Crossfades on members, which an older daemon 400s as an unknown field.
+	if !caps.Delivery.TimelineMemberCrossfades {
+		t.Error("/caps does not advertise timelineMemberCrossfades on a daemon that takes them")
+	}
 	// And /stream?tl=, which an older daemon 400s as an unknown parameter.
 	if !caps.Delivery.TimelineStream {
 		t.Error("/caps does not advertise timelineStream on a daemon that serves it")
@@ -779,9 +790,8 @@ func TestTimelineWindowedMembersTileOneFile(t *testing.T) {
 }
 
 // TestTimelineWindowDigestIsDistinct pins the identity decision: a window says
-// which samples are this member, so it joins the digest, the opposite call
-// from crossfade by the same doctrine. Re-minting the same windowed body is
-// idempotent, exactly as for whole files.
+// which samples are this member, so it joins the digest. Re-minting the same
+// windowed body is idempotent, exactly as for whole files.
 func TestTimelineWindowDigestIsDistinct(t *testing.T) {
 	env, refs := timelineEnv(t)
 	whole := mintTimeline(t, env, refs[:1])
@@ -821,44 +831,6 @@ func TestTimelineWindowBoundaries(t *testing.T) {
 		if tl.Boundaries[i].OffsetSamples != wantOff[i] {
 			t.Errorf("boundaries[%d].offsetSamples = %d, want %d", i, tl.Boundaries[i].OffsetSamples, wantOff[i])
 		}
-	}
-}
-
-// TestTimelineCrossfadeFitsSpannedMembers pins that a crossfade is held to the
-// window, not the file: checkCrossfade reads the members' lengths after
-// SpanTrack narrowed them, so a blend the whole file could carry is refused
-// when the window cannot.
-func TestTimelineCrossfadeFitsSpannedMembers(t *testing.T) {
-	env, refs := timelineEnv(t) // member 0 holds 48000 samples
-	// 0.1 s at 48 kHz is 4800 samples of tail zone; a 2400-sample window
-	// cannot carry it, though its whole file could.
-	resp := postTimeline(t, env, client.TimelineRequest{
-		Srcs:             []client.TimelineSrc{{Src: refs[0], To: 2400}, {Src: refs[2]}},
-		CrossfadeSeconds: 0.1,
-	})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("a crossfade longer than the window = %d, want 400: %s", resp.StatusCode, readBody(t, resp))
-	}
-	if whole := mintTimelineXfade(t, env, []string{refs[0], refs[2]}, 0.1); len(whole.Boundaries) != 2 {
-		t.Fatalf("the same crossfade on the whole pair did not mint: %+v", whole)
-	}
-	// A window that fits blends: consecutive members overlap by the zone.
-	tl := postTimeline(t, env, client.TimelineRequest{
-		Srcs:             []client.TimelineSrc{{Src: refs[0], To: 24000}, {Src: refs[2]}},
-		CrossfadeSeconds: 0.1,
-	})
-	raw := readBody(t, tl)
-	if tl.StatusCode != http.StatusCreated {
-		t.Fatalf("a crossfade the window carries = %d, want 201: %s", tl.StatusCode, raw)
-	}
-	var v client.TimelineResponse
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatal(err)
-	}
-	end0 := v.Boundaries[0].OffsetSamples + v.Boundaries[0].DurationSamples
-	if v.Boundaries[1].OffsetSamples >= end0 {
-		t.Errorf("member 1 starts at %d and member 0's window ends at %d; the crossfade did not overlap them",
-			v.Boundaries[1].OffsetSamples, end0)
 	}
 }
 
@@ -995,13 +967,8 @@ func TestTimelineWindowedMixedRate(t *testing.T) {
 // TestTimelineMixedWidthRenders is the server's half of the width rule: a queue
 // whose members differ in channel count renders to a lossy format without a
 // refusal, because every site that builds the render's ConcatOptions resolves
-// the delivered width through one helper (timelineOptionsFor). Before that, the
-// plan built the 5.1 envelope and the encode chain folded it, which is the
-// silent 3 dB error waxflow.ConcatOptions.Channels exists to close.
-//
-// The TTL site is the one that keeps a width-0 timelineOptions, so the same
-// render is also minted with a crossfade: a bound the plan accepted must not be
-// refused by the lifetime calculation beside it.
+// the delivered width through one helper (timelineOptionsFor), and blends at
+// that width.
 func TestTimelineMixedWidthRenders(t *testing.T) {
 	env, _ := timelineEnv(t)
 	for name, ch := range map[string]int{"tl-five.wav": 6, "tl-two.wav": 2} {
@@ -1009,13 +976,12 @@ func TestTimelineMixedWidthRenders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tl := mintTimeline(t, env, []string{"lib/tl-five.wav", "lib/tl-two.wav"})
+	tl := mintTimelineSrcs(t, env, fadedSrcs([]string{"lib/tl-five.wav", "lib/tl-two.wav"}, 0.1))
 
-	params := map[string]string{"tl": tl.Tl, "format": "opus", "gain": "off", "segDur": "2",
-		"crossfadeSeconds": "0.1"}
+	params := map[string]string{"tl": tl.Tl, "format": "opus", "gain": "off", "segDur": "2"}
 	total, seg0 := renderTimeline(t, env, mintHLS(t, env, params))
-	if total <= 0 || len(seg0) == 0 {
-		t.Fatalf("a mixed-width timeline rendered %d bytes over %.3f s", len(seg0), total)
+	if math.Abs(total-1.9) > 0.01 || len(seg0) == 0 {
+		t.Fatalf("a mixed-width timeline rendered %d bytes over %.3f s, want 1.9", len(seg0), total)
 	}
 }
 
@@ -1064,7 +1030,7 @@ func mintAnswer(t *testing.T, env *testEnv, params map[string]string) (status [2
 // value, and the descriptor cannot be written as JSON.
 func TestHLSMintRefusesANonFiniteSegDur(t *testing.T) {
 	env := newTestEnv(t, nil)
-	for _, v := range append(nonFiniteSpellings, "-1") {
+	for _, v := range append(nonFiniteSpellings, "-1", "soft") {
 		status, body := mintAnswer(t, env, map[string]string{"src": "lib/sine.wav", "format": "opus", "segDur": v})
 		for i, surface := range []string{"the keyed master", "POST /sign"} {
 			if status[i] != http.StatusBadRequest || !strings.Contains(body[i], "segDur") {
@@ -1078,14 +1044,13 @@ func TestHLSMintRefusesANonFiniteSegDur(t *testing.T) {
 	}
 }
 
-// TestHLSMintRefusesEmptyValues: crossfadeSeconds, segDur, bitrates, from, to
-// and a tl beside the src present but empty are each a 400 naming the
+// TestHLSMintRefusesEmptyValues: segDur, bitrates, from, to and a tl beside
+// the src present but empty are each a 400 naming the
 // parameter, on the keyed master and on POST /sign, as /stream treats them.
 // Absent is their only spelling of the default.
 func TestHLSMintRefusesEmptyValues(t *testing.T) {
 	env := newTestEnv(t, nil)
 	for _, tc := range []struct{ name, want string }{
-		{"crossfadeSeconds", "crossfadeSeconds is present but empty; omit it for a butt-join"},
 		{"segDur", "segDur is present but empty; omit it for the default segment duration"},
 		{"bitrates", "bitrates is present but empty; omit it for a single variant"},
 		{"from", "from is present but empty; omit it to start at the source's start"},
@@ -1130,8 +1095,8 @@ func TestDescriptorFloatsAreGuardedAtTheMint(t *testing.T) {
 			}
 		}
 	}
-	if floats < 2 {
-		t.Errorf("found %d float fields in hls.Descriptor, want segDur and crossfadeSeconds at least", floats)
+	if floats == 0 {
+		t.Error("found no float field in hls.Descriptor, want segDur at least")
 	}
 }
 

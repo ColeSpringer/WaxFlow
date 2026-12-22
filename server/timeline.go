@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/colespringer/waxflow"
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/internal/jobs"
@@ -18,63 +19,42 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// timelineOptions is the ConcatOptions every timeline this server plans or
-// runs is built with, in one place because ConcatOptions' own convention says
-// the plan and the run must be handed the same one. crossfade is in envelope
-// samples, already converted from the wire's seconds (waxflow.CrossfadeSamples).
-//
-// A crossfade is a rendering option, not a timeline-identity input.
-// It rides the signed HLS descriptor and the mint request beside from/to/format,
-// and the tl= digest and the timeline store are untouched: the digest covers the
-// members alone, so two renders of one timeline that differ only by crossfade
-// share a digest and are separated downstream by the cache key (crossfadeVersion,
-// which timelineVersions already emits when the crossfade is nonzero). The plan
-// and the run agree because both read one signed descriptor and convert it here
-// the same way, which is the property storing the samples would have bought,
-// obtained instead by signing the descriptor.
-//
-// The default is still a butt-join: an omitted crossfade is 0, exactly what a
-// gapless album needs and what every pre-crossfade caller got.
-//
-// This one leaves Channels at 0. A render knows its output and must build the
-// timeline at the width it delivers, which is timelineOptionsFor's job; the
-// three callers left here are the ones with no output to resolve against (the
-// mint, which passes the request's crossfade) or no use for the width (the two
-// TTL sites, which read the envelope's length, and a length is rate-only).
-//
-// Every render, a merge job's included, builds through
-// waxflow.Engine.ConcatOptionsFor, the one place the profile, the crossfade and
-// the width meet; a merge passes crossfade 0, because nothing on the wire asks
-// it to blend.
-func (s *Server) timelineOptions(crossfade int64) waxflow.ConcatOptions {
-	return waxflow.ConcatOptions{Profile: s.profile, Crossfade: crossfade}
+// memberCrossfades is the crossfade at each seam of a timeline of members, in
+// samples: what each asks for on the way into the next, fitted to the two. The
+// mint reports it and every render plans with it over the same tracks, so the
+// boundaries a client holds are the ones that play.
+func memberCrossfades(members []memberSource) ([]int64, error) {
+	// A hand-edited job may hold no member at all, which is the engine's to
+	// refuse.
+	seconds := make([]float64, max(len(members)-1, 0))
+	for i := range seconds {
+		seconds[i] = members[i].CrossfadeSeconds
+	}
+	return waxflow.FitCrossfades(memberTracks(members), seconds)
 }
 
-// timelineOptionsFor is timelineOptions for a render, where the output is
-// known: it converts the wire's crossfade seconds and resolves the width the
-// transcode delivers, both on the members' fixed formats, so a plan and a run
-// handed the same tracks and the same opts build the same ConcatOptions.
-//
-// The width is the half timelineOptions cannot supply. A timeline must be built
-// at the width it is delivered at, or each member's fold is the envelope's
-// rather than its own (waxflow.ConcatOptions.Channels), and which width a lossy
-// row delivers is the engine's to say (waxflow.Engine.TimelineChannels). It
-// answers 0 for a queue that needs no per-member conversion, which is most of
-// them, so this is timelineOptions plus a crossfade for nearly every render.
-// The profile is opts', which every render's opts carry as s.profile.
-//
-// Three sites keep the width-0 timelineOptions and are not oversights: the mint
-// has no output to resolve against, and the two TTL sites read only the
-// envelope's length, which is rate-only and so cannot move with the width. The
-// crossfade bound is unaffected either way, because checkCrossfade bounds on the
-// widest member rather than on the timeline's own width.
-func (s *Server) timelineOptionsFor(tracks []container.Track, xfadeSeconds float64,
-	opts waxflow.TranscodeOptions) (waxflow.ConcatOptions, error) {
-	crossfade, err := waxflow.CrossfadeSamples(tracks, xfadeSeconds)
+// timelineBoundaries is where each member plays on the timeline they make and
+// the format that is measured on: the mint's answer, and the length a URL's
+// lifetime is sized from. The width an output folds the members to moves
+// neither, so none is needed here.
+func timelineBoundaries(members []memberSource) ([]waxflow.MemberBoundary, audio.Format, error) {
+	fades, err := memberCrossfades(members)
+	if err != nil {
+		return nil, audio.Format{}, err
+	}
+	return waxflow.ConcatBoundaries(memberTracks(members), waxflow.ConcatOptions{Crossfades: fades})
+}
+
+// timelineOptionsFor is the ConcatOptions a render of members to opts is
+// planned and run with: their crossfades, and the width the output delivers,
+// which each member is folded to on its own before it meets the others
+// (waxflow.Engine.ConcatOptionsFor).
+func (s *Server) timelineOptionsFor(members []memberSource, opts waxflow.TranscodeOptions) (waxflow.ConcatOptions, error) {
+	fades, err := memberCrossfades(members)
 	if err != nil {
 		return waxflow.ConcatOptions{}, err
 	}
-	return s.eng.ConcatOptionsFor(tracks, crossfade, opts)
+	return s.eng.ConcatOptionsFor(memberTracks(members), fades, opts)
 }
 
 // checkTimelines refuses a timeline on a daemon with no timeline store.
@@ -99,11 +79,9 @@ func readExpiry(exp int64, seconds float64) time.Time {
 }
 
 // checkSeconds is the cheap early guard on a wire duration, name's: it must
-// be non-negative and finite. Whether a crossfade fits its timeline (the
-// shortest member, the pool buffer) is checkCrossfade's call inside
-// ConcatTrack, which needs the members measured, and whether a segment is
-// short enough is the engine's when it plans; this is what a handler can
-// refuse before resolving or measuring anything.
+// be non-negative and finite, which a handler can refuse before resolving or
+// measuring anything. How much of a crossfade its members carry, and whether a
+// segment is short enough, are the engine's to say.
 func checkSeconds(name string, x float64) error {
 	if x < 0 || math.IsNaN(x) || math.IsInf(x, 0) {
 		return waxerr.New(waxerr.CodeInvalidRequest,
@@ -155,25 +133,15 @@ func (s *Server) handleTimelineCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	refs, spans, err := timelineRefs(body)
+	// A member's window and crossfade are held to internal sense here, on both
+	// paths. Whether a window fits its source takes a measure, so one that does
+	// not is a 400 on the synchronous path and a failed job on the 202 one.
+	members, err := timelineMembers(body)
 	if err != nil {
 		s.writeError(w, err)
 		return
 	}
-	// The cheap early guard, before anything is resolved or measured: a negative
-	// or non-finite crossfade is refused now. Whether it actually fits the members
-	// is checkCrossfade's call at mint, which needs them measured, so an oversized
-	// crossfade shares the sync/async split below with an un-concatenatable queue:
-	// a 400 on the synchronous path but a failed job on the 202 path, one input
-	// with two failure modes by cache warmth. That asymmetry is inherent to
-	// deferring the measure, not new to the crossfade: a member window's fit
-	// against the measured source (SpanTrack's refusal) splits the same way,
-	// while its internal sense (timelineRefs above) is refused on both paths.
-	if err := checkSeconds("crossfadeSeconds", body.CrossfadeSeconds); err != nil {
-		s.writeError(w, err)
-		return
-	}
-	srcs, err := s.resolveAll(r.Context(), refs)
+	srcs, err := s.resolveAll(r.Context(), members)
 	if err != nil {
 		s.writeError(w, err)
 		return
@@ -190,8 +158,11 @@ func (s *Server) handleTimelineCreate(w http.ResponseWriter, r *http.Request) {
 		// is the honest degradation: the work is the same either way, and
 		// refusing would turn a slow album into an album that cannot be
 		// timelined at all, which is the failure this split exists to avoid.
-		j, err := s.jobs.Create(jobs.Request{Type: jobs.TypeTimeline, Srcs: refs,
-			Spans: jobSpans(spans), CrossfadeSeconds: body.CrossfadeSeconds})
+		refs := make([]source.Ref, len(members))
+		for i, m := range members {
+			refs[i] = m.Src
+		}
+		j, err := s.jobs.Create(jobs.Request{Type: jobs.TypeTimeline, Srcs: refs, Spans: jobSpans(members)})
 		if err != nil {
 			s.writeError(w, err)
 			return
@@ -201,7 +172,7 @@ func (s *Server) handleTimelineCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	// The handles are already open and identity-checked, so the mint reuses
 	// them rather than resolving every member a second time.
-	tl, err := s.mintTimelineFrom(r.Context(), srcs, spans, body.CrossfadeSeconds, nil)
+	tl, err := s.mintTimelineFrom(r.Context(), srcs, members, nil)
 	if err != nil {
 		s.writeError(w, err)
 		return
@@ -218,42 +189,44 @@ func (s *Server) handleTimelineCreate(w http.ResponseWriter, r *http.Request) {
 
 // mintTimelineJob is the runner's MintTimeline hook. It binds the job's own
 // context, which is the runner's and not a request's, exactly as a live
-// pipeline binds the server's base context. crossfadeSeconds and spans are
-// the request's, carried on the job so the 202 path shapes the same duration
-// and boundaries, and mints the same digest, the 201 fast path returns.
-func (s *Server) mintTimelineJob(ctx context.Context, refs []source.Ref, spans []jobs.MemberSpan, crossfadeSeconds float64, progress func(done, total int64)) (*jobs.Timeline, error) {
+// pipeline binds the server's base context. It has only the references the
+// request was created from, so it resolves them again, where the handler has
+// open handles already.
+func (s *Server) mintTimelineJob(ctx context.Context, refs []source.Ref, spans []jobs.MemberSpan, progress func(done, total int64)) (*jobs.Timeline, error) {
 	if err := s.checkTimelines(); err != nil {
 		return nil, err
 	}
-	sps, err := spansFromJob(len(refs), spans)
+	members, err := membersFromJob(refs, spans)
 	if err != nil {
 		return nil, err
 	}
-	return s.mintTimeline(ctx, refs, sps, crossfadeSeconds, progress)
+	srcs, err := s.resolveAll(ctx, members)
+	if err != nil {
+		return nil, err
+	}
+	defer closeAll(srcs)
+	return s.mintTimelineFrom(ctx, srcs, members, progress)
 }
 
-// checkMemberWindow is the wire-level sanity check on one member's window,
-// parseSpan's sibling for the timeline body, with one deliberate divergence:
-// to == 0 is valid here (the open end, one spelling with absent under
-// omitempty), where the query form refuses to=0 because an absent parameter
-// already spells it. The full case table: from < 0 refused; to < 0 refused;
-// to > 0 && to <= from refused (which covers to == from); to == 0 valid;
-// from == 0 valid, so {0, 0} is the whole file and digests identically to an
-// unwindowed member. Whether the window fits the measured source is
-// SpanTrack's call at mint, refuse-don't-clamp as everywhere.
-func checkMemberWindow(i int, from, to int64) error {
+// checkMember is the sanity check on member i's window and crossfade, for the
+// request body and for a job's stored list alike. It is parseSpan's sibling
+// with one deliberate divergence: to == 0 is valid here (the open end, one
+// spelling with absent under omitempty), where the query form refuses to=0
+// because an absent parameter already spells it. Whether the window fits the
+// measured source is SpanTrack's call at mint.
+func checkMember(i int, m timeline.Member) error {
 	bad := func(format string, args ...any) error {
 		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(format, args...))
 	}
 	switch {
-	case from < 0:
-		return bad("member %d: from %d: want a non-negative sample offset on the source timeline", i, from)
-	case to < 0:
-		return bad("member %d: to %d: want a non-negative sample offset on the source timeline", i, to)
-	case to > 0 && to <= from:
-		return bad("member %d: span [%d, %d) ends before it starts", i, from, to)
+	case m.From < 0:
+		return bad("member %d: from %d: want a non-negative sample offset on the source timeline", i, m.From)
+	case m.To < 0:
+		return bad("member %d: to %d: want a non-negative sample offset on the source timeline", i, m.To)
+	case m.To > 0 && m.To <= m.From:
+		return bad("member %d: span [%d, %d) ends before it starts", i, m.From, m.To)
 	}
-	return nil
+	return checkSeconds(fmt.Sprintf("member %d: crossfadeSeconds", i), m.CrossfadeSeconds)
 }
 
 // narrowMemberTrack applies member i's window to its measured track, in one
@@ -263,7 +236,7 @@ func checkMemberWindow(i int, from, to int64) error {
 // to know which window does not describe its source.
 //
 // The zero-sample refusal closes the one shape that passes both
-// checkMemberWindow and SpanTrack, {from: measured length, to: 0}: no window
+// checkMember and SpanTrack, {from: measured length, to: 0}: no window
 // may put zero samples into ConcatBoundaries, segment planning, and memberAt,
 // which is an unpinned degenerate state. It fires only for a narrowed member
 // on purpose, and the scope is a decision rather than an accident: a
@@ -285,11 +258,14 @@ func narrowMemberTrack(i int, track container.Track, sp span) (container.Track, 
 	return out, nil
 }
 
-// timelineRefs validates the body and flattens it to source references plus
-// per-member windows, index-aligned (the zero span is the whole file).
-func timelineRefs(body TimelineRequest) ([]source.Ref, []span, error) {
-	bad := func(format string, args ...any) ([]source.Ref, []span, error) {
-		return nil, nil, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(format, args...))
+// timelineMembers validates the body and returns its members as the store
+// holds them, short of the identities mintTimelineFrom reads off the opened
+// sources. The last member fades into nothing, and a client may set every
+// member alike, so what the last one says is dropped here, before a job or the
+// digest sees it.
+func timelineMembers(body TimelineRequest) ([]timeline.Member, error) {
+	bad := func(format string, args ...any) ([]timeline.Member, error) {
+		return nil, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(format, args...))
 	}
 	switch {
 	case len(body.Srcs) == 0:
@@ -298,103 +274,70 @@ func timelineRefs(body TimelineRequest) ([]source.Ref, []span, error) {
 		return bad("%d members is past the %d-member bound; a timeline is a play queue, not a library",
 			len(body.Srcs), timeline.MaxMembers)
 	}
-	refs := make([]source.Ref, len(body.Srcs))
-	spans := make([]span, len(body.Srcs))
+	members := make([]timeline.Member, len(body.Srcs))
 	for i, m := range body.Srcs {
 		if m.Src == "" {
 			return bad("member %d has no src", i)
 		}
-		if err := checkMemberWindow(i, m.From, m.To); err != nil {
-			return nil, nil, err
-		}
-		refs[i] = m.Src
-		spans[i] = span{from: m.From, to: m.To}
-	}
-	return refs, spans, nil
-}
-
-// jobSpans converts the parsed windows for a timeline job's request, nil when
-// no member is narrowed: a whole-file queue's job document stays byte-identical
-// to a pre-window one, the same stability omitempty buys the stored timeline.
-func jobSpans(spans []span) []jobs.MemberSpan {
-	narrowed := false
-	for _, sp := range spans {
-		if sp.narrowed() {
-			narrowed = true
-			break
-		}
-	}
-	if !narrowed {
-		return nil
-	}
-	out := make([]jobs.MemberSpan, len(spans))
-	for i, sp := range spans {
-		out[i] = jobs.MemberSpan{From: sp.from, To: sp.to}
-	}
-	return out
-}
-
-// spansFromJob converts a job's member spans back to the mint's own, re-running
-// checkMemberWindow: job.json is durable state a hand edit can reach, and a
-// negative To must fail the job loudly rather than slide into SpanTrack's ToEnd.
-// A non-empty list must match Srcs member for member, refused otherwise in the
-// same loud voice. The titles precedent tolerates a length mismatch by design,
-// and that is right for cosmetic titles and wrong for identity-bearing spans,
-// where misalignment would window the wrong members.
-func spansFromJob(members int, spans []jobs.MemberSpan) ([]span, error) {
-	if len(spans) == 0 {
-		return nil, nil
-	}
-	if len(spans) != members {
-		return nil, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
-			"timeline job carries %d spans for %d members; spans are index-aligned with srcs, all or none",
-			len(spans), members))
-	}
-	out := make([]span, len(spans))
-	for i, sp := range spans {
-		if err := checkMemberWindow(i, sp.From, sp.To); err != nil {
+		members[i] = timeline.Member{Src: m.Src, From: m.From, To: m.To, CrossfadeSeconds: m.CrossfadeSeconds}
+		if err := checkMember(i, members[i]); err != nil {
 			return nil, err
 		}
-		out[i] = span{from: sp.From, to: sp.To}
 	}
-	return out, nil
+	members[len(members)-1].CrossfadeSeconds = 0
+	return members, nil
 }
 
-// mintTimeline resolves the references and mints. It is the job's entry
-// point, which has only the references the request was created from; the
-// handler has open handles already and calls mintTimelineFrom directly.
-func (s *Server) mintTimeline(ctx context.Context, refs []source.Ref, spans []span, crossfadeSeconds float64, progress func(done, total int64)) (*jobs.Timeline, error) {
-	srcs, err := s.resolveAll(ctx, refs)
-	if err != nil {
-		return nil, err
+// jobSpans is the members' windows and crossfades as a timeline job carries
+// them, nil when no member has either.
+func jobSpans(members []timeline.Member) []jobs.MemberSpan {
+	spans := make([]jobs.MemberSpan, len(members))
+	plain := true
+	for i, m := range members {
+		spans[i] = jobs.MemberSpan{From: m.From, To: m.To, CrossfadeSeconds: m.CrossfadeSeconds}
+		plain = plain && spans[i] == jobs.MemberSpan{}
 	}
-	defer closeAll(srcs)
-	return s.mintTimelineFrom(ctx, srcs, spans, crossfadeSeconds, progress)
+	if plain {
+		return nil
+	}
+	return spans
+}
+
+// membersFromJob is a timeline job's members back from its references and
+// jobSpans, checked again: job.json is durable state a hand edit can reach. A
+// list that is not one per member is refused, since a misaligned one would
+// window the wrong members.
+func membersFromJob(refs []source.Ref, spans []jobs.MemberSpan) ([]timeline.Member, error) {
+	if len(spans) != 0 && len(spans) != len(refs) {
+		return nil, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf(
+			"timeline job carries %d spans for %d members; spans are index-aligned with srcs, all or none",
+			len(spans), len(refs)))
+	}
+	members := make([]timeline.Member, len(refs))
+	for i, ref := range refs {
+		members[i].Src = ref
+		if len(spans) == 0 {
+			continue
+		}
+		members[i].From, members[i].To, members[i].CrossfadeSeconds = spans[i].From, spans[i].To, spans[i].CrossfadeSeconds
+		if err := checkMember(i, members[i]); err != nil {
+			return nil, err
+		}
+	}
+	return members, nil
 }
 
 // mintTimelineFrom probes and measures every member, then stores the timeline
-// and reports what it named. The caller owns the handles; progress may be nil,
-// and spans may be nil (every member its whole file) or index-aligned with
-// srcs, already sanity-checked by checkMemberWindow.
+// and reports what it named. members are srcs' own, in order and checked, and
+// get their identities here. The caller owns the handles; progress may be nil.
 //
 // It is the one path both the fast handler and the job run through, so a
-// timeline minted either way is the same timeline: the digest is a function
-// of the members alone, and the duration and boundaries come from the same
-// concatLayout the stream will later plan through (ConcatBoundaries here,
-// ConcatTrack in the segment plan, one funnel).
-//
-// crossfadeSeconds shapes the reported duration and boundaries only. It is a
-// rendering option, not part of the members that make the digest, so the store
-// is untouched and two mints of one queue at different crossfades name one tl=;
-// see timelineOptions. A client that mints with a crossfade must render with the
-// same one, since the boundaries it reads back reflect the value passed here.
-// A member's window is the opposite: it narrows the member's track before
-// anything downstream reads it, and it joins the stored member and the digest,
-// as declared (To 0 stays 0 rather than resolving to the measured end, so the
-// mint stays pure of measurement and the same body names the same digest).
-func (s *Server) mintTimelineFrom(ctx context.Context, srcs []*source.File, spans []span, crossfadeSeconds float64, progress func(done, total int64)) (*jobs.Timeline, error) {
-	members := make([]timeline.Member, len(srcs))
-	tracks := make([]container.Track, len(srcs))
+// timeline minted either way is the same timeline. The digest is a function of
+// the members as they were declared: a To of 0 and a crossfade too long to
+// apply stay what they are, so the mint stays pure of measurement and one body
+// names one digest.
+func (s *Server) mintTimelineFrom(ctx context.Context, srcs []*source.File, members []timeline.Member, progress func(done, total int64)) (*jobs.Timeline, error) {
+	measured := make([]memberSource, len(srcs))
 	for i, f := range srcs {
 		if err := ctx.Err(); err != nil {
 			return nil, waxerr.Wrap(waxerr.CodeCanceled, "minting a timeline canceled", err)
@@ -406,36 +349,23 @@ func (s *Server) mintTimelineFrom(ctx context.Context, srcs []*source.File, span
 		if err != nil {
 			return nil, err
 		}
-		var sp span
-		if spans != nil {
-			sp = spans[i]
-		}
-		if track, err = narrowMemberTrack(i, track, sp); err != nil {
+		m := &members[i]
+		if track, err = narrowMemberTrack(i, track, span{from: m.From, to: m.To}); err != nil {
 			return nil, err
 		}
-		tracks[i] = track
-		members[i] = timeline.Member{Src: source.Ref(f.Ref), ID: f.ID.String(), From: sp.from, To: sp.to}
+		m.ID = f.ID.String()
+		measured[i] = memberSource{Track: track, CrossfadeSeconds: m.CrossfadeSeconds}
 		if progress != nil {
 			progress(int64(i+1), int64(len(srcs)))
 		}
 	}
-	// The wire spells the crossfade in seconds; convert it on the measured
-	// members, whose formats fix the envelope rate the blend is counted on. A
-	// crossfade too long for the shortest member (or the pool buffer) is refused
-	// by ConcatBoundaries below, which is checkCrossfade's 400 on the sync path
-	// and a failed job on the async one.
-	crossfade, err := waxflow.CrossfadeSamples(tracks, crossfadeSeconds)
-	if err != nil {
-		return nil, err
-	}
 	// Planning the envelope now is what makes a mint mean something: a queue
-	// whose members cannot be concatenated (one shorter than its crossfade,
-	// say) fails here rather than at the first segment request. Members laid out
-	// for other speakers than each other's are a render's to refuse, since an
-	// output that folds each on its own joins them. The boundaries fall out of
-	// the same walk, so the response can report where each member lands with no
-	// extra measurement.
-	boundaries, env, err := waxflow.ConcatBoundaries(tracks, s.timelineOptions(crossfade))
+	// whose members cannot be concatenated fails here rather than at the first
+	// segment request. Members laid out for other speakers than each other's
+	// are a render's to refuse, since an output that folds each on its own
+	// joins them. The boundaries fall out of the same walk, so the response can
+	// report where each member lands with no extra measurement.
+	boundaries, env, err := timelineBoundaries(measured)
 	if err != nil {
 		return nil, err
 	}
@@ -534,11 +464,12 @@ func (s *Server) timelineNeedsJob(srcs []*source.File) (bool, error) {
 	return false, nil
 }
 
-// resolveAll resolves every reference, closing what it opened if any fails.
-func (s *Server) resolveAll(ctx context.Context, refs []source.Ref) ([]*source.File, error) {
-	srcs := make([]*source.File, 0, len(refs))
-	for _, ref := range refs {
-		f, err := s.resolver.Resolve(ctx, string(ref))
+// resolveAll resolves every member's source, closing what it opened if any
+// fails.
+func (s *Server) resolveAll(ctx context.Context, members []timeline.Member) ([]*source.File, error) {
+	srcs := make([]*source.File, 0, len(members))
+	for _, m := range members {
+		f, err := s.resolver.Resolve(ctx, string(m.Src))
 		if err != nil {
 			closeAll(srcs)
 			return nil, err

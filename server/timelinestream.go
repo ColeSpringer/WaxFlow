@@ -21,8 +21,7 @@ type timelineStream struct {
 	opts    waxflow.TranscodeOptions
 	copts   waxflow.ConcatOptions
 	plan    *waxflow.TranscodePlan
-	// canonical is the progressive cache key's parameter string. The crossfade
-	// is not in it: it rides plan.Versions, as on HLS.
+	// canonical is the progressive cache key's parameter string.
 	canonical string
 	// seconds is the whole timeline's duration, whatever t= seeks to: what a
 	// URL for it is sized from.
@@ -99,7 +98,7 @@ func (s *Server) prepareTimelineStream(ctx context.Context, p *streamParams) (*t
 		return nil, err
 	}
 	tracks := memberTracks(members)
-	copts, err := s.timelineOptionsFor(tracks, p.crossfade, opts)
+	copts, err := s.timelineOptionsFor(members, opts)
 	if err != nil {
 		return nil, err
 	}

@@ -56,14 +56,15 @@ type Demuxer struct {
 	// freeFormat says the chosen MP3 track's first frame states no bit rate.
 	freeFormat bool
 
-	// clusterIndex maps each cluster's start offset to the exact cumulative
-	// sample position at its first frame, frame-counted by walk. Seeks land on
-	// an indexed cluster, sample-exact, because the container's millisecond
-	// block timestamps cannot express a sample position. Positions are on the
-	// timeline the reader delivers, so the walk subtracts each frame's share
-	// of its block's DiscardPadding as it passes it (see
-	// container.Packet.Padding). The full walk also yields the gapless raw
-	// total, the two trim totals, and where the inner trims lie.
+	// clusterIndex maps the start offset of each cluster holding a frame of the
+	// track to the exact position a decode begun there first delivers
+	// (clusterPos), frame-counted by walk. Seeks land on an indexed cluster,
+	// sample-exact, because the container's millisecond block timestamps cannot
+	// express a sample position. Positions are on the timeline the reader
+	// delivers, so the walk subtracts each frame's share of its block's
+	// DiscardPadding as it passes it (see container.Packet.Padding). The full
+	// walk also yields the gapless raw total, the two trim totals, and where
+	// the inner trims lie.
 	clusterIndex []clusterPos
 	walked       bool // the full walk has run; the four below are whole
 	rawTotal     int64
@@ -89,6 +90,7 @@ type Demuxer struct {
 	walkTailOver  int64
 	walkFrames    int   // running frame count, against maxFrames
 	walkBytes     int64 // running byte count of those frames
+	walkCluster   int64 // where the newest cluster starts until a frame of it is counted, else 0
 	walkLimit     int64
 	walkStopped   bool // the walk in progress hit walkLimit rather than the end
 	// walkCursor is the walk's own reader cursor, where the last walk stood;
@@ -665,7 +667,7 @@ func parseAudioSettings(t *trackEntry, body []byte) {
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "mka-demux-5"
+const DemuxerVersion = "mka-demux-6"
 
 // selectTrack picks the first audio track carrying a codec this build decodes,
 // preferring a track the file marks usable and then one it marks default

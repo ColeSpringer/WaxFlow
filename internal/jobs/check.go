@@ -41,7 +41,7 @@ func (req Request) CheckBody(wire func() error) error {
 	case TypeTimeline:
 		if !unshaped || !silent || req.Src != "" || len(req.MemberTitles) > 0 || len(req.Cuts) > 0 || len(req.Skip) > 0 ||
 			len(req.Pieces) > 0 || req.TrackTotal != 0 {
-			return bad("type timeline takes srcs, spans and crossfadeSeconds")
+			return bad("type timeline takes srcs and spans")
 		}
 		return nil
 	default:

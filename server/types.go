@@ -394,6 +394,11 @@ type CapsDelivery struct {
 	// as an unknown field, so absent means fall back (per-item URLs), not
 	// "windows without advertising them".
 	TimelineMemberWindows bool `json:"timelineMemberWindows,omitempty"`
+	// TimelineMemberCrossfades: timeline members take crossfadeSeconds, so a
+	// queue fades at one seam and joins at another. Presence-routed like
+	// TimelineMemberWindows: a daemon too old to have it 400s the field as
+	// unknown, so absent means mint the queue without.
+	TimelineMemberCrossfades bool `json:"timelineMemberCrossfades,omitempty"`
 	// TimelineStream: /stream takes tl, serving a minted timeline as one
 	// progressive stream. Presence-routed like TimelineMemberWindows: absent
 	// is a daemon too old to have it, which 400s tl on /stream as an unknown
@@ -432,36 +437,26 @@ type UploadResponse struct {
 }
 
 // TimelineRequest is the POST /hls/timeline body: a play queue, in order.
-//
-// Each member is an object rather than a bare string so the shape has room
-// to grow without a second endpoint, and the growth it anticipated arrived:
-// a member now carries an optional From/To window beside its Src, so a span
-// of one file joins a queue as a member in its own right.
 type TimelineRequest struct {
 	Srcs []TimelineSrc `json:"srcs"`
-	// CrossfadeSeconds blends each seam over this many seconds when the timeline
-	// is rendered; 0 (the default) is a gapless butt-join. It shapes this
-	// response's durationSeconds and boundaries only, and is not part of the
-	// timeline's identity: the digest covers the members alone, so two mints of
-	// one queue at different crossfades share a tl=. A client that mints with a
-	// crossfade must also pass the same crossfadeSeconds on the signed
-	// master.m3u8 it builds, since the boundaries here reflect the value minted
-	// with; see waxflow.MemberBoundary.
-	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
-// TimelineSrc is one member of a timeline request.
+// TimelineSrc is one member of a timeline request. The digest covers all of
+// it: another window or another crossfade is another timeline.
 type TimelineSrc struct {
 	Src source.Ref `json:"src"`
 	// From and To bound the member to the sample window [From, To) of its
 	// own source, with /stream's span semantics exactly: source samples, To
 	// exclusive, 0 (or absent) running to the end, the zero pair the whole
 	// file. A window that does not fit the measured source is refused, never
-	// clamped. Unlike crossfadeSeconds, the window is part of the timeline's
-	// identity: it says which samples are this member, so two windowings of
-	// one file are two timelines with two digests.
+	// clamped.
 	From int64 `json:"from,omitempty"`
 	To   int64 `json:"to,omitempty"`
+	// CrossfadeSeconds is the longest this member fades into the next; 0 (or
+	// absent) joins them gaplessly. It is shortened to half of either member
+	// and to what a blend can hold, and the response's boundaries say what was
+	// applied. The last member's is ignored.
+	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
 // TimelineResponse is POST /hls/timeline's 201 body. A mint that had to
@@ -481,8 +476,8 @@ type TimelineResponse struct {
 	// Boundaries are the per-member sample offsets and durations on the
 	// envelope timeline, in order. They are derived from the measured members,
 	// not part of the timeline's identity, so the digest does not cover them.
-	// Offsets overlap under a crossfade; see waxflow.MemberBoundary. Without a
-	// crossfade the members tile exactly.
+	// The crossfade applied at a seam is the offset plus the duration of the
+	// member before it, less the next offset; see waxflow.MemberBoundary.
 	Boundaries []waxflow.MemberBoundary `json:"boundaries"`
 }
 
@@ -700,6 +695,7 @@ func buildCaps(f capsFlags) Caps {
 	if f.timelines {
 		caps.Delivery.MaxTimelineMembers = timeline.MaxMembers
 		caps.Delivery.TimelineMemberWindows = true
+		caps.Delivery.TimelineMemberCrossfades = true
 		caps.Delivery.TimelineStream = true
 	}
 	for _, id := range format.Decoders() {

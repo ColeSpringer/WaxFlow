@@ -15,6 +15,7 @@ import (
 	"github.com/colespringer/waxflow/internal/jobs"
 	"github.com/colespringer/waxflow/internal/outshape"
 	"github.com/colespringer/waxflow/internal/testutil"
+	"github.com/colespringer/waxflow/internal/timeline"
 	"github.com/colespringer/waxflow/source"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -117,12 +118,9 @@ func TestJobRequestCoverage(t *testing.T) {
 			"is, and it is the reason that carries across rather than the field: a client that " +
 			"could name its members' identities could name the ones it wished were true, so a " +
 			"merge would concatenate whatever it was handed and call it unchanged",
-		"crossfadeSeconds": "a timeline-job field, set from the POST /hls/timeline body " +
-			"(TimelineRequest), not the /jobs wire body: a timeline is not a /jobs type, so " +
-			"jobRequest has no seam to blend and never carries it",
-		"spans": "a timeline-job field for the same reason crossfadeSeconds is: per-member " +
-			"windows are set from the POST /hls/timeline body's TimelineSrc from/to and ride " +
-			"the job only to survive the 202",
+		"spans": "a timeline-job field, set from the windows and crossfades of the " +
+			"POST /hls/timeline body's members, not from the /jobs body: a timeline is not a " +
+			"/jobs type",
 		"pieces": "a split's per-piece number and title, server-set: from the body's titles, " +
 			"or from the sheet a cue names. A body may not send them, so a job's numbering is " +
 			"one the daemon derived",
@@ -227,21 +225,31 @@ func TestJobRequestPopulatedIsExhaustive(t *testing.T) {
 	}
 }
 
-// TestJobSpanConversionRefusesLoudly pins the timeline job entry's hardening:
-// job.json is durable state a hand edit can reach, so the spans it carries are
-// re-validated on the way back into the mint rather than trusted. A negative To
-// must fail the job, not slide into SpanTrack's ToEnd; and a list whose length
-// matches neither zero nor the member count is refused, where the titles
-// precedent tolerates the mismatch, because a misaligned identity-bearing span
-// would window the wrong members (or index past the list).
-func TestJobSpanConversionRefusesLoudly(t *testing.T) {
-	if sps, err := spansFromJob(2, nil); err != nil || sps != nil {
-		t.Fatalf("no spans should convert to no spans: %v, %v", sps, err)
+// TestJobSpansRoundTrip: a timeline job carries its members' windows and fades,
+// and no list at all where none has either.
+func TestJobSpansRoundTrip(t *testing.T) {
+	refs := []source.Ref{"a", "b", "c"}
+	for _, members := range [][]timeline.Member{
+		{{Src: "a"}, {Src: "b"}, {Src: "c"}},
+		{{Src: "a", From: 10, To: 20}, {Src: "b"}, {Src: "c"}},
+		{{Src: "a"}, {Src: "b", CrossfadeSeconds: 6}, {Src: "c"}},
+		{{Src: "a", From: 10, CrossfadeSeconds: 0.5}, {Src: "b", To: 7}, {Src: "c"}},
+	} {
+		spans := jobSpans(members)
+		if plain := !slices.ContainsFunc(members, func(m timeline.Member) bool { return m != timeline.Member{Src: m.Src} }); plain != (spans == nil) {
+			t.Errorf("%+v ride a job as %+v", members, spans)
+		}
+		if got, err := membersFromJob(refs, spans); err != nil || !slices.Equal(got, members) {
+			t.Errorf("%+v came back from the job as %+v, %v", members, got, err)
+		}
 	}
-	good, err := spansFromJob(2, []jobs.MemberSpan{{From: 10, To: 20}, {}})
-	if err != nil || len(good) != 2 || good[0] != (span{from: 10, to: 20}) {
-		t.Fatalf("an aligned span list did not convert: %v, %v", good, err)
-	}
+}
+
+// TestJobSpansAreCheckedAgain: job.json is durable state a hand edit can reach,
+// so its spans are validated on the way back into the mint. A negative To must
+// fail the job rather than slide into SpanTrack's ToEnd, and so must a list that
+// is not one per member, which would window the wrong ones.
+func TestJobSpansAreCheckedAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		spans []jobs.MemberSpan
@@ -250,12 +258,24 @@ func TestJobSpanConversionRefusesLoudly(t *testing.T) {
 		{"more spans than members", []jobs.MemberSpan{{}, {}, {}}},
 		{"a negative To", []jobs.MemberSpan{{From: 10, To: -1}, {}}},
 		{"an end before its start", []jobs.MemberSpan{{From: 20, To: 10}, {}}},
+		{"a negative fade", []jobs.MemberSpan{{CrossfadeSeconds: -1}, {}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := spansFromJob(2, tc.spans); waxerr.CodeOf(err) != waxerr.CodeInvalidRequest {
-				t.Fatalf("spansFromJob(2, %+v) = %v, want a loud invalid-request", tc.spans, err)
+			if got, err := membersFromJob([]source.Ref{"a", "b"}, tc.spans); waxerr.CodeOf(err) != waxerr.CodeInvalidRequest {
+				t.Fatalf("membersFromJob(%+v) = %+v, %v, want a loud invalid-request", tc.spans, got, err)
 			}
 		})
+	}
+}
+
+// TestATimelineJobWithNoMembersFails: a job.json whose srcs were edited away
+// fails its job, as an empty body fails its request. The runner has no recover,
+// and requeues what it did not finish, so a panic here would meet the daemon
+// again at every start.
+func TestATimelineJobWithNoMembersFails(t *testing.T) {
+	s, _ := timelineSourcesEnv(t)
+	if tl, err := s.mintTimelineJob(t.Context(), nil, nil, nil); waxerr.CodeOf(err) != waxerr.CodeInvalidRequest {
+		t.Fatalf("minting no members = %+v, %v, want an invalid-request", tl, err)
 	}
 }
 

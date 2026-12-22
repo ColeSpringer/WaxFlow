@@ -119,24 +119,13 @@ type Request struct {
 	// mints nothing and its product is a file.
 	Srcs []source.Ref `json:"srcs,omitempty"`
 
-	// CrossfadeSeconds is a timeline job's per-seam blend in seconds, carried so
-	// the 202 async mint shapes the same durationSeconds and boundaries the 201
-	// fast path returns. It is a rendering option, not part of the members that
-	// make the digest, so it never changes what tl= the job produces; a slow
-	// queue and a fast one with the same members and crossfade name one timeline.
-	// Timeline-only, and set from the POST /hls/timeline body rather than the
-	// /jobs wire body (a timeline is not a /jobs type).
-	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
-
-	// Spans are a timeline job's per-member sample windows, index-aligned
-	// with Srcs; empty means every member is its whole file. Timeline-only,
-	// and set from the POST /hls/timeline body exactly as CrossfadeSeconds
-	// is; unlike the crossfade they are identity, not rendering (a window
-	// joins the digest the job mints), so they ride the job only to survive
-	// the 202. The mint hook re-validates them, including that a non-empty
-	// list matches Srcs member for member: titles tolerate a length mismatch
-	// because a title is cosmetic, and a span must not, because a misaligned
-	// window would silently window the wrong members.
+	// Spans are a timeline job's per-member windows and fades, index-aligned
+	// with Srcs; empty means every member is its whole file, joined to the
+	// next. Timeline-only, and set from the POST /hls/timeline body rather
+	// than the /jobs one (a timeline is not a /jobs type). The digest the job
+	// mints covers them. The mint hook re-validates them, including that a
+	// non-empty list matches Srcs member for member, since a misaligned one
+	// would window the wrong members.
 	Spans []MemberSpan `json:"spans,omitempty"`
 
 	// MemberTitles are optional per-member chapter titles for a merge,
@@ -286,12 +275,14 @@ func (req Request) SplitSpans(total int64) ([][2]int64, error) {
 	return spans, nil
 }
 
-// MemberSpan is one timeline member's sample window on its own source: To is
-// exclusive, 0 runs to the end, and the zero value is the whole file, the
-// same spelling the timeline store's Member and the wire body use.
+// MemberSpan is one timeline member's sample window on its own source and its
+// fade into the next member, in the spelling the timeline store's Member and
+// the wire body use: To is exclusive, 0 runs to the end, and the zero value is
+// the whole file, joined.
 type MemberSpan struct {
-	From int64 `json:"from,omitempty"`
-	To   int64 `json:"to,omitempty"`
+	From             int64   `json:"from,omitempty"`
+	To               int64   `json:"to,omitempty"`
+	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
 // ErrInfo is a terminal failure, in the envelope vocabulary.

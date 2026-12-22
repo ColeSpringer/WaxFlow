@@ -7,7 +7,9 @@ import (
 	"io"
 	"math"
 	"os"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -111,42 +113,95 @@ func drainMedia(t *testing.T, med format.Media, capacity int) *audio.Buffer {
 	}
 }
 
+// cutAlbum is one continuous recording and the two WAVs it was cut into at
+// cut, deliberately not on a chunk boundary in every test that uses it, so the
+// seam falls inside what would otherwise be one read.
+func cutAlbum(t *testing.T, frames, cut int) (whole *audio.Buffer, head, tail []byte) {
+	t.Helper()
+	cfg := pcm.Config{Bits: 16}
+	f := cfg.PCMFormat(48000, 2, audio.DefaultLayout(2))
+	whole = audio.Get(f, frames)
+	whole.N = frames
+	synth(whole, 91)
+	part := func(from, to int) []byte {
+		b := audio.Get(f, to-from)
+		defer audio.Put(b)
+		b.N = to - from
+		audio.CopyFrames(b, 0, whole, from, b.N)
+		return wavFrom(t, cfg, b)
+	}
+	return whole, part(0, cut), part(cut, frames)
+}
+
 // TestConcatGaplessSeam is the primitive's headline claim, checked the only
 // way that means anything: cut one continuous signal in two, hand the pieces
 // back as a timeline, and require the result to be the original bit for bit.
-// A seam that lost, repeated, or filtered a single sample fails here.
-//
-// The cut is deliberately not on a chunk boundary, so the seam falls inside
-// what would otherwise be one read.
+// A seam that lost, repeated, or filtered a single sample fails here, and so
+// would a default that blends: no list and a list of zeros are both joins.
 func TestConcatGaplessSeam(t *testing.T) {
-	const frames, cut = 30000, 12345
-	cfg := pcm.Config{Bits: 16}
-	f := cfg.PCMFormat(48000, 2, audio.DefaultLayout(2))
-	whole := audio.Get(f, frames)
+	const frames = 30000
+	whole, head, tail := cutAlbum(t, frames, 12345)
 	defer audio.Put(whole)
-	whole.N = frames
-	synth(whole, 91)
-
-	head, tail := audio.Get(f, cut), audio.Get(f, frames-cut)
-	defer audio.Put(head)
-	defer audio.Put(tail)
-	head.N, tail.N = cut, frames-cut
-	audio.CopyFrames(head, 0, whole, 0, cut)
-	audio.CopyFrames(tail, 0, whole, cut, frames-cut)
-
-	e := waxflow.New()
-	med, err := waxflow.Concat(timelineMembers(t, e, wavFrom(t, cfg, head), wavFrom(t, cfg, tail)), waxflow.ConcatOptions{})
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name  string
+		fades []int64
+	}{
+		{"no crossfades", nil},
+		{"a zero crossfade", []int64{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := waxflow.New()
+			med, err := waxflow.Concat(timelineMembers(t, e, head, tail), waxflow.ConcatOptions{Crossfades: tc.fades})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer med.Close()
+			if got := med.Info().Default().Samples; got != frames {
+				t.Fatalf("the timeline promises %d samples, want %d", got, frames)
+			}
+			got := drainMedia(t, med, frames)
+			defer audio.Put(got)
+			equalPCM(t, whole, got)
+		})
 	}
-	defer med.Close()
+}
 
-	if got := med.Info().Default().Samples; got != frames {
-		t.Fatalf("the timeline promises %d samples, want %d", got, frames)
+// TestConcatGaplessBesideAFade: an album's own join stays the recording it was
+// cut from, bit for bit, in a queue that fades on either side of the album.
+func TestConcatGaplessBesideAFade(t *testing.T) {
+	const frames, other, x = 30000, 9000, 512
+	whole, head, tail := cutAlbum(t, frames, 12345)
+	defer audio.Put(whole)
+	track, buf := noiseWAV(t, 48000, 2, other, 92)
+	audio.Put(buf)
+	for _, tc := range []struct {
+		name  string
+		raws  [][]byte
+		fades []int64
+		at    int // where the album starts
+		// from and to are the album's samples no fade reaches.
+		from, to int
+	}{
+		{"a fade behind the album", [][]byte{head, tail, track}, []int64{0, x}, 0, 0, frames - x},
+		{"a fade ahead of it", [][]byte{track, head, tail}, []int64{x, 0}, other - x, x, frames},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := waxflow.New()
+			med, err := waxflow.Concat(timelineMembers(t, e, tc.raws...), waxflow.ConcatOptions{Crossfades: tc.fades})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer med.Close()
+			got := drainMedia(t, med, frames+other-x)
+			defer audio.Put(got)
+			for c := range 2 {
+				want := whole.ChanI(c)[tc.from:tc.to]
+				if album := got.ChanI(c)[tc.at+tc.from : tc.at+tc.to]; !slices.Equal(album, want) {
+					t.Errorf("ch%d: the album is not the recording it was cut from", c)
+				}
+			}
+		})
 	}
-	got := drainMedia(t, med, frames)
-	defer audio.Put(got)
-	equalPCM(t, whole, got)
 }
 
 // TestConcatNoDiscontAtSeam pins the rule that makes the seam invisible to
@@ -164,17 +219,17 @@ func TestConcatGaplessSeam(t *testing.T) {
 // that makes a blend invisible rather than the obstacle to one.
 func TestConcatNoDiscontAtSeam(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		x    int64
+		name  string
+		fades []int64
 	}{
-		{"a butt-join", 0},
-		{"a crossfade", 512},
+		{"a butt-join", nil},
+		{"a crossfade", []int64{512}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := waxflow.New()
 			a, _ := ratedWAV(t, 48000, 2, 9000, 5)
 			b, _ := ratedWAV(t, 48000, 2, 9000, 6)
-			med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfade: tc.x})
+			med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfades: tc.fades})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -220,121 +275,66 @@ func dcWAV(t *testing.T, rate, channels, frames int, dc int32) []byte {
 	return wavFrom(t, cfg, buf)
 }
 
-// TestConcatCrossfadeCurve is the headline, and it pins the whole primitive in
-// one assertion: the curve, the half-open parametrization, the rounding, the
-// endpoints, and the declick itself.
-//
-// Two DC members of opposite sign meet at a zone. Every sample of that zone
-// must be 10000*cos(k*pi/2X) - 10000*sin(k*pi/2X), computed here rather than
-// read back from the code under test, so an equal-power blend that is subtly
-// the wrong curve fails. The endpoints are the part that makes a declick a
-// declick: the zone's first sample is A's own, exactly, and the first sample
-// after the zone is B's own, exactly, because t runs [0,1) across the zone and
-// reaches 1 only at the frame past it.
-//
-// And the point of the whole feature, in one number: at X=512 a 20000-sample
-// step becomes a slew of about 43 per sample.
-//
-// # Why one of the lengths is not a power of two
-//
-// Every X a caller is likely to pick is a round binary number, and that is the
-// reason to test one that is not. At 512 the phase k/X is exactly
-// representable, so the curve is built from exact inputs and the ordinary case
-// (a phase that rounds, for most k) never runs. 441 covers it, and lands the
-// zone at a different offset in the members while it is there.
-//
-// It does not pin the *form* of the phase expression, which is worth writing
-// down because the form looks fragile and is not. Hoisting the constant into a
-// step (dTheta = (pi/2)/X, then k*dTheta) does shift the phase by an ulp for a
-// non-power-of-two X -- about a quarter of the gains at 441 -- and changes no
-// delivered sample at all, in either domain: the int path rounds to an integer
-// and the float path narrows the gains to float32, and both swallow a 1e-16
-// perturbation whole. Measured rather than assumed. So no test here can tell
-// the two forms apart, and none should try.
+// TestConcatCrossfadeCurve pins the primitive on constant members that fade at
+// two widths: every zone sample is the outgoing constant times cos(k/X*pi/2)
+// plus the incoming one times sin, rounded the quantizer's way and computed
+// here rather than read back. So a zone begins on the outgoing member's own
+// sample, and the frame past it is the incoming member's. Most of the phases
+// of a 441-sample zone round, where a 512-sample one's are exact.
 func TestConcatCrossfadeCurve(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		x    int
-	}{
-		{"a power-of-two zone", 512},
-		{"a zone that is not a power of two", 441},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const lenA, lenB = 4000, 4000
-			const dcA, dcB = 10000, -10000
-			x := tc.x
-			total := lenA + lenB - x
-			zoneAt := lenA - x
+	const frames = 4000
+	dcs := []int32{10000, -10000, 6000}
+	fades := []int64{512, 441}
+	var raws [][]byte
+	var want []int32
+	var zones []int
+	for i, dc := range dcs {
+		raws = append(raws, dcWAV(t, 48000, 2, frames, dc))
+		body := frames
+		if i > 0 {
+			x := int(fades[i-1])
+			zones = append(zones, len(want)-x)
+			for k := range x {
+				th := float64(k) / float64(x) * (math.Pi / 2)
+				d := &want[len(want)-x+k]
+				*d = int32(math.Floor(float64(*d)*math.Cos(th) + float64(dc)*math.Sin(th) + 0.5))
+			}
+			body -= x
+		}
+		want = append(want, slices.Repeat([]int32{dc}, body)...)
+	}
 
-			e := waxflow.New()
-			a := dcWAV(t, 48000, 2, lenA, dcA)
-			b := dcWAV(t, 48000, 2, lenB, dcB)
-			med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfade: int64(x)})
-			if err != nil {
-				t.Fatal(err)
+	e := waxflow.New()
+	med, err := waxflow.Concat(timelineMembers(t, e, raws...), waxflow.ConcatOptions{Crossfades: fades})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer med.Close()
+	if got := med.Info().Default().Samples; got != int64(len(want)) {
+		t.Fatalf("the timeline promises %d samples, want %d", got, len(want))
+	}
+	got := drainMedia(t, med, len(want))
+	defer audio.Put(got)
+	if got.N != len(want) {
+		t.Fatalf("the timeline delivered %d samples, want %d", got.N, len(want))
+	}
+	for c := range 2 {
+		s := got.ChanI(c)
+		for i, v := range s {
+			if v != want[i] {
+				t.Fatalf("ch%d[%d] = %d, want %d (the zones begin at %v)", c, i, v, want[i], zones)
 			}
-			defer med.Close()
-
-			if got := med.Info().Default().Samples; got != int64(total) {
-				t.Fatalf("the timeline promises %d samples, want %d", got, total)
-			}
-			got := drainMedia(t, med, total)
-			defer audio.Put(got)
-			if got.N != total {
-				t.Fatalf("the timeline delivered %d samples, want %d", got.N, total)
-			}
-
-			for c := range 2 {
-				s := got.ChanI(c)
-				for i := range zoneAt {
-					if s[i] != dcA {
-						t.Fatalf("ch%d[%d] = %d before the zone, want A's %d untouched", c, i, s[i], dcA)
-					}
-				}
-				for k := range x {
-					th := float64(k) / float64(x) * (math.Pi / 2)
-					want := int32(math.Floor(dcA*math.Cos(th) + dcB*math.Sin(th) + 0.5))
-					if s[zoneAt+k] != want {
-						t.Fatalf("zone[%d] on ch%d = %d, want %d (equal-power cos out, sin in, "+
-							"phase as k/X*(pi/2), rounded the quantizer's way)", k, c, s[zoneAt+k], want)
-					}
-				}
-				for i := zoneAt + x; i < total; i++ {
-					if s[i] != dcB {
-						t.Fatalf("ch%d[%d] = %d after the zone, want B's %d untouched", c, i, s[i], dcB)
-					}
-				}
-				// The endpoints, called out rather than left to fall out of the
-				// loop above: they are the property the zone's half-open
-				// interval exists to deliver, and the reason there is no dither.
-				if s[zoneAt] != dcA {
-					t.Errorf("the zone's first sample on ch%d is %d, want A's own %d exactly: "+
-						"t starts at 0, so the outgoing member is at full gain there", c, s[zoneAt], dcA)
-				}
-				if s[zoneAt+x] != dcB {
-					t.Errorf("the first sample past the zone on ch%d is %d, want B's own %d exactly: "+
-						"t reaches 1 at the frame after the zone, not the last frame of it", c, s[zoneAt+x], dcB)
-				}
-				// The declick, which is what the caller actually asked for. The
-				// bound comes from the curve rather than a constant: the
-				// steepest point of A*cos+B*sin is hypot(A,B) per radian, and
-				// the zone spans pi/2 over X frames.
-				want := math.Hypot(dcA, dcB) * (math.Pi / 2) / float64(x)
-				var worst int32
-				for k := zoneAt; k < zoneAt+x; k++ {
-					if d := s[k+1] - s[k]; d > worst {
-						worst = d
-					} else if -d > worst {
-						worst = -d
-					}
-				}
-				if float64(worst) > want+1 {
-					t.Errorf("the steepest step across the zone on ch%d is %d; an equal-power fade over %d "+
-						"samples turns the %d step at this seam into a slew of about %.0f",
-						c, worst, x, dcA-dcB, want)
+		}
+		// The declick a caller asked for: the steepest point of A*cos+B*sin is
+		// hypot(A,B) per radian, and a zone spans pi/2 over its X frames.
+		for i, at := range zones {
+			most := math.Hypot(float64(dcs[i]), float64(dcs[i+1]))*(math.Pi/2)/float64(fades[i]) + 1
+			for k := at; k < at+int(fades[i]); k++ {
+				if d := math.Abs(float64(s[k+1] - s[k])); d > most {
+					t.Fatalf("ch%d steps by %.0f at %d, inside zone %d, where the fade allows %.0f", c, d, k, i, most)
 				}
 			}
-		})
+		}
 	}
 }
 
@@ -393,7 +393,7 @@ func TestConcatCrossfadeEqualPower(t *testing.T) {
 	defer audio.Put(abuf)
 	b, bbuf := noiseWAV(t, 48000, 2, lenB, 22)
 	defer audio.Put(bbuf)
-	med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfade: x})
+	med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfades: []int64{x}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestConcatCrossfadeSaturates(t *testing.T) {
 			// same material actually hits.
 			a := dcWAV(t, 48000, 2, lenA, tc.dc)
 			b := dcWAV(t, 48000, 2, lenB, tc.dc)
-			med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfade: x})
+			med, err := waxflow.Concat(timelineMembers(t, e, a, b), waxflow.ConcatOptions{Crossfades: []int64{x}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -474,13 +474,12 @@ func TestConcatCrossfadeSaturates(t *testing.T) {
 }
 
 // TestConcatCrossfadeLengthIdentity is the plan-versus-run gate, over the grid
-// where the arithmetic could differ.
-//
-// Four numbers have to be one number: what ConcatTrack promises from the
-// headers, what the formula says, what the built timeline advertises, and what
-// a full drain actually delivers. A disagreement between the first and the
-// last is a tail 404, and it is invisible until the last segment of a stream.
+// where the arithmetic could differ. Four numbers have to be one number: what
+// ConcatTrack promises from the headers, what the formula says, what the built
+// timeline advertises, and what a full drain delivers. A disagreement between
+// the first and the last is a tail 404, invisible until the last segment.
 func TestConcatCrossfadeLengthIdentity(t *testing.T) {
+	every := func(n int, x int64) []int64 { return slices.Repeat([]int64{x}, n) }
 	for _, shape := range []struct {
 		name  string
 		rates []int
@@ -494,15 +493,27 @@ func TestConcatCrossfadeLengthIdentity(t *testing.T) {
 	} {
 		for _, xc := range []struct {
 			name string
-			// fit means "the largest crossfade these members can carry",
-			// computed below: the edge of the refusal is where an off-by-one
-			// in the fit rule or the last hop shows up.
-			fit bool
-			x   int64
+			// fades is the list for members of these lengths on the timeline.
+			fades func(lens []int64) []int64
 		}{
-			{name: "butt-joined", x: 0},
-			{name: "512", x: 512},
-			{name: "at the fit limit", fit: true},
+			{"butt-joined", func([]int64) []int64 { return nil }},
+			{"512 at every seam", func(lens []int64) []int64 { return every(len(lens)-1, 512) }},
+			// The edge of the refusal is where an off-by-one in the fit rule or
+			// the last hop shows up.
+			{"at the fit limit", func(lens []int64) []int64 { return every(len(lens)-1, fitLimit(lens)) }},
+			{"a fade at the last seam alone", func(lens []int64) []int64 {
+				fades := every(len(lens)-1, 0)
+				if len(fades) > 0 {
+					fades[len(fades)-1] = 512
+				}
+				return fades
+			}},
+			{"a middle member that is all fades", func(lens []int64) []int64 {
+				if len(lens) < 3 {
+					return every(len(lens)-1, 300)
+				}
+				return []int64{lens[1] - 4000, 4000}
+			}},
 		} {
 			t.Run(shape.name+", "+xc.name, func(t *testing.T) {
 				e := waxflow.New()
@@ -522,25 +533,23 @@ func TestConcatCrossfadeLengthIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 				lens := make([]int64, len(tracks))
-				var sum int64
+				var want int64
 				for i, tr := range tracks {
 					lens[i] = resample.OutputLen(tr.Samples, tr.Fmt.Rate, env0.Fmt.Rate)
-					sum += lens[i]
+					want += lens[i]
 				}
-				x := xc.x
-				if xc.fit {
-					x = fitLimit(lens)
+				fades := xc.fades(lens)
+				for _, x := range fades {
+					want -= x
 				}
-				want := sum - int64(len(lens)-1)*x
 
-				copts := waxflow.ConcatOptions{Crossfade: x}
+				copts := waxflow.ConcatOptions{Crossfades: fades}
 				env, err := waxflow.ConcatTrack(tracks, copts)
 				if err != nil {
-					t.Fatalf("the fit limit %d was refused: %v", x, err)
+					t.Fatalf("%v over members of %v was refused: %v", fades, lens, err)
 				}
 				if env.Samples != want {
-					t.Fatalf("ConcatTrack promises %d samples, want sum(%d) - %d*%d = %d",
-						env.Samples, sum, len(lens)-1, x, want)
+					t.Fatalf("ConcatTrack promises %d samples for %v over %v, want %d", env.Samples, fades, lens, want)
 				}
 				med, err := waxflow.Concat(ms, copts)
 				if err != nil {
@@ -553,16 +562,15 @@ func TestConcatCrossfadeLengthIdentity(t *testing.T) {
 				got := drainMedia(t, med, int(want))
 				defer audio.Put(got)
 				if int64(got.N) != want {
-					t.Fatalf("the timeline delivered %d samples against the %d it promised: "+
-						"the plan and the run disagree, which is a tail 404 at the last segment", got.N, want)
+					t.Fatalf("the timeline delivered %d samples against the %d it promised", got.N, want)
 				}
 			})
 		}
 	}
 }
 
-// fitLimit is the largest crossfade these members can carry: every member must
-// hold the zones it sits between, and the first and last carry only one.
+// fitLimit is the largest crossfade these members can carry at every seam:
+// each must hold the zones it sits between, and the first and last carry one.
 func fitLimit(lens []int64) int64 {
 	limit := int64(math.MaxInt64)
 	for i, l := range lens {
@@ -570,55 +578,9 @@ func fitLimit(lens []int64) int64 {
 		if i == 0 || i == len(lens)-1 {
 			zones = 1
 		}
-		if len(lens) == 1 {
-			continue // no seam, so no zone to fit
-		}
 		limit = min(limit, l/zones)
 	}
-	if limit == math.MaxInt64 {
-		return 512 // N=1: nothing constrains it, so the column still means something
-	}
 	return limit
-}
-
-// TestConcatCrossfadeZeroIsAButtJoin makes "no nonzero default" testable.
-//
-// It is TestConcatGaplessSeam's cut with the option set explicitly to zero.
-// The gapless album is the artifact this primitive exists to deliver, and a
-// crossfade is the one thing that would destroy it; the zero value is the
-// promise that asking for a timeline never blends one. This is that promise
-// with the field named out loud, so a default that drifted off zero fails here
-// rather than in somebody's album.
-func TestConcatCrossfadeZeroIsAButtJoin(t *testing.T) {
-	const frames, cut = 30000, 12345
-	cfg := pcm.Config{Bits: 16}
-	f := cfg.PCMFormat(48000, 2, audio.DefaultLayout(2))
-	whole := audio.Get(f, frames)
-	defer audio.Put(whole)
-	whole.N = frames
-	synth(whole, 91)
-
-	head, tail := audio.Get(f, cut), audio.Get(f, frames-cut)
-	defer audio.Put(head)
-	defer audio.Put(tail)
-	head.N, tail.N = cut, frames-cut
-	audio.CopyFrames(head, 0, whole, 0, cut)
-	audio.CopyFrames(tail, 0, whole, cut, frames-cut)
-
-	e := waxflow.New()
-	med, err := waxflow.Concat(timelineMembers(t, e, wavFrom(t, cfg, head), wavFrom(t, cfg, tail)),
-		waxflow.ConcatOptions{Crossfade: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer med.Close()
-
-	if got := med.Info().Default().Samples; got != frames {
-		t.Fatalf("an explicit zero crossfade shortened the timeline to %d, want %d", got, frames)
-	}
-	got := drainMedia(t, med, frames)
-	defer audio.Put(got)
-	equalPCM(t, whole, got)
 }
 
 // TestConcatPositionsAreContinuous checks the other half of continuity: the
@@ -656,40 +618,36 @@ func TestConcatPositionsAreContinuous(t *testing.T) {
 	}
 }
 
-// TestConcatCrossfadeSeekLandsExact is what proves the pre-roll.
+// TestConcatCrossfadeSeekLandsExact is what proves the pre-roll: a seek to
+// either edge of every seam, and into every zone, lands where it was asked to
+// and delivers what a continuous read delivers there. The queue joins at one
+// seam, fades at the others by different widths, and holds a member that is
+// nothing but its two fades.
 //
-// Every target across and around the zone must land where it was asked to and
-// deliver exactly what a continuous read from 0 delivers there. Landing is the
-// easy half; the bit-exactness is the claim, and it is what a seek that
-// re-derived the zone some other way (seeking both members into the middle of
-// it, say) would fail.
-//
-// Uniform rates only, and that is the design's own condition rather than a gap
-// in the test. seekIntoBlend opens the outgoing member fresh and seeks it to
-// its body's end, so on a resampled member buildChain builds a cold chain
-// whose FIR window is still zero-filled, and that transient lands at gain
-// cos(0) = 1.0, at exactly zone[0] -- the one frame the curve promises is the
-// outgoing member's own sample. A uniform timeline builds no chain at all, so
-// there is no state to be cold, and that covers both the gapless album and the
-// two-slice declick: every caller there is. A mixed-rate row here would assert
-// a promise the design does not make. The restart below is where mixed rates
-// do survive, and the priming window is the whole difference.
+// Uniform rates only, which is the design's own condition: seekIntoBlend opens
+// the outgoing member on a cold chain, so a resampled member's first zone
+// samples carry its filter's transient. TestSegmentedRestartAcrossConcatCrossfade
+// is where mixed rates do survive.
 func TestConcatCrossfadeSeekLandsExact(t *testing.T) {
-	const x, lenA, lenB = 512, 9000, 9000
-	const total = lenA + lenB - x
-	const zoneAt = lenA - x
-
+	lens := []int{9000, 5000, 812, 7000}
+	copts := waxflow.ConcatOptions{Crossfades: []int64{0, 512, 300}}
 	e := waxflow.New()
-	a, _ := ratedWAV(t, 48000, 2, lenA, 31)
-	b, _ := ratedWAV(t, 48000, 2, lenB, 32)
-	copts := waxflow.ConcatOptions{Crossfade: x}
-
-	// The continuous read, which is the answer every seek below is measured
-	// against. A Media is consumed once, so each row builds its own.
-	ref, err := waxflow.Concat(timelineMembers(t, e, a, b), copts)
-	if err != nil {
-		t.Fatal(err)
+	raws := make([][]byte, len(lens))
+	for i, n := range lens {
+		raws[i], _ = ratedWAV(t, 48000, 2, n, uint64(31+i))
 	}
+	build := func() format.Media {
+		med, err := waxflow.Concat(timelineMembers(t, e, raws...), copts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return med
+	}
+
+	// The continuous read, which every seek below is measured against. A Media
+	// is consumed once, so each builds its own.
+	const total = 9000 + 5000 + 812 + 7000 - 512 - 300
+	ref := build()
 	whole := drainMedia(t, ref, total)
 	defer audio.Put(whole)
 	ref.Close()
@@ -697,43 +655,35 @@ func TestConcatCrossfadeSeekLandsExact(t *testing.T) {
 		t.Fatalf("the continuous read delivered %d samples, want %d", whole.N, total)
 	}
 
-	for _, tc := range []struct {
-		name   string
-		target int64
-	}{
-		{"the top", 0},
-		{"the last sample before the zone", zoneAt - 1},
-		{"the zone's first sample", zoneAt},
-		{"the middle of the zone", zoneAt + x/2},
-		{"the zone's last sample", zoneAt + x - 1},
-		{"the first sample past the zone", zoneAt + x},
-		{"the last sample of the timeline", total - 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			med, err := waxflow.Concat(timelineMembers(t, e, a, b), copts)
-			if err != nil {
-				t.Fatal(err)
-			}
+	targets := []int64{0, total - 1}
+	at := int64(0)
+	for i, x := range copts.Crossfades {
+		at += int64(lens[i]) - x
+		targets = append(targets, at-1, at, at+1, at+x/2, at+x-1, at+x, at+x+1)
+	}
+	slices.Sort(targets)
+	for _, target := range slices.Compact(targets) {
+		t.Run(strconv.FormatInt(target, 10), func(t *testing.T) {
+			med := build()
 			defer med.Close()
-			landed, err := med.SeekSample(context.Background(), tc.target)
+			landed, err := med.SeekSample(context.Background(), target)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if landed != tc.target {
-				t.Fatalf("a seek to %d landed at %d", tc.target, landed)
+			if landed != target {
+				t.Fatalf("a seek to %d landed at %d", target, landed)
 			}
 			got := drainMedia(t, med, total)
 			defer audio.Put(got)
-			if int64(got.N) != total-tc.target {
-				t.Fatalf("a seek to %d left %d samples, want %d", tc.target, got.N, total-tc.target)
+			if int64(got.N) != total-target {
+				t.Fatalf("a seek to %d left %d samples, want %d", target, got.N, total-target)
 			}
 			for c := range 2 {
-				w, g := whole.ChanI(c), got.ChanI(c)
-				for i := 0; i < got.N; i++ {
-					if g[i] != w[int(tc.target)+i] {
-						t.Fatalf("ch%d, %d samples after a seek to %d: got %d, a continuous read gives %d. "+
-							"A seek into a zone must produce the zone a continuous read produces",
-							c, i, tc.target, g[i], w[int(tc.target)+i])
+				w, g := whole.ChanI(c)[target:], got.ChanI(c)
+				for i := range g {
+					if g[i] != w[i] {
+						t.Fatalf("ch%d, %d samples after a seek to %d: got %d, a continuous read gives %d",
+							c, i, target, g[i], w[i])
 					}
 				}
 			}
@@ -776,7 +726,7 @@ func TestConcatCrossfadeDeclicksASlice(t *testing.T) {
 			Open:  func() (format.Media, error) { return sliceOf(t, e, raw, sp[0], sp[1]), nil },
 		}
 	}
-	med, err := waxflow.Concat(ms, waxflow.ConcatOptions{Crossfade: x})
+	med, err := waxflow.Concat(ms, waxflow.ConcatOptions{Crossfades: []int64{x}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1065,54 +1015,40 @@ func TestConcatComposite(t *testing.T) {
 	}
 }
 
-// TestPlanSegmentsTimelineCrossfadeVersion pins the third hole, and the one
-// guarantee that keeps it from costing anything.
-//
-// A crossfade is not a node's revision: the blend happens inside the timeline,
-// so nothing else in the key can name it, and two timelines over identical
-// members with different blends are different audio out of the same code. The
-// length is in the entry for the same reason the profile is in resample-hq-1:
-// it is part of what was done, not a parameter of it.
-//
-// The X=0 row is the compatibility guarantee. Every timeline cached before
-// crossfades existed was butt-joined, so emitting nothing at zero is what
-// keeps every one of those entries valid rather than silently re-encoding the
-// world.
+// TestPlanSegmentsTimelineCrossfadeVersion: the blends happen inside the
+// timeline, so nothing else in a cache key can name them, and timelines over
+// the same members that fade by other lengths, or at other seams, are other
+// audio. One that fades nowhere keys as it always has, whatever its list says.
 func TestPlanSegmentsTimelineCrossfadeVersion(t *testing.T) {
 	e := waxflow.New()
-	a, _ := ratedWAV(t, 48000, 2, 48000, 61)
-	b, _ := ratedWAV(t, 48000, 2, 48000, 62)
-	ms := timelineMembers(t, e, a, b)
-	tracks := []container.Track{ms[0].Track, ms[1].Track}
-	opts := waxflow.TranscodeOptions{Format: "flac"}
-
-	versionsAt := func(x int64) []string {
+	versions := func(fades []int64) []string {
 		t.Helper()
-		plan, err := e.PlanSegmentsTimeline(tracks, waxflow.ConcatOptions{Crossfade: x}, opts, 4)
+		plan, err := e.PlanSegmentsTimeline(widthTracks(2, 2, 2, 2), waxflow.ConcatOptions{Crossfades: fades},
+			waxflow.TranscodeOptions{Format: "flac"}, 4)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return plan.Versions
 	}
-	hasXfade := func(vs []string) string {
-		for _, v := range vs {
-			if strings.HasPrefix(v, "xfade-") {
-				return v
-			}
+	joined := versions(nil)
+	for _, tc := range []struct {
+		fades []int64
+		want  string
+	}{
+		{[]int64{0, 0, 0}, ""},
+		{[]int64{512, 512, 512}, "xfade-3x512-1"},
+		{[]int64{256, 256, 256}, "xfade-3x256-1"},
+		{[]int64{512, 0, 0}, "xfade-1x512-2x0-1"},
+		{[]int64{0, 0, 512}, "xfade-2x0-1x512-1"},
+		{[]int64{0, 512, 256}, "xfade-1x0-1x512-1x256-1"},
+	} {
+		want := joined
+		if tc.want != "" {
+			want = append([]string{tc.want}, joined...)
 		}
-		return ""
-	}
-
-	if got := hasXfade(versionsAt(0)); got != "" {
-		t.Errorf("a butt-joined timeline keys on %q; every timeline cached before crossfades existed was "+
-			"butt-joined, so a zero crossfade has to key exactly as it always did", got)
-	}
-	if got := hasXfade(versionsAt(512)); got != "xfade-512-1" {
-		t.Errorf("a 512-sample crossfade keys on %q, want xfade-512-1", got)
-	}
-	if a, b := hasXfade(versionsAt(512)), hasXfade(versionsAt(256)); a == b {
-		t.Errorf("a 512-sample blend and a 256-sample one both key on %q; they are different audio, "+
-			"so one would be served the other's cached segments", a)
+		if got := versions(tc.fades); !slices.Equal(got, want) {
+			t.Errorf("%v keys on %v, want %v", tc.fades, got, want)
+		}
 	}
 }
 
@@ -1185,13 +1121,13 @@ func TestPlanTranscodeTimelineKeysWhatTheTrackCannot(t *testing.T) {
 		{Codec: codec.Opus, Fmt: f48, Samples: 48000, Default: true},
 	}
 	opts := waxflow.TranscodeOptions{Format: "opus"}
-	copts := waxflow.ConcatOptions{Crossfade: 512}
+	copts := waxflow.ConcatOptions{Crossfades: []int64{0, 512}}
 
 	plan, err := e.PlanTranscodeTimeline(tracks, copts, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{flac.Version, opus.Version, resample.HQ.Version(), "xfade-512-1"} {
+	for _, want := range []string{flac.Version, opus.Version, resample.HQ.Version(), "xfade-1x0-1x512-1"} {
 		if !slices.Contains(plan.Versions, want) {
 			t.Errorf("the timeline plan's Versions %v do not name %q, so a revision of it "+
 				"would serve a stale cached stream", plan.Versions, want)
@@ -1209,7 +1145,7 @@ func TestPlanTranscodeTimelineKeysWhatTheTrackCannot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, absent := range []string{flac.Version, resample.HQ.Version(), "xfade-512-1"} {
+	for _, absent := range []string{flac.Version, resample.HQ.Version(), "xfade-1x0-1x512-1"} {
 		if slices.Contains(naive.Versions, absent) {
 			t.Fatalf("planning the synthetic track alone already names %q, so this test is "+
 				"no longer showing what PlanTranscodeTimeline is for", absent)
@@ -1231,8 +1167,8 @@ func TestPlanTranscodeTimelinePlansTheRenderedLength(t *testing.T) {
 		want  int64
 	}{
 		{"a butt-join is the sum", waxflow.ConcatOptions{}, 0, 96000},
-		{"a crossfade overlaps one seam", waxflow.ConcatOptions{Crossfade: 512}, 0, 96000 - 512},
-		{"a seek counts from the timeline's start", waxflow.ConcatOptions{Crossfade: 512}, 50000, 96000 - 512 - 50000},
+		{"a crossfade overlaps one seam", waxflow.ConcatOptions{Crossfades: []int64{512}}, 0, 96000 - 512},
+		{"a seek counts from the timeline's start", waxflow.ConcatOptions{Crossfades: []int64{512}}, 50000, 96000 - 512 - 50000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan, err := e.PlanTranscodeTimeline(tracks, tc.copts,
@@ -1468,13 +1404,38 @@ func TestSegmentedRestartAcrossConcatCrossfade(t *testing.T) {
 				t.Fatalf("this row's zone starts at %d, want %d: the fixture is not testing what it says it is",
 					got, tc.wantZone)
 			}
-			copts := waxflow.ConcatOptions{Crossfade: x}
+			copts := waxflow.ConcatOptions{Crossfades: []int64{x}}
 			opts := waxflow.TranscodeOptions{Format: "flac"}
 			raws := [][]byte{a, b}
 			full := timelineSegments(t, e, raws, copts, opts, segSamples, 0)
 			tail := timelineSegments(t, e, raws, copts, opts, segSamples, restartAt)
 			assertSegmentTailMatches(t, full, tail, restartAt)
 		})
+	}
+}
+
+// TestSegmentedRestartThroughAMixedList: a worker started at any segment of a
+// queue that joins at one seam, fades at the others by different widths, and
+// holds a member that is nothing but its two fades and one at another rate,
+// produces the continuous run's segments byte for byte.
+func TestSegmentedRestartThroughAMixedList(t *testing.T) {
+	const segSamples = 16384 // 4 FLAC blocks of 4096
+	e := waxflow.New()
+	var raws [][]byte
+	for i, m := range []struct{ rate, frames int }{
+		{48000, 60000}, {48000, 40000}, {48000, 9096}, {44100, 50000}, {48000, 40000},
+	} {
+		raw, _ := ratedWAV(t, m.rate, 2, m.frames, uint64(61+i))
+		raws = append(raws, raw)
+	}
+	copts := waxflow.ConcatOptions{Crossfades: []int64{0, 5000, 4096, 900}}
+	opts := waxflow.TranscodeOptions{Format: "flac"}
+	full := timelineSegments(t, e, raws, copts, opts, segSamples, 0)
+	if len(full) < 10 {
+		t.Fatalf("the queue makes %d segments, want one or more in every member and zone", len(full))
+	}
+	for start := 1; start < len(full); start++ {
+		assertSegmentTailMatches(t, full, timelineSegments(t, e, raws, copts, opts, segSamples, int64(start)), int64(start))
 	}
 }
 
@@ -2002,7 +1963,7 @@ func TestTimelineChannelsAnswersOnlyWhereTheDefectIs(t *testing.T) {
 }
 
 // TestConcatOptionsForFollowsTheTranscode pins the ConcatOptions convention as
-// one call: the profile is the transcode's own, the crossfade is passed
+// one call: the profile is the transcode's own, the crossfades are passed
 // through, and the width is the one TimelineChannels answers, so a plan and a
 // run handed its answer build the same timeline.
 func TestConcatOptionsForFollowsTheTranscode(t *testing.T) {
@@ -2010,32 +1971,32 @@ func TestConcatOptionsForFollowsTheTranscode(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		tracks []container.Track
-		xfade  int64
+		fades  []int64
 		opts   waxflow.TranscodeOptions
 		want   waxflow.ConcatOptions
 	}{
-		{"a uniform butt-join", widthTracks(2, 2), 0,
+		{"a uniform butt-join", widthTracks(2, 2), nil,
 			waxflow.TranscodeOptions{Format: "opus"}, waxflow.ConcatOptions{}},
-		{"the transcode's profile", widthTracks(2, 2), 0,
+		{"the transcode's profile", widthTracks(2, 2), nil,
 			waxflow.TranscodeOptions{Format: "opus", ResampleProfile: resample.Fast},
 			waxflow.ConcatOptions{Profile: resample.Fast}},
-		{"a crossfade", widthTracks(2, 2), 512,
-			waxflow.TranscodeOptions{Format: "flac"}, waxflow.ConcatOptions{Crossfade: 512}},
-		{"a mixed queue to a lossy row", widthTracks(6, 2), 0,
+		{"a crossfade", widthTracks(2, 2, 2), []int64{0, 512},
+			waxflow.TranscodeOptions{Format: "flac"}, waxflow.ConcatOptions{Crossfades: []int64{0, 512}}},
+		{"a mixed queue to a lossy row", widthTracks(6, 2), nil,
 			waxflow.TranscodeOptions{Format: "opus", ResampleProfile: resample.HQ},
 			waxflow.ConcatOptions{Profile: resample.HQ, Channels: 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := e.ConcatOptionsFor(tc.tracks, tc.xfade, tc.opts)
+			got, err := e.ConcatOptionsFor(tc.tracks, tc.fades, tc.opts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("ConcatOptionsFor = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
-	if _, err := e.ConcatOptionsFor(widthTracks(6, 2), 0, waxflow.TranscodeOptions{Format: "alac"}); err == nil {
+	if _, err := e.ConcatOptionsFor(widthTracks(6, 2), nil, waxflow.TranscodeOptions{Format: "alac"}); err == nil {
 		t.Error("ConcatOptionsFor over an alac delivery of a 5.1 envelope succeeded; the row's refusal must propagate")
 	}
 }

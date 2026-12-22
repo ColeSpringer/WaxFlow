@@ -1,14 +1,13 @@
-// Package timeline is the content-addressed store behind multi-source HLS
-// timelines: the {src, id} member lists that an HLS descriptor's tl digest
-// names.
+// Package timeline is the content-addressed store behind multi-source
+// timelines: the member lists that a tl digest names.
 //
 // A timeline is stored rather than inlined so a playlist URL stays the size
 // it is today whatever the queue's length. Content-addressing does the rest
 // of the work: the write is idempotent, it survives a restart, and there is
-// no separate list digest to get wrong. Because the digest covers the
-// members' own identities, changing any member (or replacing its
-// file) yields new identities, a new digest, and a new cache key, which is
-// exactly what the cache asks of an identity.
+// no separate list digest to get wrong. The digest covers each member's
+// source, identity, window and crossfade, so a changed queue, a replaced file
+// or another fade is a new digest and a new cache key, which is exactly what
+// the cache asks of an identity.
 //
 // Lifetime is bounded by the signatures issued against a timeline rather
 // than by an arbitrary TTL. A stored timeline expires no sooner than the
@@ -24,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,20 +73,19 @@ type Member struct {
 	ID string `json:"id"`
 	// From and To bound the member to the sample window [From, To) of its
 	// own source: To is exclusive, 0 runs to the end, and the zero pair is
-	// the whole file. Stored verbatim as declared rather than resolved to
-	// the measured end, so the mint stays pure of measurement and the same
-	// body names the same digest whichever path minted it.
+	// the whole file.
 	//
-	// The window is inside the digest, and that is the opposite call from
-	// the crossfade by the same doctrine: a crossfade renders a timeline, a
-	// window says which samples are this member, so it is content identity
-	// (two windowings of one file are two timelines). omitempty is what
-	// keeps every whole-file member's canonical JSON, and therefore every
-	// pre-window digest, stored document, and tl: cache identity,
-	// byte-identical: Digest marshals struct field order, so these fields
-	// are appended after ID and never reordered.
+	// These and the fade are stored as declared, not as measured or fitted,
+	// so one body names one digest whichever path minted it. Digest marshals
+	// the fields in this order, and omitempty keeps a member that sets none
+	// of them on the digest it had before they existed: add new ones at the
+	// end, and never reorder.
 	From int64 `json:"from,omitempty"`
 	To   int64 `json:"to,omitempty"`
+	// CrossfadeSeconds is the longest this member fades into the next, 0 to
+	// join it. A render shortens one the members cannot carry
+	// (waxflow.FitCrossfades). The last member has none.
+	CrossfadeSeconds float64 `json:"crossfadeSeconds,omitempty"`
 }
 
 // doc is the stored document.
@@ -108,7 +107,8 @@ func Digest(members []Member) string {
 		Members       []Member `json:"members"`
 	}{SchemaVersion, members})
 	if err != nil {
-		// Plain data with no cycles; Marshal cannot fail on it.
+		// Plain data with no cycles, and checkMembers refuses the one float
+		// JSON cannot hold; Marshal cannot fail on it.
 		panic(err)
 	}
 	sum := sha256.Sum256(b)
@@ -387,9 +387,9 @@ func checkMembers(members []Member) error {
 			return waxerr.New(waxerr.CodeInvalidRequest,
 				fmt.Sprintf("timeline: member %d has no source reference or no identity", i))
 		}
-		// Window sanity, guarding Put and load alike: the store must never
-		// hold a window no source could satisfy, whether it arrived through a
-		// handler or through a hand edit the digest re-check would also catch.
+		// Guarding Put and load alike: the store must never hold a window or a
+		// fade no source could satisfy, whether it arrived through a handler or
+		// through a hand edit the digest re-check would also catch.
 		switch {
 		case m.From < 0:
 			return waxerr.New(waxerr.CodeInvalidRequest,
@@ -401,6 +401,14 @@ func checkMembers(members []Member) error {
 			return waxerr.New(waxerr.CodeInvalidRequest,
 				fmt.Sprintf("timeline: member %d window [%d, %d) ends before it starts", i, m.From, m.To))
 		}
+		if x := m.CrossfadeSeconds; !(x >= 0) || math.IsInf(x, 1) {
+			return waxerr.New(waxerr.CodeInvalidRequest,
+				fmt.Sprintf("timeline: member %d fades for %g seconds; want 0 or more", i, x))
+		}
+	}
+	if last := len(members) - 1; members[last].CrossfadeSeconds != 0 {
+		return waxerr.New(waxerr.CodeInvalidRequest,
+			fmt.Sprintf("timeline: member %d is the last and fades into nothing", last))
 	}
 	return nil
 }

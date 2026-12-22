@@ -338,10 +338,10 @@ func flacStreamInfo(priv []byte) (si, blocks []byte, err error) {
 // codec's decode timeline, from the frame's header. It drives per-packet
 // PTS/Dur and the walk's raw total, once per frame in stream order as each
 // block is timed (timeBlock); Vorbis carries state across the call, which is
-// why that order matters, and a seek restart resets it (resetReading). A
-// frame it cannot measure returns 0 rather than failing: only Opus (the
-// gapless codec) needs an exact answer, and the others' durations are
-// informational.
+// why that order matters, and a seek restart resets it (resetReading). The
+// walk sums them into the seek index, so every codec's must be what its
+// decoder delivers. A frame it cannot measure returns 0 rather than failing,
+// and moves the anchors behind it by what the decoder makes of that frame.
 func (d *Demuxer) frameSamples(data []byte) int64 {
 	switch d.setup.id {
 	case codec.Opus:

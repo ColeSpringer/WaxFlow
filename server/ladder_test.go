@@ -192,15 +192,15 @@ func TestHLSRemuxReportsAFailedGridWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	desc := hls.Descriptor{Format: "opus", SegDur: 2}
-	if vp, err := s.planHLSRung(context.Background(), desc, []container.Track{track}, nil, nil); err != nil || vp.rung() != rungTranscode {
+	if vp, err := s.planHLSRung(context.Background(), desc, []memberSource{{Track: track}}, nil, nil); err != nil || vp.rung() != rungTranscode {
 		t.Fatalf("no source: rung %s, err %v; want the transcode", rungName(vp.rung()), err)
 	}
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
-	if vp, err := s.planHLSRung(gone, desc, []container.Track{track}, nil, src); err == nil {
+	if vp, err := s.planHLSRung(gone, desc, []memberSource{{Track: track}}, nil, src); err == nil {
 		t.Errorf("a grid walk that failed declined to rung %s", rungName(vp.rung()))
 	}
-	if vp, err := s.planHLSRung(context.Background(), desc, []container.Track{track}, nil, src); err != nil || vp.rung() != rungRemux {
+	if vp, err := s.planHLSRung(context.Background(), desc, []memberSource{{Track: track}}, nil, src); err != nil || vp.rung() != rungRemux {
 		t.Errorf("the control: rung %s, err %v; want the remux", rungName(vp.rung()), err)
 	}
 }

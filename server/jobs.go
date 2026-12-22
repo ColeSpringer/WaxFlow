@@ -395,7 +395,7 @@ func (s *Server) validateMergeRequest(ctx context.Context, body jobRequest, req 
 	// whose members cannot be concatenated (one laid out for other speakers,
 	// say) fails here rather than after the caller has waited for the encode.
 	//
-	// A merge never blends, so the crossfade is 0 and this does not go through
+	// A merge never blends, so it has no crossfades and this does not go through
 	// timelineOptionsFor; the width still has to be resolved, because a mixed
 	// merge to a lossy row must be built at the width it delivers or every
 	// member's fold is the envelope's (see waxflow.ConcatOptions.Channels).
@@ -403,7 +403,7 @@ func (s *Server) validateMergeRequest(ctx context.Context, body jobRequest, req 
 	// validateJobRequest checked the output's shape before any member was
 	// measured.
 	opts := req.TranscodeOptions(0, s.profile)
-	copts, err := s.eng.ConcatOptionsFor(tracks, 0, opts)
+	copts, err := s.eng.ConcatOptionsFor(tracks, nil, opts)
 	if err != nil {
 		return nil, err
 	}

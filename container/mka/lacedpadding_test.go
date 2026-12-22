@@ -10,13 +10,11 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"math"
 	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
-	"github.com/colespringer/waxflow/codec/vorbis"
 	"github.com/colespringer/waxflow/container"
 )
 
@@ -468,48 +466,19 @@ func comparePackets(t *testing.T, got, want []byte) {
 	}
 }
 
-// vorbisMKA encodes a tone with the real Vorbis encoder and muxes it through
-// this package's muxer to a plain writer, with pad applied as Packet.Padding
-// on the packet it names (none when empty).
+// vorbisMKA muxes a second of vorbisPackets through this package's muxer to a
+// plain writer, with pad applied as Packet.Padding on the packet it names
+// (none when empty).
 func vorbisMKA(t *testing.T, pads map[int]int64) []byte {
 	t.Helper()
-	f := audio.Format{Rate: 44100, Channels: 1, Layout: audio.DefaultLayout(1), Type: audio.Float, BitDepth: 32}
-	enc, err := vorbis.NewEncoder(f, &vorbis.EncoderOptions{Quality: 3})
-	if err != nil {
-		t.Fatalf("vorbis.NewEncoder: %v", err)
-	}
-	var packets [][]byte
-	emit := func(p codec.Packet) error {
-		packets = append(packets, append([]byte(nil), p.Data...))
-		return nil
-	}
-	const n = 44100
-	for off := 0; off < n; off += 2048 {
-		end := min(off+2048, n)
-		buf := audio.Get(f, end-off)
-		buf.N = end - off
-		ch := buf.ChanF(0)
-		for i := range ch {
-			x := float64(off+i) / 44100
-			ch[i] = float32(0.5*math.Sin(2*math.Pi*440*x) + 0.25*math.Sin(2*math.Pi*3000*x))
-		}
-		if err := enc.Encode(buf, emit); err != nil {
-			t.Fatalf("encode: %v", err)
-		}
-		audio.Put(buf)
-	}
-	tr, err := enc.Finish(emit)
-	if err != nil {
-		t.Fatalf("finish: %v", err)
-	}
+	track, packets, tr := vorbisPackets(t, 44100, 44100)
 	var out bytes.Buffer
 	m := NewMuxer(&out, nil)
-	track := container.Track{Codec: codec.Vorbis, CodecConfig: enc.CodecConfig(), Fmt: f, Samples: tr.Samples, Default: true}
 	if err := m.Begin([]container.Track{track}); err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
 	for i, p := range packets {
-		if err := m.WritePacket(container.Packet{Padding: pads[i], Packet: codec.Packet{Data: p, Sync: true}}); err != nil {
+		if err := m.WritePacket(container.Packet{Padding: pads[i], Packet: codec.Packet{Data: p.Data, Sync: true}}); err != nil {
 			t.Fatalf("WritePacket %d: %v", i, err)
 		}
 	}
