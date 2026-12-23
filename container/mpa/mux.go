@@ -17,7 +17,7 @@ var _ container.Muxer = (*Muxer)(nil)
 // MuxerVersion is this muxer's term in the cache key. Bump it for a
 // change to what gets written around unchanged encoded packets, which no
 // encoder or DSP version can notice.
-const MuxerVersion = "mpa-mux-6"
+const MuxerVersion = "mpa-mux-7"
 
 // Muxer writes one MP3 track as a bare Layer III elementary stream led by a
 // Xing/Info metadata frame with a LAME-format gapless extension. NeedsSeek
@@ -30,7 +30,8 @@ const MuxerVersion = "mpa-mux-6"
 // streams carry "Xing" with the frame count, stream byte count, and the
 // 100-point TOC: the streaming form writes a linear TOC (the neutral guess a
 // player would make anyway), and a seekable destination back-patches the
-// measured one at End alongside the exact gapless trailer.
+// measured one at End alongside the exact gapless trailer. A copy is of either
+// kind by the frames written, and "Xing" until they are, since no source says.
 //
 // The metadata frame is a self-contained silent frame; the encoder's first
 // audio frame references no reservoir before itself, so prepending it never
@@ -44,6 +45,7 @@ type Muxer struct {
 	opts  MuxerOptions
 
 	samples int64 // engine's projected input sample count, -1 unknown
+	padding int64 // a copy's end trim, as its source states it
 	rate    int
 	off     int64 // bytes written
 	id3Len  int64 // leading ID3v2 tag length; the MPEG stream starts here
@@ -59,6 +61,8 @@ type Muxer struct {
 	stride   int
 
 	audioFrames  int
+	firstRate    int    // the first audio frame's bit rate
+	varies       bool   // a later frame's is another
 	minKbps      int    // CBR rate, or the VBR minimum, for the LAME block
 	musicCRC     uint16 // running CRC-16/ARC over the audio frames
 	began, ended bool
@@ -86,8 +90,8 @@ type MuxerOptions struct {
 	// outright, which is silently wrong playback rather than a failure.
 	DecodedTrims bool
 	// VBR selects the "Xing" metadata form (frame count, byte count, and
-	// the 100-point TOC) for a variable-bit-rate stream; the default
-	// "Info" form marks constant rate.
+	// the 100-point TOC) for a variable-bit-rate encode; the default
+	// "Info" form marks constant rate. A copy's frames say which it is.
 	VBR bool
 	// Tags are written as a leading ID3v2.4 tag (the descriptive frames
 	// id3Text maps; other keys are skipped). The Xing byte counts and TOC
@@ -128,7 +132,7 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 	if t.Codec != codec.MP3 {
 		return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf("mp3: cannot mux codec %q", t.Codec))
 	}
-	m.samples = t.Samples
+	m.samples, m.padding = t.Samples, t.Padding
 	m.rate = t.Fmt.Rate
 	id3, err := buildID3(m.opts.Tags)
 	if err != nil {
@@ -162,19 +166,23 @@ func (m *Muxer) WritePacket(pkt container.Packet) error {
 			return waxerr.Wrap(waxerr.CodeInternal, "mp3: first packet header", err)
 		}
 		copy(m.hdr[:], pkt.Data[:mp3.HeaderLen])
-		m.h = h
+		m.h, m.firstRate = h, h.Bitrate
 		m.minKbps = h.Bitrate / 1000
-		if m.opts.VBR {
+		if fit := xingHeader(h); m.opts.VBR ||
+			m.opts.DecodedTrims && !m.statesNoTrims() && h.Bitrate > 0 && h.Size() < fit.Size() {
 			// A VBR first frame's rate is whatever its content picked;
 			// the metadata frame instead uses the smallest legal rate
 			// whose frame holds the whole Xing layout, LAME's approach
 			// (deterministic, so the End back-patch matches by length).
-			m.h = xingHeader(h)
+			// So does a copy's where the first frame is too small for it, as
+			// a VBR stream's silent start is, but for one with no extension:
+			// a reader holds its counts to the frame's own rate.
+			m.h = fit
 		}
 		delay, padding, frames := m.projectGapless()
 		// A nil frame (free format, or too small for even the Xing header)
 		// means no metadata frame; the audio frames stream on their own.
-		if info := m.buildInfoFrame(infoFields{delay: delay, padding: padding, frames: frames}); info != nil {
+		if info := m.buildInfoFrame(infoFields{delay: delay, padding: padding, frames: frames, vbr: m.opts.VBR || m.opts.DecodedTrims}); info != nil {
 			if err := m.write(info); err != nil {
 				return err
 			}
@@ -182,12 +190,13 @@ func (m *Muxer) WritePacket(pkt container.Packet) error {
 		}
 		m.wroteInfo = true
 	}
-	if m.opts.VBR {
+	if m.opts.VBR || m.opts.DecodedTrims {
 		// Frame 0's rate was read above, where the metadata frame's own
 		// header came from; the init clause of an if runs whatever the
 		// condition says, so the skip has to be outside it.
 		if m.audioFrames > 0 {
 			if h, err := mp3.ParseHeader(pkt.Data); err == nil && h.Bitrate > 0 {
+				m.varies = m.varies || h.Bitrate != m.firstRate
 				m.minKbps = min(m.minKbps, h.Bitrate/1000)
 			}
 		}
@@ -225,7 +234,8 @@ func (m *Muxer) End(trailer codec.Trailer) error {
 	// count, and measured seek table, then patch it in place where the
 	// MPEG stream starts (past any leading ID3v2 tag).
 	var toc []byte
-	if m.opts.VBR {
+	vbr := m.opts.VBR || m.opts.DecodedTrims && m.varies
+	if vbr {
 		toc = m.measureTOC()
 	}
 	stream := m.off - m.id3Len
@@ -237,6 +247,7 @@ func (m *Muxer) End(trailer codec.Trailer) error {
 		bytes:    stream,
 		musicLen: stream,
 		musicCRC: m.musicCRC,
+		vbr:      vbr,
 	})
 	if info == nil || len(info) != m.infoLen {
 		return nil // unbuildable now (should not happen); leave the projection
@@ -270,15 +281,21 @@ func (m *Muxer) measureTOC() []byte {
 }
 
 // projectGapless computes the metadata frame's gapless fields from the
-// engine's projected length before the exact trailer is known. An unknown
-// length yields delay-only trims (padding cannot be projected).
+// engine's projected length before the exact trailer is known: the frames this
+// tree's encoder makes of it, or on a copy those its source holds, its audio and
+// both its trims. An unknown length yields delay-only trims (padding cannot be
+// projected).
 func (m *Muxer) projectGapless() (delay, padding, frames int) {
 	delay = m.opts.Delay
 	if m.samples < 0 {
 		return delay, 0, 0
 	}
+	spf := int64(m.h.SamplesPerFrame())
 	frames = mp3.FramesFor(m.samples, m.rate)
-	total := int64(frames) * int64(m.h.SamplesPerFrame())
+	if m.opts.DecodedTrims {
+		frames = int((int64(delay) + m.samples + m.padding + spf - 1) / spf)
+	}
+	total := int64(frames) * spf
 	if p := total - m.samples - int64(delay); p > 0 {
 		padding = int(p)
 	}
@@ -426,6 +443,7 @@ type infoFields struct {
 	bytes          int64  // Xing byte count: the whole MPEG stream, 0 unknown
 	musicLen       int64  // LAME music length: the whole MPEG stream, like bytes, 0 unknown
 	musicCRC       uint16
+	vbr            bool // the "Xing" form
 }
 
 // tagTrims converts the caller's trims into the LAME tag's own fields. See
@@ -535,7 +553,7 @@ func (m *Muxer) buildInfoFrame(f infoFields) []byte {
 	frame[1] |= 1 // protection bit set = no CRC-16
 
 	magic := "Info"
-	if m.opts.VBR {
+	if f.vbr {
 		magic = "Xing"
 	}
 	copy(frame[off:], magic)
@@ -571,9 +589,9 @@ func (m *Muxer) buildInfoFrame(f infoFields) []byte {
 	b := frame[p : p+lame]
 	copy(b, encoderTag)
 	// Info tag revision 0 in the high nibble, VBR method in the low: 1 is
-	// CBR, and a VBR encode states 0 (unknown) rather than claim one of
+	// CBR, and any other stream states 0 (unknown) rather than claim one of
 	// LAME's numbered methods, which name its own rate control.
-	if !m.opts.VBR {
+	if !f.vbr {
 		b[9] = 1
 	}
 	// Bytes 10..19 stay zero: no lowpass, no ReplayGain, no encoding

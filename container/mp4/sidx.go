@@ -2,8 +2,6 @@ package mp4
 
 import (
 	"math/bits"
-
-	"github.com/colespringer/waxflow/container"
 )
 
 // A segment index (sidx) is the one place a fragmented movie routinely states
@@ -145,10 +143,11 @@ func addSat(a, b int64) int64 {
 // is ignored, and over a single segment it is that source's own length, which
 // is the right answer.
 //
-// A read failure ends the scan with no index, the way nextFragment's does:
-// nothing here is worth failing an open over, and the caller falls through to
-// the next tier. The one error it does return is the strict-mode escalation of
-// the truncation warning below, which is the open refusing as Strict asks.
+// A box chain that stops making sense ends the scan with no index, the way
+// nextFragment's does: nothing in one is worth failing an open over, and the
+// caller falls through to the next tier. A read that fails is the open's
+// (opened). The one error returned here is the strict-mode escalation of the
+// truncation warning below, which is the open refusing as Strict asks.
 func (d *Demuxer) readSidxAhead(sel *track) (sidxInfo, bool, error) {
 	var found sidxInfo
 	have := false
@@ -168,7 +167,7 @@ func (d *Demuxer) readSidxAhead(sel *track) (sidxInfo, bool, error) {
 		}
 		if b.typ == "sidx" && !have && b.payloadLen() <= maxSidxBytes {
 			buf := make([]byte, b.payloadLen())
-			if err := container.ReadFull(d.src, buf, b.payloadOff()); err != nil {
+			if d.read(buf, b.payloadOff(), "sidx") != nil {
 				break
 			}
 			if s, err := parseSidx(buf); err == nil && (sel.id <= 0 || s.referenceID == uint32(sel.id)) {

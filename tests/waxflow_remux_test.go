@@ -194,6 +194,42 @@ func TestMP3InWAVRemuxesToMP3(t *testing.T) {
 	}
 }
 
+// TestAnMP3CopyCountsItsFrames: a copy streamed where its header cannot be gone
+// back to counts the frames its source holds, whoever encoded them and wherever
+// it was cut short, so the copy reads back whole with nothing to report.
+func TestAnMP3CopyCountsItsFrames(t *testing.T) {
+	e := waxflow.New()
+	for _, name := range []string{"sine-cbr128.mp3", "sine-vbr.mp3", "sine-22050-vbr.mp3", "noise-cbr320.mp3", "sine-mono-cbr64.mp3"} {
+		whole, err := os.ReadFile(filepath.Join("..", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, raw := range map[string][]byte{name: whole, name + " cut short": whole[:len(whole)/2]} {
+			src, err := e.OpenStream(container.BytesSource(raw), "mp3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := waxflow.MeasureLength(t.Context(), src)
+			src.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if _, err := e.Remux(t.Context(), container.BytesSource(raw), "mp3", &out, waxflow.TranscodeOptions{Format: "mp3"}); err != nil {
+				t.Fatal(err)
+			}
+			info, err := e.Probe(t.Context(), container.BytesSource(out.Bytes()), "mp3", &waxflow.ProbeOptions{Strict: true})
+			if err != nil {
+				t.Errorf("%s: the copy does not read back clean: %v", what, err)
+				continue
+			}
+			if got := info.Default().Samples; got != want.Samples || len(info.Notes) != 0 {
+				t.Errorf("%s: the copy states %d samples, want its source's %d; notes %v", what, got, want.Samples, info.Notes)
+			}
+		}
+	}
+}
+
 // TestRemuxGaplessRoundTrip is the remux rung's gapless gate. Remux deliberately
 // bypasses format.Media's trimming: the packets carry the full untrimmed audio
 // and the trim is re-signalled through the synthesized codec.Trailer instead. So

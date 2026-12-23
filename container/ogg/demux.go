@@ -123,6 +123,7 @@ type Demuxer struct {
 	// headerPackets is the count of header packets after the identification
 	// packet, or 0 in detect mode (find audio by the mapping's isAudio).
 	headerPackets int
+	tagged        bool // a comment header holds tags (holdsTags)
 
 	firstData int64 // offset of the page where the first audio packet begins
 	// lostAt and lastPage are the damage count and the page offset when the last packet
@@ -708,6 +709,7 @@ func (d *Demuxer) parse() error {
 			if err := d.mapping.parseHeader(pkt); err != nil {
 				return err
 			}
+			d.tagged = d.tagged || holdsTags(pkt)
 			audioDamage, audioFrom = d.log.DamageCount(), d.page.off+d.page.size
 			continue
 		}
@@ -916,7 +918,23 @@ func (d *Demuxer) parse() error {
 	if d.linking {
 		d.stated = -1 // a link's length is what a read of it delivers
 	}
-	return nil
+	return d.tailCut(t.end)
+}
+
+// tailCut warns of a page behind the last whole one, which ends at end: one
+// the end of the file cuts, or damage took. A read tells of it too where it
+// gets there, but a decode stops at the stream's exact length. Other bytes
+// there, as a tag's, are no damage.
+func (d *Demuxer) tailCut(end int64) error {
+	n := min(d.totalSize-end, 4)
+	if end == 0 || n == 0 {
+		return nil
+	}
+	b, err := d.win.need(end, end+n, end, "ogg: reading page header")
+	if err != nil || string(b) != "OggS"[:n] {
+		return err
+	}
+	return d.warn(end, "damaged page, resyncing")
 }
 
 // firstPage reads where the stream starts off the page the first audio packet
@@ -1168,6 +1186,33 @@ func (d *Demuxer) TruncatedSamples(int) int64 {
 }
 
 func (d *Demuxer) truncatedBy(samples int64) { d.truncated = samples }
+
+// UnplayedBytes implements container.Unplayed.
+func (d *Demuxer) UnplayedBytes() int64 {
+	if d.chain == nil {
+		return 0
+	}
+	return d.chain.unplayed
+}
+
+// JoinedTagCount implements container.JoinedTags: the links with tags behind
+// the first that plays.
+func (d *Demuxer) JoinedTagCount() int {
+	if d.chain == nil {
+		return 0
+	}
+	n, playing := 0, false
+	for _, l := range d.chain.links {
+		if l.empty {
+			continue
+		}
+		if playing && l.tagged {
+			n++
+		}
+		playing = true
+	}
+	return n
+}
 
 // ReadPacket yields one codec packet. Packet data is reused across calls.
 func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
@@ -1930,6 +1975,8 @@ type tail struct {
 	// first lies behind the second, so another stream begins behind it.
 	foreignAt, oursAt int64
 	chained           bool
+	// end is where the last whole page ends, 0 where none was read.
+	end int64
 }
 
 // see takes in p, a page of the tail, for whether a stream begins behind
@@ -1964,6 +2011,7 @@ func (d *Demuxer) readTail() (tail, error) {
 			since bool
 		)
 		err := d.walkPages(from, d.totalSize, func(at int64, p *page, resynced bool) bool {
+			t.end = at + p.size
 			if resynced {
 				open, since = false, true // whatever was in progress is lost
 			}

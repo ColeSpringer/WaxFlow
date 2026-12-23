@@ -5,6 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strings"
+	"unicode/utf16"
+
+	"github.com/colespringer/waxflow/internal/filestamp"
 )
 
 // Source is what Walk reads: a container.Source, named here so this package
@@ -51,6 +55,12 @@ type Tag struct {
 	// the frames cannot be stepped over unread: a whole-tag unsynchronised or
 	// compressed v2.2 or v2.3 tag, or a version outside 2 to 4.
 	Readings []Reading
+	// Says is what the frames say of the recording: its title, album and track
+	// number, as far as they state them, under canonical uppercase keys. It is
+	// empty where they say something else of it, as frames that cannot be
+	// stepped over may, and nil where they say nothing (silent): an encoder
+	// leaves a stamp or two in a file it was given no tags for.
+	Says map[string][]string
 }
 
 // ContentEnd is where the tag's frames and padding end by the shortest of
@@ -125,6 +135,7 @@ func Walk(src Source, off, bound int64, stop func(b []byte) bool) (t Tag, ok boo
 	t = Tag{Off: off, Declared: off + Size(h), Body: off + HeaderLen, Major: h[3]}
 	major, flags := h[3], h[5]
 	if major < 2 || major > 4 || major == 2 && flags&flagCompress != 0 || major != 4 && flags&flagUnsync != 0 {
+		t.Says = map[string][]string{}
 		return t, true, nil
 	}
 	bound = min(bound, t.Declared, w.size)
@@ -153,6 +164,7 @@ func Walk(src Source, off, bound int64, stop func(b []byte) bool) (t Tag, ok boo
 		}
 		t.Readings = append(t.Readings, plain)
 	}
+	t.Says = w.says
 	return t, true, nil
 }
 
@@ -165,6 +177,8 @@ type walker struct {
 	buf   []byte
 	base  int64 // where buf sits in src
 	read  int64 // bytes read so far
+	// says is Tag.Says of the frames stepped over so far.
+	says map[string][]string
 	// padding is what is left of the budget shared for reading on into
 	// padding, nil for none.
 	padding *int64
@@ -243,6 +257,10 @@ func (w *walker) walk(pos, frames, bound int64, major byte, plain, footer bool) 
 		}
 		if size > frames-pos-hdr {
 			break
+		}
+		if size > 1 {
+			held := int64(len(b))
+			w.say(string(b[:idLen]), b[min(hdr, held):min(hdr+size, held)], major == 2 || b[9] == 0)
 		}
 		r.Final, pos = pos, pos+hdr+size
 	}
@@ -343,6 +361,74 @@ func (w *walker) zeros(pos, to, want int64, budget *int64) (int64, bool, error) 
 		}
 	}
 	return pos, false, nil
+}
+
+// say takes a frame, its ID id and body opening with what b holds, into says.
+// plain says that no flag of it changes how the body is stored.
+func (w *walker) say(id string, b []byte, plain bool) {
+	if silent(id, b) {
+		return
+	}
+	if w.says == nil {
+		w.says = map[string][]string{}
+	}
+	if key := namingFrames[id]; key != "" && plain && w.says[key] == nil {
+		for v := range strings.SplitSeq(frameText(b), "\x00") {
+			if v = strings.TrimRight(strings.TrimPrefix(v, "\ufeff"), " "); v != "" {
+				w.says[key] = append(w.says[key], v)
+			}
+		}
+	}
+}
+
+// namingFrames are the frames one recording is told from another by, v2.2's
+// among them.
+var namingFrames = map[string]string{
+	"TIT2": "TITLE", "TALB": "ALBUM", "TRCK": "TRACKNUMBER",
+	"TT2": "TITLE", "TAL": "ALBUM", "TRK": "TRACKNUMBER",
+}
+
+// silent reports whether a frame says nothing of the recording
+// (filestamp.Speaks): the encoder, the length, a level, a TXXX frame named for
+// one of these, or a program's private data, as the timestamp of an HLS
+// stream's audio segment.
+func silent(id string, b []byte) bool {
+	switch id {
+	case "TSSE", "TSS", "TLEN", "TLE", "PRIV", "RVA2", "RVAD", "RVA":
+		return true
+	case "TXXX", "TXX":
+		name, _, _ := strings.Cut(frameText(b[:min(len(b), 256)]), "\x00") // longer is none of them
+		return !filestamp.Speaks(strings.ToUpper(strings.TrimPrefix(name, "\ufeff")))
+	}
+	return false
+}
+
+// frameText is what a text frame's body b says, a NUL between two values and
+// any byte order mark left in: Latin-1, UTF-16 or UTF-8, as its first byte says.
+func frameText(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	enc, b := b[0], b[1:]
+	switch enc {
+	case 0:
+		r := make([]rune, len(b))
+		for i, c := range b {
+			r[i] = rune(c)
+		}
+		return string(r)
+	case 1, 2:
+		order := binary.ByteOrder(binary.BigEndian)
+		if len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE {
+			order = binary.LittleEndian
+		}
+		u := make([]uint16, len(b)/2)
+		for i := range u {
+			u[i] = order.Uint16(b[2*i:])
+		}
+		return string(utf16.Decode(u))
+	}
+	return string(b)
 }
 
 // frameSize reads the size of the frame header b of a tag of major: 24 bits

@@ -215,7 +215,7 @@ func (d *Demuxer) indexHoldsDelay(t *track, s sidxInfo) bool {
 		return false
 	}
 	buf := make([]byte, b.payloadLen())
-	if container.ReadFull(d.src, buf, b.payloadOff()) != nil {
+	if d.read(buf, b.payloadOff(), "moof") != nil {
 		return false
 	}
 	var fi fragInfo
@@ -294,12 +294,10 @@ func NewFragmentedDemuxer(init []byte, media container.Source) (*Demuxer, error)
 	// if the moov omitted mvex, since the media source is fragments.
 	d.fragmented = true
 	d.bareSegments = true
-	if err := d.selectAudio(tracks); err != nil {
-		return nil, err
-	}
+	err = d.selectAudio(tracks)
 	// Fragments begin at the top of the media source.
 	d.fragOff = 0
-	return d, nil
+	return d.opened(err)
 }
 
 // findInitMoov extracts the moov payload from an init segment held in memory.
@@ -461,7 +459,7 @@ func (d *Demuxer) loadFragment(moof box) error {
 		return d.chainStops(moof.off, "moof of %d bytes exceeds the %d cap", moof.payloadLen(), int64(maxMoofBytes))
 	}
 	buf := make([]byte, moof.payloadLen())
-	if err := container.ReadFull(d.src, buf, moof.payloadOff()); err != nil {
+	if err := d.read(buf, moof.payloadOff(), "moof"); err != nil {
 		return err
 	}
 	var fi fragInfo
@@ -1016,7 +1014,7 @@ func (d *Demuxer) scanForward(ctx context.Context, from fragEntry, sample int64)
 				scratch = make([]byte, b.payloadLen())
 			}
 			buf := scratch[:b.payloadLen()]
-			if err := container.ReadFull(d.src, buf, b.payloadOff()); err != nil {
+			if err := d.read(buf, b.payloadOff(), "moof"); err != nil {
 				return landed, err
 			}
 			if err := parseFragment(&fi, buf, d.trexes, d.sel.id, b.off); err != nil {

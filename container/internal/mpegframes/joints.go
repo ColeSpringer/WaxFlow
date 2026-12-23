@@ -15,9 +15,10 @@ import (
 // trim rides on the frames it covers (container.Packet.Skip and Padding), and
 // the packet timeline leaves them out.
 //
-// The walk tells the streams apart as it indexes them. A join the head's byte
+// The walk tells the streams apart as it indexes them. A join the head's
 // counts name (joined) opens a stream wherever the walk meets it; where the
-// head states no total, a metadata frame anywhere in the run opens one too.
+// head states no total, a metadata frame anywhere in the run opens one too, and
+// so does the frame behind the last one a metadata frame vouches for.
 // Where it states one, the count bounds the run, and what lies past it is no
 // stream of the track.
 
@@ -43,6 +44,9 @@ type joinedStream struct {
 	// front and back are the trims its metadata frame states, as samples a
 	// decode drops, and counted the frames it counts, 0 for none.
 	front, back, counted int64
+	// ends is the index of the frame behind its last, by a count its metadata
+	// frame vouches for and where no join is named behind it, 0 for none.
+	ends int64
 }
 
 // chainJoin is a join the head's byte counts name: where the joined stream's
@@ -129,45 +133,51 @@ func boolInt(b bool) int64 {
 }
 
 // openStream records the stream frame k, at off, opens, if it opens one: a
-// join the head named, or a metadata frame where the head states no total.
-// frame reads the frame's bytes, size of them. It is called as each frame
-// enters the index, in order.
+// join the head named, or where the head states no total a metadata frame, or
+// any frame behind a stream whose frames are counted out. frame reads the
+// frame's bytes, size of them. It is called as each frame enters the index, in
+// order, and reports whether the frame opens a stream.
 //
 // A named join opens at the first frame at or past where it begins. Where
 // damage took its metadata frame the stream still opens, with that frame's
 // trims, at the frame the walk found next, so the length the head stated
 // still holds the frames the walk keeps.
-func (w *Walker) openStream(k, off int64, h mp3.Header, size int64, frame func(off int64, n int) []byte) {
+func (w *Walker) openStream(k, off int64, h mp3.Header, size int64, frame func(off int64, n int) []byte) bool {
 	if w.streams == nil {
-		return
+		return false
 	}
-	s, ok := joinedStream{at: k}, false
+	s, ok, vouched := joinedStream{at: k}, false, false
 	for w.joins < len(w.chain) && w.chain[w.joins].off <= off {
 		c := w.chain[w.joins]
 		w.joins++
 		s.head, ok = c.head && c.off == off, true
 		s.front, s.back = decodedTrims(c.info)
-		s.counted = c.counted
+		s.counted, vouched = c.counted, c.info.Vouched && w.joins == len(w.chain)
 	}
 	if !ok && w.open {
-		var t VBRInfo
-		if t, ok = parseVBRTag(h, frame(off, int(size)), true); ok {
-			s.head = true
+		if t, meta := parseVBRTag(h, frame(off, int(size)), true); meta {
+			s.head, ok = true, true
 			s.front, s.back = decodedTrims(t)
-			s.counted = t.Frames
+			s.counted, vouched = t.Frames, t.Vouched
+		} else {
+			ok = k > 0 && k == w.streams[len(w.streams)-1].ends
 		}
 	}
 	if !ok {
-		return
+		return false
+	}
+	if vouched && s.counted > 0 {
+		s.ends = k + boolInt(s.head) + s.counted
 	}
 	if len(w.streams) == maxStreams {
 		if !w.capped {
 			w.capped = true
 			w.note(off, "more than %d streams joined end to end; the rest read as frames of the last", maxStreams)
 		}
-		return
+		return true
 	}
 	w.streams = append(w.streams, s)
+	return true
 }
 
 // trimless reports whether no frame of the run can carry a trim: a wrapped

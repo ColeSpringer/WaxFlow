@@ -291,8 +291,8 @@ func TestMP3BackoffCoversTheReservoir(t *testing.T) {
 
 // TwoTrackMP3 rebuilds testdata/mp3.mka with one MP3 frame a cluster, each
 // cluster also holding a 3000-byte block of track 2, the shape of an .mkv
-// whose video shares the clusters. The Segment states no size, so the stale
-// Cues are not taken, and the end trim is dropped with its BlockGroup.
+// whose video shares the clusters. The header is mp3.mka's with the Segment's
+// size unstated, and the end trim is dropped with its BlockGroup.
 func TwoTrackMP3(t testing.TB) []byte {
 	t.Helper()
 	src := fixture(t, "mp3.mka")

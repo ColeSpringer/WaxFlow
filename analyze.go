@@ -155,6 +155,10 @@ type AnalyzeResult struct {
 	// source, a header that states no length, and a window (Slice) that
 	// stops short of the source's end.
 	TruncatedSamples int64
+	// UnplayedBytes counts what the source goes on for in a stream that does
+	// not play (format.Info.Unplayed), so is not measured. A group's is its
+	// members' total.
+	UnplayedBytes int64
 }
 
 // LossNote returns the one warning line LostSamples and TruncatedSamples
@@ -165,6 +169,15 @@ func (r *AnalyzeResult) LossNote() string {
 		return ""
 	}
 	return lossNote(r.LostSamples, r.TruncatedSamples, r.Format.Rate)
+}
+
+// UnplayedNote returns the line UnplayedBytes warrants, or "" for none, worded
+// as TranscodeResult.UnplayedNote words it.
+func (r *AnalyzeResult) UnplayedNote() string {
+	if r == nil {
+		return ""
+	}
+	return unplayedNote(r.UnplayedBytes)
 }
 
 // Analyze decodes src end to end and measures its loudness: integrated
@@ -332,6 +345,7 @@ func (e *Engine) analyzeMedia(ctx context.Context, med format.Media, opts Analyz
 	}
 	res.LostSamples = found.Lost - lostBefore
 	res.TruncatedSamples = found.Truncated
+	res.UnplayedBytes = found.Unplayed
 	if det != nil {
 		det.Flush()
 		spans := make([]SilenceSpan, len(det.Spans()))
@@ -433,7 +447,7 @@ func (e *Engine) AnalyzeGroup(ctx context.Context, members []GroupMember, opts A
 	}
 	out := &AnalyzeGroupResult{Members: make([]AnalyzeResult, 0, len(members))}
 	var group loudness.Group
-	var base, lost, truncated int64
+	var base, lost, truncated, unplayed int64
 	for i, m := range members {
 		mo := opts
 		mo.Channels = m.Channels
@@ -454,11 +468,13 @@ func (e *Engine) AnalyzeGroup(ctx context.Context, members []GroupMember, opts A
 		base += res.Samples
 		lost += res.LostSamples
 		truncated = satmath.Add(truncated, res.TruncatedSamples)
+		unplayed = satmath.Add(unplayed, res.UnplayedBytes)
 	}
 	out.Group = AnalyzeResult{
 		Samples:          base,
 		LostSamples:      lost,
 		TruncatedSamples: truncated,
+		UnplayedBytes:    unplayed,
 		IntegratedLUFS:   group.Integrated(),
 		LoudnessRange:    group.Range(),
 		TruePeakDB:       group.TruePeak(),

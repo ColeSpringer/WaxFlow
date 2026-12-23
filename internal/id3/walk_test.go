@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -56,6 +57,43 @@ func text(major byte, id, s string) []byte {
 func tag(major, flags byte, over int, body ...[]byte) []byte {
 	b := slices.Concat(body...)
 	return slices.Concat([]byte{'I', 'D', '3', major, 0, flags}, syncsafeOf(len(b)+over), b)
+}
+
+// TestWalkReadsWhatTheFramesSay: a title, an album and a track number come out of
+// a tag in every encoding taggers write them in, and frames that name nothing
+// leave them out or, where none says anything of a recording, nothing at all.
+func TestWalkReadsWhatTheFramesSay(t *testing.T) {
+	type says = map[string][]string
+	flagged := text(4, "TIT2", "a")
+	flagged[9] = 0x08 // compressed
+	for _, tc := range []struct {
+		name string
+		tag  []byte
+		want says
+	}{
+		{"mutagen, UTF-16", []byte("ID3\x03\x00\x00\x00\x00\x00FTIT2\x00\x00\x00\x13\x00\x00\x01\xff\xfe\x13\x04;\x040\x042\x040\x04 \x001\x00\x00\x00TRCK\x00\x00\x00\x06\x00\x00\x001/12\x00TALB\x00\x00\x00\x0f\x00\x00\x01\xff\xfe\x1a\x04=\x048\x043\x040\x04\x00\x00"),
+			says{"TITLE": {"Глава 1"}, "ALBUM": {"Книга"}, "TRACKNUMBER": {"1/12"}}},
+		{"mutagen, UTF-8, two titles", []byte("ID3\x04\x00\x00\x00\x00\x00PTIT2\x00\x00\x00\"\x00\x00\x03\xd0\x93\xd0\xbb\xd0\xb0\xd0\xb2\xd0\xb0 1\x00\xd0\x92\xd1\x82\xd0\xbe\xd1\x80\xd0\xbe\xd0\xb5 \xd0\xb8\xd0\xbc\xd1\x8f\x00TRCK\x00\x00\x00\x03\x00\x00\x001\x00TALB\x00\x00\x00\x0d\x00\x00\x03\xd0\x9a\xd0\xbd\xd0\xb8\xd0\xb3\xd0\xb0 \x00"),
+			says{"TITLE": {"Глава 1", "Второе имя"}, "ALBUM": {"Книга"}, "TRACKNUMBER": {"1"}}},
+		{"mutagen, UTF-16 with no mark", []byte("ID3\x04\x00\x00\x00\x00\x00\x1bTIT2\x00\x00\x00\x11\x00\x00\x02\x04\x13\x04;\x040\x042\x040\x00 \x001\x00\x00"),
+			says{"TITLE": {"Глава 1"}}},
+		{"kid3, no NUL behind", []byte("ID3\x03\x00\x00\x00\x00\x002TIT2\x00\x00\x00\x11\x00\x00\x01\xff\xfe\x13\x04;\x040\x042\x040\x04 \x001\x00TALB\x00\x00\x00\x0d\x00\x00\x01\xff\xfe\x1a\x04=\x048\x043\x040\x04"),
+			says{"TITLE": {"Глава 1"}, "ALBUM": {"Книга"}}},
+		{"Latin-1", tag(3, 0, 0, text(3, "TIT2", "\xc9t\xe9"), text(3, "TPE1", "Someone")), says{"TITLE": {"Été"}}},
+		{"v2.2", tag(2, 0, 0, text(2, "TT2", "a"), text(2, "TAL", "b"), text(2, "TRK", "3")), says{"TITLE": {"a"}, "ALBUM": {"b"}, "TRACKNUMBER": {"3"}}},
+		{"the first of two titles", tag(3, 0, 0, text(3, "TIT2", "a"), text(3, "TIT2", "b")), says{"TITLE": {"a"}}},
+		{"a compressed frame", tag(4, 0, 0, flagged, text(4, "TALB", "b")), says{"ALBUM": {"b"}}},
+		{"an artist alone", tag(3, 0, 0, text(3, "TPE1", "Someone")), says{}},
+		{"frames that cannot be stepped over", tag(3, 0x80, 0, text(3, "TIT2", "a")), says{}},
+		{"an empty title", tag(3, 0, 0, text(3, "TIT2", "")), nil},
+		{"an encoder and a level", tag(3, 0, 0, text(3, "TSSE", "LAME"), text(3, "TXXX", "replaygain_track_gain\x00-3 dB")), nil},
+		{"no frame", tag(3, 0, 0, make([]byte, 40)), nil},
+	} {
+		got, ok, err := Walk(&mem{b: tc.tag}, 0, int64(len(tc.tag)), nil)
+		if err != nil || !ok || !reflect.DeepEqual(got.Says, tc.want) {
+			t.Errorf("%s: says %q (%v, %v), want %q", tc.name, got.Says, ok, err, tc.want)
+		}
+	}
 }
 
 func TestWalkReadsWhereTheFramesAndPaddingEnd(t *testing.T) {

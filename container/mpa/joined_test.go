@@ -1,6 +1,7 @@
 package mpa_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,9 +11,11 @@ import (
 	"testing"
 
 	"github.com/colespringer/waxflow/audio"
+	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/apev2"
+	"github.com/colespringer/waxflow/container/mpa"
 	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -73,6 +76,17 @@ func apeTag(t *testing.T) []byte {
 	return b
 }
 
+// gainTag is the APEv2 tag mp3gain 1.6.2 left behind a file it levelled.
+const gainTag = "APETAGEX\xd0\x07\x00\x00\xae\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\xa0\x00\x00\x00\x00\x00\x00\x00\x00" +
+	"\x07\x00\x00\x00\x00\x00\x00\x00MP3GAIN_MINMAX\x00169,220" +
+	"\x0b\x00\x00\x00\x00\x00\x00\x00MP3GAIN_UNDO\x00-010,-010,N" +
+	"\x0c\x00\x00\x00\x00\x00\x00\x00REPLAYGAIN_TRACK_GAIN\x00+0.140000 dB" +
+	"\x08\x00\x00\x00\x00\x00\x00\x00REPLAYGAIN_TRACK_PEAK\x000.621267" +
+	"APETAGEX\xd0\x07\x00\x00\xae\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x00\x00\x00\x00\x00"
+
+// quotesTag opens the ID3v1 tag id3v2 0.1.12 wrote for "Café Zoë – “Live”".
+const quotesTag = "TAGCafi Zok \x13 \x1cLive\x1d"
+
 // TestJoinedFilesPlayThrough: two files with metadata frames, one after the
 // other, play each as it plays alone. The first header's counts end where the
 // second file begins, so the length is both streams' own, each trimmed by its
@@ -108,6 +122,14 @@ func TestJoinedFilesPlayThrough(t *testing.T) {
 			// The first file ends with an ID3v1 tag, the second opens with
 			// an ID3v2 one, as files joined with cat do.
 			{"an ID3v1 tag and a tag between", slices.Concat(raw, id3v1Tag(), titleTag(nil, 0), raw), 1},
+			// id3lib keeps the low bits of a character past Latin-1, control
+			// bytes among them, and a year is whatever its user typed.
+			{"id3v2's tag for a dash and curly quotes", slices.Concat(raw, []byte(quotesTag), make([]byte, 128-len(quotesTag)), titleTag(nil, 0), raw), 1},
+			{"id3v2's tag for a title in Cyrillic, alone", slices.Concat(raw, []byte("TAG\x13;020 1"), make([]byte, 118), raw), 1},
+			{"an ID3v1 tag of about a year", slices.Concat(raw, []byte("TAGtitle"), make([]byte, 85), []byte("c. 1"), make([]byte, 31), raw), 1},
+			// Files mp3gain levelled before they were joined.
+			{"mp3gain's tag between", slices.Concat(raw, []byte(gainTag), raw), 1},
+			{"mp3gain's tag in front of those", slices.Concat(raw, []byte(gainTag), id3v1Tag(), titleTag(nil, 0), raw), 1},
 		} {
 			t.Run(name+" "+tc.name, func(t *testing.T) {
 				d, err := mpaOpen(tc.raw, false)
@@ -147,6 +169,166 @@ func TestJoinedFilesPlayThrough(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// piped is raw's packets as this tree's muxer writes them where it cannot seek
+// back, a stream the daemon sends: its metadata frame counts frames, no bytes.
+func piped(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	d, err := mpaOpen(raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Walk(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	track := d.Tracks()[0]
+	m := mpa.NewMuxer(&out, &mpa.MuxerOptions{Delay: int(track.Delay), DecodedTrims: true})
+	if err := m.Begin([]container.Track{track}); err != nil {
+		t.Fatal(err)
+	}
+	var pkt container.Packet
+	for {
+		if err := d.ReadPacket(&pkt); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.WritePacket(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.End(codec.Trailer{Samples: track.Samples, Delay: track.Delay, Padding: track.Padding}); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// behind is what bare, frames with no metadata frame, plays behind the file
+// first, whose decoder state it opens on: the end of the two files' audio frames
+// read as the one stream they are without first's metadata frame.
+func behind(t *testing.T, first, bare []byte) []float32 {
+	t.Helper()
+	offs := frameOffsets(t, first)
+	return decodeFrom(t, slices.Concat(first[offs[1]:], bare), 0)[(len(offs)-1)*1152:]
+}
+
+// TestJoinedStreamsWithNoByteCountPlay: this tree's muxer states the frames of
+// a stream it cannot seek back in, as one the daemon sends, and no bytes. Such
+// files joined play each as it plays alone, whatever their bit rates: a stream
+// ends behind the frames it counts.
+func TestJoinedStreamsWithNoByteCountPlay(t *testing.T) {
+	sent, err := os.ReadFile(filepath.Join("testdata", "golden-44k-stereo-128.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := mp3Fixture(t, "sine-cbr128.mp3")
+	bare := counted[frameOffsets(t, counted)[1]:]
+	for name, raw := range map[string][]byte{
+		"encoded":                 sent,
+		"copied":                  piped(t, counted),
+		"copied at varying rates": piped(t, mp3Fixture(t, "sine-vbr.mp3")),
+	} {
+		alone := decodeFrom(t, raw, 0)
+		for _, tc := range []struct {
+			name string
+			raw  []byte
+			want []float32
+		}{
+			{"alone", raw, alone},
+			{"alone, tags behind", slices.Concat(raw, id3v1Tag()), alone},
+			{"end to end", slices.Concat(raw, raw, raw), slices.Concat(alone, alone, alone)},
+			{"tags between", slices.Concat(raw, id3v1Tag(), titleTag(nil, 0), raw), slices.Concat(alone, alone)},
+			{"a file that counts its bytes behind", slices.Concat(raw, counted, raw), slices.Concat(alone, decodeFrom(t, counted, 0), alone)},
+			{"a file with no header behind", slices.Concat(raw, bare), slices.Concat(alone, behind(t, raw, bare))},
+			{"two and a file with no header", slices.Concat(raw, raw, bare), slices.Concat(alone, alone, behind(t, raw, bare))},
+		} {
+			if got := decodeFrom(t, tc.raw, 0); !slices.Equal(got, tc.want) {
+				t.Errorf("%s, %s: a read gives %d samples, want each file's as it plays alone, %d", name, tc.name, len(got), len(tc.want))
+			}
+			track, ws, err := walked(t, tc.raw, true)
+			if err != nil || track.Samples != int64(len(tc.want)) || !track.SamplesExact {
+				t.Errorf("%s, %s: a strict walk settles %d samples (exact %v, %v), want %d; findings %v",
+					name, tc.name, track.Samples, track.SamplesExact, err, len(tc.want), ws)
+			}
+		}
+		// Alone, the open states the length without a walk.
+		d, err := mpaOpen(raw, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Tracks()[0].Samples; got != int64(len(alone)) {
+			t.Errorf("%s: the open of one states %d samples, want %d", name, got, len(alone))
+		}
+	}
+}
+
+// TestATaggedFileBetweenFilesWithNoHeader: where the first file states no
+// length, a file with a metadata frame still ends behind the frames it counts,
+// so its end trim comes off there and the file joined behind it plays whole.
+func TestATaggedFileBetweenFilesWithNoHeader(t *testing.T) {
+	tagged := mp3Fixture(t, "sine-cbr128.mp3")
+	bare := tagged[frameOffsets(t, tagged)[1]:]
+	want := slices.Concat(decodeFrom(t, bare, 0), decodeFrom(t, tagged, 0), behind(t, tagged, bare))
+	for name, raw := range map[string][]byte{
+		"end to end":   slices.Concat(bare, tagged, bare),
+		"tags between": slices.Concat(bare, id3v1Tag(), tagged, id3v1Tag(), titleTag(nil, 0), bare),
+	} {
+		if got := decodeFrom(t, raw, 0); !slices.Equal(got, want) {
+			t.Errorf("%s: a read gives %d samples, want each file's as it plays alone, %d", name, len(got), len(want))
+		}
+		at := int64(len(want) - 3000)
+		if !slices.Equal(decodeFrom(t, raw, at), want[at:]) {
+			t.Errorf("%s: a seek into the last file does not play it", name)
+		}
+	}
+}
+
+// TestWhatNoReaderKnowsBetweenJoinedFiles: a file joined behind bytes that are
+// no tag this tree passes plays on, though the first file's header counts no
+// more than its own frames: a metadata frame opens a stream whatever stands in
+// front of it. The bytes are damage. Frames with none behind such bytes are no
+// other file's, and the count ends the run as before.
+func TestWhatNoReaderKnowsBetweenJoinedFiles(t *testing.T) {
+	raw := mp3Fixture(t, "sine-cbr128.mp3")
+	alone := decodeFrom(t, raw, 0)
+	want := slices.Concat(alone, alone, alone)
+	for name, between := range map[string][]byte{
+		"a Lyrics3 block":           slices.Concat([]byte("LYRICSBEGININD0000210LYR00005hello000032LYRICS200"), id3v1Tag(), titleTag(nil, 0)),
+		"zeros":                     make([]byte, 700),
+		"a tag cut short":           []byte(gainTag)[:100],
+		"zeros longer than a frame": make([]byte, 40_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			joined := slices.Concat(raw, between, raw, between, raw)
+			d, err := mpaOpen(joined, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tr := d.Tracks()[0]; tr.Samples != int64(len(want)) {
+				t.Errorf("the open states %d samples, want the three files' %d", tr.Samples, len(want))
+			}
+			if got := decodeFrom(t, joined, 0); !slices.Equal(got, want) {
+				t.Errorf("a read gives %d samples, want the three files' %d, each as it plays alone", len(got), len(want))
+			}
+			if at := int64(len(alone)*2 + 5000); !slices.Equal(decodeFrom(t, joined, at), want[at:]) {
+				t.Errorf("a seek into the third file does not play it")
+			}
+			if err := d.Walk(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if n := d.DamageCount(); n != 2 {
+				t.Errorf("%d findings of damage, want one a joint: %v", n, d.Warnings())
+			}
+		})
+	}
+	// The same file's own last frames, behind bytes that are none.
+	bare := raw[len(raw)-3*418:]
+	joined := slices.Concat(raw, make([]byte, 700), bare)
+	if got := decodeFrom(t, joined, 0); !slices.Equal(got, alone) {
+		t.Errorf("frames with no header of their own behind the count: %d samples, want the count's %d", len(got), len(alone))
 	}
 }
 

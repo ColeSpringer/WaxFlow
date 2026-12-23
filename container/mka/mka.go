@@ -6,9 +6,10 @@
 // Seeking uses a frame-counted cluster index rather than the container's
 // Cues: a block timestamp is millisecond-granular and cannot name a sample
 // position, whereas format.Media's pre-roll needs the exact decoder-output
-// position of the cluster it restarts on. That same walk yields the exact
-// total gapless needs. Cues bound how far the walk runs rather than supplying
-// a position, so a wrong index can only make a landing earlier, never wrong.
+// position of the cluster it restarts on. A seek walks the clusters until it
+// has counted past its target, so the Cues, which are not read, have nothing to
+// add: they give the container's clock, which may start anywhere and jump. The
+// same walk, taken to the end, yields the exact total gapless needs.
 //
 // Gapless trims come from the track's CodecDelay (front) and DiscardPadding
 // (end), mapped onto Track.Delay/Padding so format.Media delivers the trimmed
@@ -48,8 +49,7 @@ import (
 // Hostile-input caps.
 const (
 	// maxHeaderElement bounds an in-memory master element (SeekHead, Info,
-	// Tracks, Cues). Cues for a day-long file are a few MiB (one entry per
-	// cluster); cover art does not live here, so this is generous.
+	// Tracks). Cover art does not live here, so this is generous.
 	maxHeaderElement = 64 << 20
 	// maxTracks bounds the track count parsed from one segment.
 	maxTracks = 1 << 10
@@ -80,14 +80,11 @@ const (
 	// still walks, but the record stops here and the track says so
 	// (MidTrimsComplete), which only a cut reads.
 	maxMidTrims = 1 << 12
-	// maxCuePoints bounds the Cues index on both sides. One entry per cluster
-	// clears days of audio. Past it both sides halve the index and double their
-	// stride, giving a coarse index of the whole file rather than a fine index
-	// of its front.
+	// maxCuePoints bounds the Cues index the muxer writes. One entry per
+	// cluster clears days of audio. Past it the muxer halves the index and
+	// doubles its stride, giving a coarse index of the whole file rather than a
+	// fine index of its front.
 	maxCuePoints = 1 << 16
-	// maxCuesElement bounds the Cues element read, tighter than the header cap
-	// because Cues is read on a live seek rather than at open.
-	maxCuesElement = 8 << 20
 )
 
 // Matroska element IDs, as they appear on the wire (the length-descriptor

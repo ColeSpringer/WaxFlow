@@ -10,7 +10,13 @@ var _ container.Indexer = (*Demuxer)(nil)
 
 // linkIdxMagic heads a chain's link table snapshot, which the page checksum
 // of the rest ends. Its digit moves when a link's stored numbers would.
-const linkIdxMagic = "WXOGGLNK3"
+const linkIdxMagic = "WXOGGLNK4"
+
+// The flags a link is stored with, link's own of the same names.
+const (
+	idxEmpty = 1 << iota
+	idxTagged
+)
 
 // Bounds on a restored link's numbers: no link's trims or count come near
 // them, and the sums over maxLinks links stay inside an int64.
@@ -54,6 +60,14 @@ func (d *Demuxer) IndexSnapshot() []byte {
 		for _, v := range []int64{l.delay, l.samples, l.front, l.back} {
 			buf = binary.AppendUvarint(buf, uint64(v))
 		}
+		var flags byte
+		if l.empty {
+			flags |= idxEmpty
+		}
+		if l.tagged {
+			flags |= idxTagged
+		}
+		buf = append(buf, flags)
 		at = l.end
 	}
 	if at != d.src.Size() {
@@ -119,9 +133,12 @@ func (d *Demuxer) RestoreIndex(blob []byte) bool {
 			}
 		}
 		delay, samples, front, back := int64(v[0]), int64(v[1]), int64(v[2]), int64(v[3])
-		if v[0] > maxIdxTrim || v[1] > maxIdxSamples || v[2] > v[0] || v[3] > maxIdxTrim {
+		if v[0] > maxIdxTrim || v[1] > maxIdxSamples || v[2] > v[0] || v[3] > maxIdxTrim ||
+			len(rest) == 0 || rest[0] > idxEmpty|idxTagged {
 			return false
 		}
+		empty, tagged := rest[0]&idxEmpty != 0, rest[0]&idxTagged != 0
+		rest = rest[1:]
 		if found, err := d.readPage(at, &p); err != nil || !found || p.flags&flagBOS == 0 || p.serial != serial {
 			return false
 		}
@@ -134,7 +151,7 @@ func (d *Demuxer) RestoreIndex(blob []byte) bool {
 		}
 		serials[serial] = at
 		end := at + int64(span)
-		links = append(links, link{start: at, end: end, base: base, delay: delay, samples: samples, front: front, back: back})
+		links = append(links, link{start: at, end: end, base: base, delay: delay, samples: samples, front: front, back: back, empty: empty, tagged: tagged})
 		at, base = end, base+samples
 	}
 	if at != d.src.Size() || len(rest) != 0 {

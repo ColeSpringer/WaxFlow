@@ -90,6 +90,11 @@ func (d *Demuxer) readHeader(off, end int64, clamp bool) (element, bool, error) 
 	}
 	var hdr [12]byte
 	n := min(int64(len(hdr)), end-off)
+	if d.w.Holds(off, int(n)) { // read along with the block in front of it
+		if b := d.w.Peek(off, int(n)); int64(len(b)) == n {
+			return d.parseHeader(b, off, end, clamp)
+		}
+	}
 	if err := container.ReadFull(d.src, hdr[:n], off); err != nil {
 		return element{}, false, waxerr.Wrap(waxerr.CodeSourceUnreadable, "mka: reading element header", err)
 	}

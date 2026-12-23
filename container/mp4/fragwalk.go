@@ -236,7 +236,7 @@ func (d *Demuxer) indexFragments(ctx context.Context) (raw int64, err error) {
 				scratch = make([]byte, b.payloadLen())
 			}
 			buf := scratch[:b.payloadLen()]
-			if err := container.ReadFull(d.src, buf, b.payloadOff()); err != nil {
+			if err := d.read(buf, b.payloadOff(), "moof"); err != nil {
 				return raw, err // unreadable, not ended
 			}
 			if err := parseFragment(&fi, buf, d.trexes, d.sel.id, b.off); err != nil {

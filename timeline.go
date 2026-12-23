@@ -314,8 +314,10 @@ type slice struct {
 
 // Info returns the span's description: Warnings and Notes refreshed live from
 // med, Tracks and Chapters rebased once. Lost is the fill the window's own
-// reads delivered. Truncated is the source's for a window that reaches its
-// end, and 0 for one that stops short of it.
+// reads delivered. Truncated and Unplayed are the source's for a window that
+// reaches its end, and 0 for one that stops short of it. JoinedTags, as Tags,
+// is the source's whatever the window holds of it, so a split reads the whole
+// count off any piece that comes to the end.
 func (s *slice) Info() *format.Info {
 	in := s.med.Info()
 	s.info.AdoptLive(in)
@@ -325,7 +327,7 @@ func (s *slice) Info() *format.Info {
 	}
 	if !s.reachesEnd(in) {
 		// A window that stops short of the end holds all it asked for.
-		s.info.Truncated = 0
+		s.info.Truncated, s.info.Unplayed = 0, 0
 	}
 	return s.info
 }
@@ -1197,6 +1199,8 @@ func Concat(members []ConcatSource, opts ConcatOptions) (format.Media, error) {
 		info:    &format.Info{Container: concatContainer, Tracks: []container.Track{concatSynthetic(env, total)}},
 
 		truncated: make([]int64, len(members)),
+		unplayed:  make([]int64, len(members)),
+		joined:    make([]int, len(members)),
 	}, nil
 }
 
@@ -1228,8 +1232,10 @@ type concat struct {
 	lost, lostBase int64
 	// truncated is each member's Truncated as its read last left it, on the
 	// envelope's timeline. It is a fact about the member's file, so a member
-	// reopened by a seek states it again, not twice.
-	truncated []int64
+	// reopened by a seek states it again, not twice. unplayed and joined are
+	// each member's Unplayed and JoinedTags, kept the same way.
+	truncated, unplayed []int64
+	joined              []int
 	// found and noted are the finished members' Warnings and Notes, each
 	// line prefixed with its member's index, folded in as a member closes;
 	// Info adds the open member's live lists behind them.
@@ -1261,7 +1267,7 @@ type concat struct {
 // read through, and a crossfade zone counts each member's own fill. A seek
 // counts nothing, which leaves out what a member's chain read ahead of the
 // landing and, in a zone, the outgoing member's fill in the rest of it.
-// Truncated sums the members'.
+// Truncated, Unplayed and JoinedTags sum the members'.
 func (c *concat) Info() *format.Info {
 	c.info.Warnings = append([]string(nil), c.found...)
 	c.info.Notes = append([]string(nil), c.noted...)
@@ -1273,11 +1279,13 @@ func (c *concat) Info() *format.Info {
 		c.info.Notes = appendMemberLines(c.info.Notes, c.cur, in.Notes)
 		c.info.Damage += in.Damage
 		c.info.Lost += c.memberLost(in)
-		c.memberTruncated(in)
+		c.memberFacts(in)
 	}
-	c.info.Truncated = 0
-	for _, n := range c.truncated {
+	c.info.Truncated, c.info.Unplayed, c.info.JoinedTags = 0, 0, 0
+	for i, n := range c.truncated {
 		c.info.Truncated = satmath.Add(c.info.Truncated, n)
+		c.info.Unplayed = satmath.Add(c.info.Unplayed, c.unplayed[i])
+		c.info.JoinedTags += c.joined[i]
 	}
 	return c.info
 }
@@ -1294,16 +1302,19 @@ func (c *concat) memberLost(in *format.Info) int64 {
 	return n
 }
 
-// memberTruncated records the open member's Truncated, in, on the envelope's
-// timeline. A member whose walk is deferred states it only once its read has
-// reached the end, so a later look never lowers it.
-func (c *concat) memberTruncated(in *format.Info) {
+// memberFacts records what the open member's in says of its file: its
+// Truncated, on the envelope's timeline, its Unplayed and its JoinedTags. A
+// member whose walk is deferred states them only as its read gets there, so a
+// later look never lowers them.
+func (c *concat) memberFacts(in *format.Info) {
 	n := in.Truncated
 	if c.chain != nil {
 		l, m := c.chain.Ratio()
 		n = rescale(n, l, m)
 	}
 	c.truncated[c.cur] = max(c.truncated[c.cur], n)
+	c.unplayed[c.cur] = max(c.unplayed[c.cur], in.Unplayed)
+	c.joined[c.cur] = max(c.joined[c.cur], in.JoinedTags)
 }
 
 // rescale maps a count of samples across a chain's rate change of l/m, output
@@ -1968,7 +1979,7 @@ func (c *concat) closeMember() error {
 	in := med.Info()
 	// While the chain still states its ratio.
 	c.lost += c.memberLost(in)
-	c.memberTruncated(in)
+	c.memberFacts(in)
 	if c.chain != nil {
 		c.chain.Release()
 		c.chain = nil

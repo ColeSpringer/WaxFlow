@@ -11,6 +11,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/mp3"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/mpegframes"
 )
 
 // encodeVBR encodes half silence, half dense broadband so the VBR encoder
@@ -158,6 +159,63 @@ func TestMuxXingVBR(t *testing.T) {
 			}
 			if track.Delay != int64(mp3.EncoderDelay+529) {
 				t.Errorf("Track.Delay=%d, want %d", track.Delay, mp3.EncoderDelay+529)
+			}
+		})
+	}
+}
+
+// TestACopyStatesWhatItsFramesAre: a copy's metadata frame is the one an encode
+// of the same frames has, constant or varying in rate, with the seek table a
+// varying one is measured for, though its first frame, of silence, holds none.
+// Where the muxer cannot go back it still counts the frames the copy holds, and
+// does not claim one rate for them.
+func TestACopyStatesWhatItsFramesAre(t *testing.T) {
+	const rate, channels, n = 44100, 2, 80000
+	for _, tc := range []struct {
+		name string
+		vbr  bool
+	}{{"one rate", false}, {"varying rates", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var encoded, copied memWS
+			var pkts [][]byte
+			var tr codec.Trailer
+			if tc.vbr {
+				pkts, tr, _ = encodeVBR(t, rate, channels, 128000, n)
+				muxVBR(t, &encoded, pkts, tr, n, rate, channels)
+			} else {
+				pkts, tr, _ = encodeTone(t, rate, channels, 128000, n)
+				muxPackets(t, &encoded, pkts, tr, n, rate, channels)
+			}
+			var piped bytes.Buffer
+			track := container.Track{
+				Codec:   codec.MP3,
+				Fmt:     audio.Format{Rate: rate, Channels: channels, Layout: audio.DefaultLayout(channels), Type: audio.Float, BitDepth: 32},
+				Samples: n, Delay: tr.Delay + DecoderDelay, Padding: tr.Padding - DecoderDelay,
+			}
+			for _, w := range []io.Writer{&copied, &piped} {
+				m := NewMuxer(w, &MuxerOptions{Delay: int(track.Delay), DecodedTrims: true})
+				if err := m.Begin([]container.Track{track}); err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range pkts {
+					if err := m.WritePacket(container.Packet{Packet: codec.Packet{Data: p, Dur: 1152, Sync: true}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := m.End(codec.Trailer{Samples: n, Delay: track.Delay, Padding: track.Padding}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !bytes.Equal(copied.Buf, encoded.Buf) {
+				t.Error("the copy is not the file the encode wrote")
+			}
+			h, err := mp3.ParseHeader(piped.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tag, ok := mpegframes.ParseBareVBRTag(h, piped.Bytes()[:h.Size()])
+			if !ok || tag.Frames != int64(len(pkts)) || tag.Constant || tag.Delay != tr.Delay || tag.Padding != tr.Padding {
+				t.Errorf("on a pipe the metadata frame reads %+v (%v), want %d frames of no claimed rate, trims %d/%d", tag, ok, len(pkts), tr.Delay, tr.Padding)
 			}
 		})
 	}

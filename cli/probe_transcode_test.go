@@ -727,15 +727,25 @@ func TestMetadataReadRoutesThroughTheLogger(t *testing.T) {
 
 	// A real metadata warning shows by default. A chained Ogg file is the
 	// case: every link plays, but the tag library reads the first link's tags
-	// alone and warns, and the warning is earned, since the later links' tags
-	// reach the output in no reader.
+	// alone, and the later links' reach the output in no reader.
 	chained := filepath.Join("..", "container", "ogg", "testdata", "chained-vorbis.ogg")
 	code, _, errOut := run(t, "transcode", chained, filepath.Join(dir, "fromchained.flac"))
 	if code != 0 {
 		t.Fatalf("transcoding the chained fixture failed (exit %d), so the warning below would be about the failure, not the read: %s", code, errOut)
 	}
-	if !strings.Contains(errOut, "msg=metadata") || !strings.Contains(errOut, "chained") {
-		t.Errorf("a chained source raised no chained-stream metadata warning at the default level:\n%s", errOut)
+	const unread = `msg=metadata warning="the tags of a joined stream were not read"`
+	if strings.Count(errOut, unread) != 1 {
+		t.Errorf("a chained source's transcode did not say once that its later link's tags were not read:\n%s", errOut)
+	}
+	_, _, errOut = run(t, "split", chained, filepath.Join(dir, "pieces"), "--at", "3000")
+	if strings.Count(errOut, unread) != 1 {
+		t.Errorf("a split of it did not say so once:\n%s", errOut)
+	}
+	// Cut at its songs: each piece reads one link, and the split says it of all.
+	rip := filepath.Join("..", "container", "ogg", "testdata", "ezstream-opus.opus")
+	_, _, errOut = run(t, "split", rip, filepath.Join(dir, "songs"), "--at", "48000,81600")
+	if !strings.Contains(errOut, `warning="the tags of 2 joined streams were not read"`) {
+		t.Errorf("a split of a rip into its three songs did not count two of them:\n%s", errOut)
 	}
 	// --log-level error silences it; --no-tags was previously the only lever.
 	_, _, errOut = run(t, "transcode", "--log-level", "error", chained, filepath.Join(dir, "hushed.flac"))

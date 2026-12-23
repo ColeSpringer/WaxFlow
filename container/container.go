@@ -469,6 +469,13 @@ type DemuxerOptions struct {
 	// file offsets. A demuxer reports it ahead of its own findings, so every
 	// reader of its warnings and its damage count sees one list.
 	Lead []Warning
+	// Front is what a leading ID3v2 tag left out in front of the source says of
+	// the recording: its title, album and track number, as far as it states
+	// them, under canonical uppercase keys. It is empty for a tag that says
+	// something else of it, and nil with no tag, or one that holds an encoder's
+	// stamp or a level and no more. A reader of the file takes that tag, so of
+	// streams joined end to end only the others' go unread (JoinedTags).
+	Front map[string][]string
 }
 
 // Demuxer yields a container's tracks and packets. ReadPacket returns
@@ -491,7 +498,10 @@ type Demuxer interface {
 // and may exceed the target; consumers treat the returned position as
 // authoritative either way. A seek that runs a walk to place its landing
 // (Walker) reads ctx as the walk does, and a context that has ended stops it
-// with CodeCanceled, the walk paused where the next seek or Walk resumes it.
+// with CodeCanceled, the walk paused where the next seek or Walk resumes it. A
+// source that fails a read the landing hangs on fails the seek, with
+// CodeSourceUnreadable: a landing short of the target for it would have the
+// caller decode all that lies between.
 type Seeker interface {
 	SeekSample(ctx context.Context, track int, sample int64) (landed int64, err error)
 }
@@ -594,6 +604,45 @@ type Truncated interface {
 func TruncatedOf(d Demuxer, track int) int64 {
 	if t, ok := d.(Truncated); ok {
 		return t.TruncatedSamples(track)
+	}
+	return 0
+}
+
+// Unplayed is implemented by a demuxer whose track can end in front of audio
+// the file goes on with: a chained Ogg file, at a link of another codec or of a
+// format that does not convert to the track's. It counts the bytes from there
+// to the end of the file, once a read or a walk has come so far. The file is
+// not damaged, so Strict takes it.
+type Unplayed interface {
+	UnplayedBytes() int64
+}
+
+// UnplayedOf is the bytes behind d's track that it does not play, 0 for a
+// demuxer that keeps no count.
+func UnplayedOf(d Demuxer) int64 {
+	if u, ok := d.(Unplayed); ok {
+		return u.UnplayedBytes()
+	}
+	return 0
+}
+
+// JoinedTags is implemented by a demuxer that plays streams joined end to end
+// as one track: a chained Ogg file's links, or bare MP3 or ADTS files behind
+// one another. It counts the streams whose tags nothing reads, as far as a read
+// or a walk has come. A reader of the file takes the tags it opens with, or the
+// APEv2 or ID3v1 tag it ends with where it opens with none, so the others go
+// unread. Tags that say nothing of a recording, an encoder's stamp or a level,
+// are not counted, and neither is one at the end of the file that repeats the
+// one it opens with, as a tagger writes both.
+type JoinedTags interface {
+	JoinedTagCount() int
+}
+
+// JoinedTagsOf is how many joined streams d has met whose tags nothing reads,
+// 0 for a demuxer that keeps no count.
+func JoinedTagsOf(d Demuxer) int {
+	if j, ok := d.(JoinedTags); ok {
+		return j.JoinedTagCount()
 	}
 	return 0
 }

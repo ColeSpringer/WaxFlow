@@ -9,8 +9,7 @@ import (
 	"github.com/colespringer/waxflow/waxerr"
 )
 
-// seekableMidPadding is BuildMidPadding written with Cues, so a seek takes a
-// bounded walk.
+// seekableMidPadding is BuildMidPadding written with Cues and stated sizes.
 func seekableMidPadding(t *testing.T) MidPadding {
 	t.Helper()
 	return buildMidPadding(t, MidPadding{
@@ -75,10 +74,10 @@ func TestWalkPauseLeavesTheReader(t *testing.T) {
 }
 
 // TestASeekResumesAPausedWalk: the cursor a canceled walk left is the one a
-// seek's bounded walk continues from. A seek the index already covers costs
-// no read; one past the pause counts on from it, lands where a fresh demuxer
-// lands and takes the Cues bound; the full walk after it settles what a fresh
-// one does.
+// seek's walk continues from. A seek the index already covers costs no read;
+// one past the pause counts on from it, to its target and no further, and lands
+// where a fresh demuxer lands; the full walk after it settles what a fresh one
+// does.
 func TestASeekResumesAPausedWalk(t *testing.T) {
 	p := seekableMidPadding(t)
 	full, err := NewDemuxer(container.BytesSource(p.File), nil)
@@ -89,24 +88,18 @@ func TestASeekResumesAPausedWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := full.Tracks()[0]
-	freshSrc := &testutil.CountingSource{Src: container.BytesSource(p.File)}
-	fresh, err := NewDemuxer(freshSrc, nil)
+	fresh, err := NewDemuxer(container.BytesSource(p.File), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened := freshSrc.Reads
-	if _, err := fresh.SeekSample(context.Background(), 0, 0); err != nil {
-		t.Fatal(err)
-	}
-	cuesCost := freshSrc.Reads - opened // the lazy Cues parse, which every first seek pays
 
 	d, src := pauseWalk(t, p, 40)
 	reads := src.Reads
 	if landed, err := d.SeekSample(context.Background(), 0, 0); err != nil || landed != 0 {
 		t.Fatalf("seek to 0 = %d, %v", landed, err)
 	}
-	if n := src.Reads - reads; n != cuesCost {
-		t.Errorf("a seek to 0 after a paused walk read %d times, a fresh demuxer's %d: the index already covered it", n, cuesCost)
+	if n := src.Reads - reads; n != 0 {
+		t.Errorf("a seek to 0 after a paused walk read %d times; the index already covered it", n)
 	}
 
 	target := p.PTS(200)
@@ -119,7 +112,7 @@ func TestASeekResumesAPausedWalk(t *testing.T) {
 		t.Errorf("seek to %d after a paused walk landed at %d (%v), a fresh demuxer at %d", target, landed, err, wantLand)
 	}
 	if d.walked {
-		t.Error("the seek ran the full walk; the Cues bound was not taken after a pause")
+		t.Error("the seek after a pause walked the whole file")
 	}
 	if err := d.Walk(t.Context()); err != nil {
 		t.Fatal(err)
@@ -129,9 +122,8 @@ func TestASeekResumesAPausedWalk(t *testing.T) {
 	}
 }
 
-// TestASeekStopsWithItsContext: the full walk a seek runs on a file without
-// Cues ends with the seek's context, and a seek with a live one then lands
-// where a fresh demuxer lands.
+// TestASeekStopsWithItsContext: the walk a seek runs ends with the seek's
+// context, and a seek with a live one then lands where a fresh demuxer lands.
 func TestASeekStopsWithItsContext(t *testing.T) {
 	p := BuildMidPadding(t)
 	fresh, err := NewDemuxer(container.BytesSource(p.File), nil)

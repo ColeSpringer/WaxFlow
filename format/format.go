@@ -96,6 +96,15 @@ type Info struct {
 	// is deferred (Walker) knows it once the walk, or a read to the end,
 	// has held the declared count against the payload.
 	Truncated int64
+	// Unplayed counts the bytes the file goes on for behind the end of the
+	// default track, in a stream of another codec or format that does not play
+	// on from it (container.Unplayed), once a read or a walk has met it.
+	Unplayed int64
+	// JoinedTags counts the streams joined into the default track whose tags
+	// nothing reads (container.JoinedTags), as far as reads or a walk have
+	// come: a chained Ogg rip's later songs, chapters joined into one MP3.
+	// Neither Tags nor a tag library holds them.
+	JoinedTags int
 	// Notes describe what this build did with a file that is not damaged: a
 	// stream it ignored, a list it capped, a timeline it rescaled, a band it
 	// does not synthesize. Strict mode never refuses over one of these, which
@@ -109,7 +118,7 @@ type Info struct {
 // verdict through this, so a field that joins the set reaches every wrapper.
 func (i *Info) AdoptLive(src *Info) {
 	i.Warnings, i.Notes, i.Damage = src.Warnings, src.Notes, src.Damage
-	i.Lost, i.Truncated = src.Lost, src.Truncated
+	i.Lost, i.Truncated, i.Unplayed, i.JoinedTags = src.Lost, src.Truncated, src.Unplayed, src.JoinedTags
 }
 
 // Default returns the container's designated default track, or the first
@@ -137,15 +146,16 @@ func (i *Info) Default() container.Track {
 // length is known: a container that states its trims per packet is trimmed as
 // the packets arrive, and one that states a total is capped at it.
 //
-// Info's Warnings, Notes, Damage, Lost and Truncated are live, and nothing
-// else in it is: they are current as of the last ReadChunk or SeekSample, on
-// the goroutine that reads, because a demuxer whose walk is lazy finds damage
-// where the read reaches it and a hole is only delivered by the read that
-// crosses it. A caller that wants the whole verdict reads or seeks to the end
-// first and asks again; Tracks, Chapters and Tags are what opening found,
-// until Walk settles the default track's length to what the payload actually
-// holds, or takes back a claim a read's end did not bear out, which can lift
-// the cap. Probe's Info is a detached snapshot, complete under Strict.
+// Info's Warnings, Notes, Damage, Lost, Truncated, Unplayed and JoinedTags are
+// live, and nothing else in it is: they are current as of the last ReadChunk
+// or SeekSample, on the goroutine that reads, because a demuxer whose walk is
+// lazy finds damage where the read reaches it and a hole is only delivered by
+// the read that crosses it. A caller that wants the whole verdict reads or
+// seeks to the end first and asks again; Tracks, Chapters and Tags are what
+// opening found, until Walk settles the default track's length to what the
+// payload actually holds, or takes back a claim a read's end did not bear out,
+// which can lift the cap. Probe's Info is a detached snapshot, complete under
+// Strict.
 type Media interface {
 	Info() *Info
 	ReadChunk(dst *audio.Buffer) error
@@ -432,17 +442,18 @@ func buildInfo(name string, demux container.Demuxer) *Info {
 }
 
 // RefreshWarnings sets what info reports of demux's findings to what demux
-// holds now: Warnings and Notes refolded, Damage, and the default track's
-// Truncated. It is for a caller that drives a demuxer it opened through
-// OpenDemuxer: these are live on a Media (see Media), and this is the same
-// refresh for the packet path, where damage past the head is found by the
-// read that reaches it. A demuxer that records no warnings leaves the two
-// lists as they were, and an info with no tracks keeps its Truncated.
+// holds now: Warnings and Notes refolded, Damage, Unplayed, JoinedTags, and
+// the default track's Truncated. It is for a caller that drives a demuxer it
+// opened through OpenDemuxer: these are live on a Media (see Media), and this
+// is the same refresh for the packet path, where damage past the head is found
+// by the read that reaches it. A demuxer that records no warnings leaves the
+// two lists as they were, and an info with no tracks keeps its Truncated.
 func RefreshWarnings(info *Info, demux container.Demuxer) {
 	if w, ok := demux.(container.Warner); ok {
 		foldWarnings(info, w.Warnings())
 	}
 	info.Damage = container.DamageOf(demux)
+	info.Unplayed, info.JoinedTags = container.UnplayedOf(demux), container.JoinedTagsOf(demux)
 	if len(info.Tracks) > 0 {
 		info.Truncated = container.TruncatedOf(demux, info.Default().ID)
 	}
@@ -522,14 +533,14 @@ func (o opening) refusal() error {
 // opening waits, to learn whether the refusal is the file's or the opening
 // is no stream at all.
 func openSource(src container.Source, hint string, strict bool) (container.Demuxer, *driver, error) {
-	tries, err := resolve(src, hint)
+	tries, front, err := resolve(src, hint)
 	if err != nil {
 		return nil, nil, err
 	}
 	var first, sniffed error
 	for i := 0; i < len(tries); i++ {
 		o := tries[i]
-		opts := openOptions{strict: strict, base: o.base, lead: o.lead}
+		opts := openOptions{strict: strict, base: o.base, lead: o.lead, front: front}
 		// refused is what Strict says of this opening, should it be the one.
 		var refused error
 		if gap := o.refusal(); strict && gap == nil {
@@ -579,7 +590,8 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 	return nil, nil, first
 }
 
-// resolve lists the ways to open src, the likeliest first (see openSource).
+// resolve lists the ways to open src, the likeliest first (see openSource),
+// and tells what a leading tag says of the recording.
 //
 // Leading ID3v2 tags are resolved first, up to maxLeadingTags of them chained
 // (resolveChain): a tag ends where its header declares when its frames and
@@ -618,23 +630,23 @@ func openSource(src container.Source, hint string, strict bool) (container.Demux
 // way, and tags alone are no finding. A tag whose declared size was not
 // believed is damage too, and where one was, the openings the declared sizes
 // alone give follow the others, found only where those do not open.
-func resolve(src container.Source, hint string) ([]opening, error) {
+func resolve(src container.Source, hint string) ([]opening, map[string][]string, error) {
 	// One read covers both the ID3v2 check and the sniff where no tag leads.
 	head, err := readHead(src, max(maxSniffNeed, 10))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var c chain
 	if id3.Size(head) > 0 {
 		var cache *headCache
 		if c, cache, err = resolveChain(src, head); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		head = cache.held(c.end, max(maxSniffNeed, 10))
 	}
 	tries, err := openingsAt(src, c.end, c.lead, hint, head)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(c.lead) > 0 {
 		// The openings the declared sizes give carry no warning of the sizes:
@@ -656,7 +668,7 @@ func resolve(src container.Source, hint string) ([]opening, error) {
 		}
 		if len(tries) == 0 {
 			if tries, err = declared(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else {
 			last := &tries[len(tries)-1]
@@ -675,9 +687,9 @@ func resolve(src container.Source, hint string) ([]opening, error) {
 		}
 	}
 	if len(tries) == 0 {
-		return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: unrecognized input (no magic bytes matched)")
+		return nil, nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: unrecognized input (no magic bytes matched)")
 	}
-	return tries, nil
+	return tries, c.front, nil
 }
 
 // openingsAt lists the ways to open the stream src holds from base, lead

@@ -137,6 +137,15 @@ func (a Album) noteDropped(keys []string) {
 	}
 }
 
+// NoteJoinedTags reports, once the pieces are written, the streams joined into
+// the source whose tags no piece carries: n is the most that any piece's read
+// passed (format.Info.JoinedTags).
+func (a Album) NoteJoinedTags(n int) {
+	if a.mapper != nil && a.note != nil {
+		noteJoinedTags(n, a.note)
+	}
+}
+
 // PostPass writes the album and the piece's tags onto the finished piece at
 // path when its muxer is not the final tag writer: it is what carries the
 // art and what a tag list cannot hold. The piece's tags win over the album's.

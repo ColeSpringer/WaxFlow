@@ -27,6 +27,7 @@ import (
 
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/dsp/gain"
+	"github.com/colespringer/waxflow/internal/filestamp"
 )
 
 // Info is one source's extracted metadata.
@@ -261,9 +262,7 @@ func sortStrings(s []string) {
 // output whose loudness no longer matches the source: it must not carry tags
 // telling players to adjust again.
 func WithoutReplayGain(info *Info) *Info {
-	return without(info, func(key string) bool {
-		return strings.HasPrefix(key, "REPLAYGAIN_") || strings.HasPrefix(key, "R128_")
-	})
+	return without(info, filestamp.Level)
 }
 
 // Writable returns info with all of its text as every tag writer stores it
@@ -356,41 +355,9 @@ func writableChapters(chs []container.Chapter, text func(what, s string) string)
 	return out
 }
 
-// fileStamps are the tags tools leave about the file they wrote rather than
-// the recording in it, all false on another encoding of the same audio. ffmpeg
-// carries most of them into any format it converts a file to. What still
-// holds is not here: who encoded the source, its coding history, and its
-// fingerprint, which names the recording and is exact wherever the samples are.
-var fileStamps = map[string]bool{
-	// The encoder that wrote the file and how it was run, as opusenc,
-	// dBpoweramp, Picard and Matroska name that, mp3gain's record of the steps
-	// it moved the frames by (undoing it on another encode would shift a level
-	// that was never moved), and the length an ID3 tag states.
-	"ENCODER": true, "ENCODER_OPTIONS": true, "ENCODER SETTINGS": true, "ENCODERSETTINGS": true, "ENCODER_SETTINGS": true, "TLEN": true,
-	"MP3GAIN_UNDO": true, "MP3GAIN_MINMAX": true, "MP3GAIN_ALBUM_MINMAX": true,
-	// What iTunes says of its encode, and an MP4 of its container.
-	"ITUNSMPB": true, "ITUNNORM": true, "ENCODING PARAMS": true, "ENCODING_PARAMS": true,
-	"MAJOR_BRAND": true, "MINOR_VERSION": true, "COMPATIBLE_BRANDS": true, "HANDLER_NAME": true, "VENDOR_ID": true,
-	"COM.ANDROID.VERSION": true,
-	// Windows' WMA encoders'.
-	"MEDIAFOUNDATIONVERSION": true, "ISVBR": true, "WMFSDKVERSION": true, "WMFSDKNEEDED": true, "DEVICECONFORMANCETEMPLATE": true,
-	"WMADRCPEAKREFERENCE": true, "WMADRCPEAKTARGET": true, "WMADRCAVERAGEREFERENCE": true, "WMADRCAVERAGETARGET": true,
-	"WM/WMADRCPEAKREFERENCE": true, "WM/WMADRCPEAKTARGET": true, "WM/WMADRCAVERAGEREFERENCE": true, "WM/WMADRCAVERAGETARGET": true,
-	// The statistics mkvmerge and ffmpeg keep of a Matroska track.
-	"BPS": true, "DURATION": true, "NUMBER_OF_FRAMES": true, "NUMBER_OF_BYTES": true,
-}
-
-// isFileStamp reports whether key is one of fileStamps. A track's statistics
-// are listed under _STATISTICS_ names, and older mkvmerge and MakeMKV give each
-// the language "eng", which ffmpeg spells behind the name; MakeMKV's SOURCE_ID
-// is one of them only so, the plain name being where a download came from.
-func isFileStamp(key string) bool {
-	return fileStamps[key] || fileStamps[strings.TrimSuffix(key, "-ENG")] || key == "SOURCE_ID-ENG" || strings.HasPrefix(key, "_STATISTICS_")
-}
-
 // WithoutFileStamps returns info minus the tags that describe the source file
-// (fileStamps), for an output encoded again.
-func WithoutFileStamps(info *Info) *Info { return without(info, isFileStamp) }
+// (filestamp.Is), for an output encoded again.
+func WithoutFileStamps(info *Info) *Info { return without(info, filestamp.Is) }
 
 // Without returns info minus the tags of keys.
 func Without(info *Info, keys ...string) *Info {

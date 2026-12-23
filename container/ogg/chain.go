@@ -62,6 +62,7 @@ type chain struct {
 	// stated is the length a seek is held to, the walk's, -1 before it.
 	stated    int64
 	truncated int64
+	unplayed  int64  // what the file goes on for behind the last link played
 	read      cursor // the read's
 	sent      int    // the link the packets delivered so far came from
 }
@@ -80,6 +81,9 @@ type link struct {
 	// last packets. truncated is what its header declares past samples.
 	// All four are counts on the track's timeline.
 	samples, front, back, truncated int64
+	// empty says it plays nothing, and tagged that its comment header holds
+	// tags (holdsTags).
+	empty, tagged bool
 }
 
 // cursor is a pass through the links: the read's, or the walk's.
@@ -120,7 +124,7 @@ func (d *Demuxer) openChain() {
 	t.Samples, t.SamplesExact, t.SamplesAdvisory = -1, false, false
 	t.Padding, t.MidPadding, t.MidTrims, t.TrimsUnread, t.Chained = 0, 0, nil, true, 1
 	d.chain = &chain{first: d.track, track: t, stated: -1, truncated: d.truncated,
-		links: []link{{start: d.start, end: -1, delay: d.track.Delay, samples: -1}},
+		links: []link{{start: d.start, end: -1, delay: d.track.Delay, samples: -1, empty: d.empty, tagged: d.tagged}},
 		read:  cursor{rd: d, whole: true, counting: true, live: true}}
 }
 
@@ -226,8 +230,10 @@ func (d *Demuxer) openLink(start int64, list bool) (*Demuxer, error) {
 		return nil, nil
 	case errors.As(err, &other):
 		d.note(start, "%v; the track ends in front of it", other)
+		c.unplayed = d.src.Size() - start
 	case waxerr.CodeOf(err) == waxerr.CodeUnsupportedFormat:
 		d.note(start, "a chained stream this build does not play follows (%v); the track ends in front of it", err)
+		c.unplayed = d.src.Size() - start
 	case waxerr.CodeOf(err) == waxerr.CodeMalformedInput:
 		if werr := d.warn(start, "a chained stream that does not open follows (%v); the track ends in front of it", err); werr != nil {
 			return nil, werr
@@ -390,7 +396,7 @@ func (d *Demuxer) advance(k *cursor) (bool, error) {
 			d.settle()
 			return false, nil
 		}
-		c.links = append(c.links, link{start: l.end, end: -1, base: k.pos + k.owed, delay: r.track.Delay, samples: -1})
+		c.links = append(c.links, link{start: l.end, end: -1, base: k.pos + k.owed, delay: r.track.Delay, samples: -1, empty: r.empty, tagged: r.tagged})
 	}
 	k.rd, k.cur, k.whole, k.front, k.back = r, k.cur+1, true, 0, 0
 	k.conv, k.lpos, k.from = ratioOf(r.track.Fmt.Rate, c.first.Fmt.Rate), 0, 0

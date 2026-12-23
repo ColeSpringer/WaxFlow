@@ -34,7 +34,7 @@ func TestSeekStopsAWalkWhenCanceled(t *testing.T) {
 			}
 			defer fresh.Close()
 			tr := fresh.Info().Default()
-			target := tr.Samples / 2
+			target := tr.Samples - 1 // one within a codec's run-up of the start walks nothing
 			if tr.Samples <= 0 {
 				target = 10 * int64(tr.Fmt.Rate)
 			}

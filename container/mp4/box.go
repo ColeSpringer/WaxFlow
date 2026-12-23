@@ -1,10 +1,14 @@
 package mp4
 
 import (
+	"cmp"
 	"encoding/binary"
+	"errors"
+	"io"
 	"math"
 
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/waxerr"
 )
 
 // box is one parsed box header plus its payload offset within a parent
@@ -23,6 +27,35 @@ func (b box) payloadOff() int64 { return b.off + b.hdrLen }
 // payloadLen is the box body length in bytes.
 func (b box) payloadLen() int64 { return b.size - b.hdrLen }
 
+// read fills p from off, which the source's size covers, so a read that falls
+// short is the source's fault as any other is. what names what p holds. The
+// first failure is kept for the open (opened), but not a source that ends short
+// of its size, which an open lets by where it does without what p would hold
+// (tableTrim).
+func (d *Demuxer) read(p []byte, off int64, what string) error {
+	err := container.ReadFull(d.src, p, off)
+	if err == nil {
+		return nil
+	}
+	fault := waxerr.Wrap(waxerr.CodeSourceUnreadable, "mp4: reading "+what, err)
+	if d.readErr == nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		d.readErr = fault
+	}
+	return fault
+}
+
+// opened is d where every read of its open was served, and err is nil. What an
+// open looks at beside the sample tables it does without where the file lacks
+// it, a chapter title, an index, the first fragment's head, and one that made do
+// without what a source failed to serve would say something else of the file, so
+// a read that failed is the open's, whatever came of it.
+func (d *Demuxer) opened(err error) (*Demuxer, error) {
+	if err := cmp.Or(d.readErr, d.w.Err(), err); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
 // readBox parses a box header at off from the source, bounded by end. A
 // size-0 box resolves to reach end (the top-level mdat convention). The
 // progress guarantee holds: a returned box always has size >= hdrLen >= 8,
@@ -32,7 +65,7 @@ func (d *Demuxer) readBox(off, end int64) (box, error) {
 		return box{}, malformed("box header at %d runs past end", d.log.At(off))
 	}
 	var hdr [16]byte
-	if err := container.ReadFull(d.src, hdr[:8], off); err != nil {
+	if err := d.read(hdr[:8], off, "box header"); err != nil {
 		return box{}, err
 	}
 	b := box{typ: string(hdr[4:8]), off: off, hdrLen: 8}
@@ -42,7 +75,7 @@ func (d *Demuxer) readBox(off, end int64) (box, error) {
 		if off+16 > end {
 			return box{}, malformed("64-bit box size at %d runs past end", d.log.At(off))
 		}
-		if err := container.ReadFull(d.src, hdr[8:16], off+8); err != nil {
+		if err := d.read(hdr[8:16], off+8, "box header"); err != nil {
 			return box{}, err
 		}
 		size = int64(be64(hdr[8:]))

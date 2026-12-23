@@ -8,6 +8,7 @@ package tofile
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -434,7 +435,24 @@ func (r *run) encode(dst io.Writer) (*waxflow.TranscodeResult, error) {
 		return nil, err
 	}
 	r.noteInput(res.InputWarnings)
+	if !r.req.NoMetadata && r.req.Mapper != nil {
+		noteJoinedTags(res.JoinedTags, r.note)
+	}
 	return res, nil
+}
+
+// noteJoinedTags reports the n streams joined into a source whose tags the
+// output lacks: a tag library reads one stream's
+// (waxflow.TranscodeResult.JoinedTags).
+func noteJoinedTags(n int, note func(Note)) {
+	if n == 0 {
+		return
+	}
+	streams := "a joined stream"
+	if n > 1 {
+		streams = fmt.Sprintf("%d joined streams", n)
+	}
+	note(Note{Kind: NoteMetadataWarning, Text: "the tags of " + streams + " were not read"})
 }
 
 // finish settles the output's ReplayGain on the open file: the prediction

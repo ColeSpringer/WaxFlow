@@ -637,15 +637,21 @@ func (r *Runner) warnInput(id, output string, found []string) {
 // than it holds. The counts are on the job's Outputs and Analysis; this is
 // the line a person reads. It is not folded into warnInput's findings, which
 // are kept once per job: two pieces of a split can each hold a hole of the
-// same size, and each count is its own piece's.
-func (r *Runner) warnLoss(id, output, note string) {
-	if note == "" {
-		return
+// same size, and each count is its own piece's. What the source goes on with
+// that does not play (UnplayedNote) is no damage, and no output's own.
+func (r *Runner) warnLoss(id, output string, res interface {
+	LossNote() string
+	UnplayedNote() string
+}) {
+	if note := res.LossNote(); note != "" {
+		if output != "" {
+			note += " in " + output
+		}
+		r.warn(id, "input damage: "+note)
 	}
-	if output != "" {
-		note += " in " + output
+	if note := res.UnplayedNote(); note != "" {
+		r.warn(id, note)
 	}
-	r.warn(id, "input damage: "+note)
 }
 
 // warnClipping attaches the engine's level note as a job warning, named for
@@ -711,7 +717,7 @@ func (r *Runner) runAnalyze(ctx context.Context, j *Job) error {
 		return err
 	}
 	r.warnInput(j.ID, "", res.InputWarnings)
-	r.warnLoss(j.ID, "", res.LossNote())
+	r.warnLoss(j.ID, "", res)
 	a := analysisOf(res)
 	var out *Output
 	if res.Silence != nil {
@@ -917,7 +923,7 @@ func (r *Runner) runTranscode(ctx context.Context, j *Job) error {
 		// the output's own count; the loudness pass left the source's on the
 		// Analysis.
 		r.warnClipping(j.ID, "", res.Transcode)
-		r.warnLoss(j.ID, "", res.Transcode.LossNote())
+		r.warnLoss(j.ID, "", res.Transcode)
 	}
 	if err != nil {
 		return err
@@ -1010,7 +1016,7 @@ func (r *Runner) writeMedia(ctx context.Context, j *Job, med format.Media, name 
 		}
 		r.warnClipping(j.ID, name, res)
 		r.warnInput(j.ID, name, res.InputWarnings)
-		r.warnLoss(j.ID, name, res.LossNote())
+		r.warnLoss(j.ID, name, res)
 		return res, nil
 	}, nil)
 	if err != nil {
@@ -1403,6 +1409,7 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 		}
 	}
 	var base int64 // written samples ahead of this piece
+	joined := 0    // the joined streams whose tags the pieces' reads passed
 	for i, sp := range spans {
 		if req.Skipped(i) {
 			continue
@@ -1456,6 +1463,7 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 				r.warnErr(j.ID, "metadata post-pass of "+name, err)
 			})
 		}, progress, waxflow.WithTags(tags), waxflow.WithArt(album.Art))
+		joined = max(joined, sl.Info().JoinedTags)
 		sl.Close()
 		if err != nil {
 			return err
@@ -1474,6 +1482,7 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 			report(base, total)
 		}
 	}
+	album.NoteJoinedTags(joined)
 	r.store.update(j.ID, false, func(job *Job) { job.Outputs = outs })
 	return nil
 }

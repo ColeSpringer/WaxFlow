@@ -137,6 +137,8 @@ type Demuxer struct {
 
 	// w is the shared read-ahead window over mdat sample data.
 	w srcwin.Window
+	// readErr is the first failure of a read past w (opened).
+	readErr error
 }
 
 // NewDemuxer parses the movie header and positions on the first sample.
@@ -144,10 +146,7 @@ type Demuxer struct {
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
 	d := &Demuxer{src: src, size: src.Size(),
 		w: srcwin.New(src, src.Size(), "mp4: reading sample data"), log: diag.New("mp4: ", opts)}
-	if err := d.parse(); err != nil {
-		return nil, err
-	}
-	return d, nil
+	return d.opened(d.parse())
 }
 
 // warn records tolerated damage, or fails in strict mode.
@@ -222,7 +221,7 @@ func (d *Demuxer) parse() error {
 				return malformed("moov box of %d bytes exceeds the %d cap", b.payloadLen(), int64(maxMoovBytes))
 			}
 			moov = make([]byte, b.payloadLen())
-			if err := container.ReadFull(d.src, moov, b.payloadOff()); err != nil {
+			if err := d.read(moov, b.payloadOff(), "moov"); err != nil {
 				return err
 			}
 			// Fragments (moof+mdat) of a fragmented movie follow moov; record
@@ -275,7 +274,7 @@ func (d *Demuxer) parse() error {
 // readBrands records the ftyp major and compatible brands, for diagnostics.
 func (d *Demuxer) readBrands(b box) {
 	buf := make([]byte, min(b.payloadLen(), 256))
-	if container.ReadFull(d.src, buf, b.payloadOff()) != nil {
+	if d.read(buf, b.payloadOff(), "ftyp") != nil {
 		return
 	}
 	for i := 0; i+4 <= len(buf); i += 4 {
@@ -675,7 +674,7 @@ func (d *Demuxer) sampleHead(t *track, off int64, size uint32) ([]byte, error) {
 		return nil, nil
 	}
 	head := make([]byte, min(size, 2)) // a TOC byte and a frame count
-	if err := container.ReadFull(d.src, head, off); err != nil {
+	if err := d.read(head, off, "sample"); err != nil {
 		return nil, err
 	}
 	return head, nil
@@ -861,10 +860,9 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 // refuses a frame that disagrees with the track it was built for. That is the
 // right refusal in the wrong place: the file plays in every other decoder.
 //
-// A read that does not deliver is left alone rather than reported. This is a
-// cross-check on a track that already parsed from boxes, so a source that
-// cannot serve the first frame has a problem ReadPacket states better, and
-// the entry standing is exactly the behaviour that shipped before.
+// A first frame the file does not hold is left alone rather than reported. This
+// is a cross-check on a track that already parsed from boxes, and ReadPacket
+// says of it what there is to say. A read that fails is the open's (opened).
 func (d *Demuxer) mp3AdoptFrameFormat(t *track) error {
 	if d.fragmented {
 		return nil
@@ -974,7 +972,7 @@ func (d *Demuxer) moofHead(i int) (moofHead, bool) {
 			continue
 		}
 		buf := make([]byte, min(b.payloadLen(), maxHeadPeekBytes))
-		if container.ReadFull(d.src, buf, b.payloadOff()) != nil {
+		if d.read(buf, b.payloadOff(), "moof") != nil {
 			m.boxes = maxHeadPeekBoxes
 			return moofHead{}, false
 		}
@@ -999,7 +997,7 @@ func (d *Demuxer) firstFragmentHead(t *track) []byte {
 		return nil
 	}
 	head := make([]byte, mp3.HeaderLen)
-	if container.ReadFull(d.src, head, off) != nil {
+	if d.read(head, off, "sample") != nil {
 		return nil
 	}
 	return head

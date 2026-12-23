@@ -39,12 +39,16 @@ func clippingNote(w io.Writer, res *waxflow.TranscodeResult) {
 	fmt.Fprintf(w, "%s%s\n", note, remedy)
 }
 
-// lossNote prints the engine's loss note on stderr: how much of what was
-// written is silence standing in for a hole, and how much more the source
-// declared than it holds. waxflow.TranscodeResult.LossNote owns the wording.
+// lossNote prints what of the source the output lacks on stderr: how much of
+// what was written is silence standing in for a hole, how much more the source
+// declared than it holds, and what it goes on with that does not play. The
+// result owns the wording.
 func lossNote(w io.Writer, res *waxflow.TranscodeResult) {
 	if note := res.LossNote(); note != "" {
 		fmt.Fprintf(w, "input damage: %s\n", note)
+	}
+	if note := res.UnplayedNote(); note != "" {
+		fmt.Fprintf(w, "input: %s\n", note)
 	}
 }
 

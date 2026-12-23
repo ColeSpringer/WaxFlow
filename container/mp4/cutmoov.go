@@ -1,10 +1,6 @@
 package mp4
 
-import (
-	"encoding/binary"
-
-	"github.com/colespringer/waxflow/container"
-)
+import "encoding/binary"
 
 // readCutMoov reads the moov at off when the source ends inside it, the box
 // a download cut in the tags at the end of a moov-at-end file leaves (ffmpeg
@@ -16,12 +12,12 @@ import (
 // that are.
 func (d *Demuxer) readCutMoov(off int64) ([]byte, error) {
 	var hdr [16]byte
-	if off > d.size-8 || container.ReadFull(d.src, hdr[:8], off) != nil || string(hdr[4:8]) != "moov" {
+	if off > d.size-8 || d.read(hdr[:8], off, "box header") != nil || string(hdr[4:8]) != "moov" {
 		return nil, nil
 	}
 	size, hdrLen := int64(be32(hdr[:])), int64(8)
 	if size == 1 {
-		if off > d.size-16 || container.ReadFull(d.src, hdr[8:16], off+8) != nil {
+		if off > d.size-16 || d.read(hdr[8:16], off+8, "box header") != nil {
 			return nil, nil
 		}
 		size, hdrLen = int64(be64(hdr[8:])), 16
@@ -30,7 +26,7 @@ func (d *Demuxer) readCutMoov(off int64) ([]byte, error) {
 		return nil, nil
 	}
 	buf := make([]byte, d.size-off-hdrLen)
-	if err := container.ReadFull(d.src, buf, off+hdrLen); err != nil {
+	if err := d.read(buf, off+hdrLen, "moov"); err != nil {
 		return nil, err
 	}
 	moov := buf[:wholeBoxes(buf, 0)]

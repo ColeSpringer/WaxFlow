@@ -7,6 +7,8 @@ package label
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	wlerr "github.com/colespringer/waxlabel/waxerr"
 
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/internal/meta"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -46,11 +49,14 @@ import (
 // refused write is one WaxFlow never asks for.
 // WarnLeadingBytes clears it because the engine reports the same bytes as input
 // damage, and says they are dropped, where the library says they are preserved.
-// WarnMultiplexedStream clears it the same way: the audio stream's tags read
-// exactly, and what else an Ogg file multiplexes (a Skeleton index, a video
-// stream) is the demuxer's track choice, as in any container of several
-// tracks. A chained stream stays a warning, since its later links play and
-// their tags go unread.
+// A trailing-bytes warning of an MP3 or ADTS file clears it where the engine
+// plays the bytes, or passes them for the tag they are (known).
+// WarnChainedStream clears it because the engine counts the links whose tags go
+// unread, those alone that hold any (format.Info.JoinedTags).
+// WarnMultiplexedStream clears it as WarnFragmented does: the audio stream's
+// tags read exactly, and what else an Ogg file multiplexes (a Skeleton index, a
+// video stream) is the demuxer's track choice, as in any container of several
+// tracks.
 var sourceLint = map[waxlabel.WarningCode]bool{
 	waxlabel.WarnInheritedEncoder:  true,
 	waxlabel.WarnStrayLeadingID3:   true,
@@ -58,6 +64,7 @@ var sourceLint = map[waxlabel.WarningCode]bool{
 	waxlabel.WarnLegacyAPE:         true,
 	waxlabel.WarnFragmented:        true,
 	waxlabel.WarnLeadingBytes:      true,
+	waxlabel.WarnChainedStream:     true,
 	waxlabel.WarnMultiplexedStream: true,
 }
 
@@ -107,9 +114,13 @@ func NewLogged(log *slog.Logger) Mapper { return Mapper{log: log} }
 // Read parses src's metadata. Every format WaxFlow decodes is one waxlabel
 // reads, so a parse failure means damaged metadata, not a format gap; such a
 // source yields an empty Info with a warning: metadata stays best-effort, the
-// audio pipeline owns hard errors.
+// audio pipeline owns hard errors. The audio's length is the engine's to tell,
+// and measuring it takes the library through the whole of a movie or an hour's
+// mix, so the parse leaves the audio unread, and with it what only the audio
+// shows: damage, and the tags of the streams joined in the file
+// (format.Info.JoinedTags), both of which the engine reports.
 func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts meta.ReadOptions) (*meta.Info, error) {
-	doc, err := waxlabel.Parse(ctx, &unmeasured{Source: src})
+	doc, err := waxlabel.Parse(ctx, src, waxlabel.WithUnmeasuredAudio())
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, waxerr.Wrap(waxerr.CodeCanceled, "meta: read canceled", ctx.Err())
@@ -120,15 +131,29 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	for k, vs := range doc.Tags().All() {
 		info.Tags[string(k)] = vs
 	}
-	fams := doc.Families()
+	warnings := doc.Warnings()
+	var stretches []stretch
+	if warned(warnings, waxlabel.WarnLegacyAPE) || warned(warnings, waxlabel.WarnTrailingBytes) {
+		stretches = stretchesOf(doc, src.Size())
+	}
+	known := knownBytes(stretches, src)
+	// The legacy blocks a reader takes are those the file ends with.
+	ends, joined, err := closing(ctx, doc, src, stretches)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, waxerr.Wrap(waxerr.CodeCanceled, "meta: read canceled", ctx.Err())
+		}
+		info.Warnings = append(info.Warnings, "the tags the file ends with were not read: "+err.Error())
+	}
+	fams := ends.Families()
 	floored := legacyFloor(info.Tags, fams)
 	// LegacyContent copies every legacy picture, so it is read only where a
 	// legacy block holds something: content the tags do not show sets the
 	// opaque flag (a block of a cover alone lists no value), and a plain
 	// comment or lyric is a value.
 	var legacy []waxlabel.LegacyContent
-	if doc.HasOpaqueLegacyContent() || slices.ContainsFunc(fams, func(f waxlabel.FamilyValue) bool { return f.Legacy }) {
-		legacy = doc.LegacyContent()
+	if ends.HasOpaqueLegacyContent() || slices.ContainsFunc(fams, func(f waxlabel.FamilyValue) bool { return f.Legacy }) {
+		legacy = ends.LegacyContent()
 	}
 	filler := doc.Capabilities().TextDefaultLanguage()
 	info.CommentItems = textItems(doc.Comments(), filler)
@@ -153,14 +178,15 @@ func (Mapper) Read(ctx context.Context, src container.Source, hint string, opts 
 	// The library returns a list as its file stores it; a Chapterer promises
 	// start order, and these chapters take a demuxer's place.
 	container.SortChapters(info.Chapters)
-	for _, w := range doc.Warnings() {
-		if sourceLint[w.Code] || machineKeyLint(w) {
+	for _, w := range warnings {
+		if sourceLint[w.Code] || machineKeyLint(w) || w.Code == waxlabel.WarnTrailingBytes && known(w) ||
+			joined && w.Code == waxlabel.WarnDuplicateTagBlock { // the engine counts the streams whose tags go unread
 			info.Notes = append(info.Notes, w.String())
 			continue
 		}
 		info.Warnings = append(info.Warnings, w.String())
 	}
-	if doc.HasUncarriedLegacyContent() {
+	if ends.HasUncarriedLegacyContent() {
 		info.Warnings = append(info.Warnings, legacyUncarried)
 	}
 	synced := doc.SyncedLyrics()
@@ -254,6 +280,127 @@ func legacyFiller(fam waxlabel.Family) string {
 		return id3Filler
 	}
 	return ""
+}
+
+// stretch is one of the stretches the library reads a file as, and where in the
+// file it begins: a tag, the audio, or bytes it knows for neither.
+type stretch struct {
+	waxlabel.NativeEntry
+	at int64
+}
+
+func (s stretch) end() int64  { return s.at + int64(s.Size) }
+func (s stretch) ape() bool   { return strings.HasPrefix(s.Kind, "APEv") }
+func (s stretch) audio() bool { return strings.HasSuffix(s.Kind, " audio") }
+func (s stretch) bytes() bool { return s.Kind == "trailing bytes" }
+
+// stretchesOf is those of an MP3 or ADTS file, size bytes long, nil for any
+// other. Both are a run of frames and no more, so files of one joined end to end
+// play on, and the library, which looks for one stream and its tags, tells what
+// lies between two as best it can.
+func stretchesOf(doc *waxlabel.Document, size int64) []stretch {
+	if f := doc.Format(); f != waxlabel.FormatMP3 && f != waxlabel.FormatAAC {
+		return nil
+	}
+	var out []stretch
+	for _, e := range slices.Backward(doc.Native().Describe()) {
+		if strings.HasPrefix(e.Kind, " ") {
+			continue // a part of the entry above it
+		}
+		size -= int64(e.Size)
+		out = append(out, stretch{e, size})
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// knownBytes tells the trailing-bytes warnings of bytes a transfer loses nothing
+// of, by the count they open with: the audio the library finds going on behind a
+// tag, and what it takes for neither tag nor audio and the engine plays or
+// passes (stretch.known).
+func knownBytes(all []stretch, src container.Source) func(waxlabel.Warning) bool {
+	var counts []string
+	for i, s := range all {
+		if i > 0 && s.audio() || s.bytes() && s.known(src) {
+			counts = append(counts, fmt.Sprintf("%d byte", s.Size))
+		}
+	}
+	return func(w waxlabel.Warning) bool {
+		return slices.ContainsFunc(counts, func(n string) bool { return strings.HasPrefix(w.Message, n) })
+	}
+}
+
+// known reports whether s is a stream joined on, tags and then a frame, or one
+// ID3v1 tag alone: id3v2 writes one with control bytes in it for a title past
+// Latin-1, which the library knows for no tag. An ID3v2 tag at the end of the
+// file is not, since nothing reads it, and neither is one cut short.
+func (s stretch) known(src container.Source) bool {
+	at := s.at
+	for range 8 {
+		var head [id3.HeaderLen]byte
+		if at+id3.HeaderLen > s.end() || container.ReadFull(src, head[:], at) != nil {
+			return false
+		}
+		switch n := id3.Size(head[:]); {
+		case head[0] == 0xFF && head[1]&0xE0 == 0xE0:
+			return true
+		case n > 0:
+			at += n
+		case string(head[:3]) == "TAG" && at+128 <= s.end():
+			if at += 128; at == s.end() {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+const (
+	// lastFrames is how much of a joined file's audio closing reads, enough for
+	// the four frames in a row the library knows a stream cut out of a file by.
+	lastFrames = 8 << 10
+	// maxClosings bounds the stretches closing tries for the last audio.
+	maxClosings = 4
+)
+
+// closing is doc, src's, or, where files joined end to end left an APEv2 tag
+// between them (joined), src's last frames and what is behind them: mp3gain and
+// other taggers put one behind each file. The library lists every such tag it
+// finds as one behind the audio, and does not say which a value is of, where a
+// reader takes the one the file ends with. With an error it is empty.
+func closing(ctx context.Context, doc *waxlabel.Document, src container.Source, all []stretch) (ends *waxlabel.Document, joined bool, err error) {
+	to := src.Size()
+	for i, tries := len(all)-1, 0; i > 0 && tries < maxClosings; i-- {
+		s := all[i]
+		if !s.audio() && !s.bytes() {
+			continue
+		}
+		if !slices.ContainsFunc(all[:i], stretch.ape) {
+			break
+		}
+		tries++
+		at := max(s.at, s.end()-lastFrames)
+		ends, err := waxlabel.Parse(ctx, io.NewSectionReader(src, at, to-at), waxlabel.WithUnmeasuredAudio())
+		switch {
+		case err == nil && !warned(ends.Warnings(), waxlabel.WarnNoAudioFrames):
+			return ends, true, nil
+		case err != nil && !errors.Is(err, wlerr.ErrUnsupportedFormat) && !errors.Is(err, wlerr.ErrInvalidData):
+			return &waxlabel.Document{}, false, err
+		}
+		// No stream: bytes behind the tags the file ends with, or a tag the
+		// library does not look for there. It knows no cut stream in front of
+		// such bytes, so the next try leaves them out.
+		if to == s.end() {
+			to = s.at
+		}
+	}
+	return doc, false, nil
+}
+
+func warned(ws []waxlabel.Warning, code waxlabel.WarningCode) bool {
+	return slices.ContainsFunc(ws, func(w waxlabel.Warning) bool { return w.Code == code })
 }
 
 // legacyFloor adds to tags the values only a legacy block holds: an MP3 whose

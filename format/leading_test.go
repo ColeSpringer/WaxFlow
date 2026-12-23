@@ -606,7 +606,7 @@ func TestAStrictRefusalIsTheStrictOpensOwn(t *testing.T) {
 	probe := &testutil.CountingSource{Src: container.BytesSource(wv)}
 	_, probeErr := Probe(context.Background(), probe, "", &Options{Strict: true})
 	found := &testutil.CountingSource{Src: container.BytesSource(wv)}
-	tries, err := resolve(found, "")
+	tries, _, err := resolve(found, "")
 	if err != nil || len(tries) != 1 {
 		t.Fatalf("resolve = %d openings, %v; want one", len(tries), err)
 	}

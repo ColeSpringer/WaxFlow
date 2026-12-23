@@ -1,9 +1,15 @@
 package ogg
 
 import (
+	"bytes"
+	"encoding/binary"
+	"strings"
+
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/flacmask"
+	"github.com/colespringer/waxflow/internal/filestamp"
 )
 
 // mapping is the codec-specific half of an Ogg logical bitstream. The Demuxer
@@ -75,6 +81,46 @@ type mapping interface {
 	// back, for a seek that is canceled on the way.
 	heldTiming() int
 	putTiming(int)
+}
+
+// holdsTags reports whether the header packet pkt is a comment header with a
+// comment that says something of the recording (filestamp.Speaks): in each
+// codec's, a vendor string, a count and that many comments follow what names
+// the packet.
+func holdsTags(pkt []byte) bool {
+	if b, ok := bytes.CutPrefix(pkt, []byte("\x03vorbis")); ok {
+		pkt = b
+	} else if b, ok := bytes.CutPrefix(pkt, []byte("OpusTags")); ok {
+		pkt = b
+	} else if len(pkt) >= 4 && pkt[0]&0x7F == flacmask.CommentBlock {
+		pkt = pkt[4:]
+	} else {
+		return false
+	}
+	// next takes a count, and text the bytes one counts, nil past the end.
+	next := func() uint32 {
+		if len(pkt) < 4 {
+			pkt = nil
+			return 0
+		}
+		n := binary.LittleEndian.Uint32(pkt)
+		pkt = pkt[4:]
+		return n
+	}
+	text := func() []byte {
+		n := min(uint64(next()), uint64(len(pkt)))
+		b := pkt[:n]
+		pkt = pkt[n:]
+		return b
+	}
+	text() // the vendor
+	for n := next(); n > 0 && len(pkt) > 0; n-- {
+		key, value, _ := bytes.Cut(text(), []byte{'='})
+		if len(value) > 0 && filestamp.Speaks(strings.ToUpper(string(key))) {
+			return true
+		}
+	}
+	return false
 }
 
 // reporter is the demuxer's warning pair, handed to a mapping that verifies a

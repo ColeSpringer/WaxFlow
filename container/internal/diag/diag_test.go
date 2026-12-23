@@ -130,20 +130,21 @@ func TestRollbackDropsWhatFollowsTheMark(t *testing.T) {
 // TestDemuxersExportNoDiagnosticsMutators: a demuxer holds its Log in an
 // unexported field, so no exported or embedded field, at any depth, reaches
 // it from outside. Each Demuxer exports what it exported before the Log,
-// mp4's DamageCount, the MeasureSamples of wv and ogg, the Tags of adts and
-// the TruncatedSamples of apen aside, and embeds nothing it did not.
+// mp4's DamageCount, the MeasureSamples of wv and ogg, the Tags of adts, the
+// TruncatedSamples of apen, the JoinedTagCount of adts, mpa and ogg and the
+// UnplayedBytes of ogg aside, and embeds nothing it did not.
 func TestDemuxersExportNoDiagnosticsMutators(t *testing.T) {
 	allowed := map[string][]string{
-		"adts":  {"DamageCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "Walk", "Walked", "Warnings"},
+		"adts":  {"DamageCount", "JoinedTagCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "Walk", "Walked", "Warnings"},
 		"aiff":  {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"apen":  {"DamageCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Warnings"},
 		"asf":   {"Chapters", "DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "Walk", "Walked", "Warnings"},
 		"flacn": {"DamageCount", "ReadPacket", "SeekSample", "Tracks", "TruncatedSamples", "Warnings"},
 		"mka":   {"DamageCount", "ReadPacket", "SeekSample", "Tracks", "Walk", "Walked", "Warnings"},
 		"mp4":   {"Brands", "Chapters", "DamageCount", "ReadPacket", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
-		"mpa":   {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
+		"mpa":   {"DamageCount", "IndexSnapshot", "JoinedTagCount", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"mpc":   {"Chapters", "DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Warnings"},
-		"ogg":   {"DamageCount", "IndexSnapshot", "KeepsIndex", "MeasureSamples", "MixedWidth", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
+		"ogg":   {"DamageCount", "IndexSnapshot", "JoinedTagCount", "KeepsIndex", "MeasureSamples", "MixedWidth", "ReadPacket", "RestoreIndex", "SeekSample", "Tracks", "TruncatedSamples", "UnplayedBytes", "Walk", "Walked", "Warnings"},
 		"riff":  {"DamageCount", "IndexSnapshot", "KeepsIndex", "ReadPacket", "RestoreIndex", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Walk", "Walked", "Warnings"},
 		"wv":    {"DamageCount", "MeasureSamples", "ReadPacket", "SeekSample", "Tags", "Tracks", "TruncatedSamples", "Warnings"},
 	}

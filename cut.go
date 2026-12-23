@@ -717,8 +717,9 @@ func cutSource(ctx context.Context, demux container.Demuxer, header, measured co
 // a source that runs out before the end the cut is held to fails the read. A
 // span is applied by wrapping, never through TranscodeOptions. The
 // view is no container.Seeker, since a seek on the source's timeline under the
-// cut's packets would be silently wrong; it forwards Warnings and
-// TruncatedSamples and nothing else outside container.Demuxer.
+// cut's packets would be silently wrong; it forwards Warnings,
+// TruncatedSamples and JoinedTagCount and nothing else outside
+// container.Demuxer.
 //
 // The caller owns demux. Packets stay borrowed as through a plain remux: the
 // view sets only PTS, Padding and Lost. Padding is the plan's trim for the
@@ -786,6 +787,9 @@ func (c *cutDemuxer) TruncatedSamples(track int) int64 {
 	}
 	return container.TruncatedOf(c.Demuxer, track)
 }
+
+// JoinedTagCount forwards the source's count (container.JoinedTags).
+func (c *cutDemuxer) JoinedTagCount() int { return container.JoinedTagsOf(c.Demuxer) }
 
 func (c *cutDemuxer) ReadPacket(pkt *container.Packet) error {
 	for {

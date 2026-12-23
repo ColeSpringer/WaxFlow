@@ -23,8 +23,8 @@ func fixture(t testing.TB, name string) []byte {
 	return b
 }
 
-// FuzzDemux exercises the EBML parser, the block/lacing splitter, the Cues
-// parser, and the seek paths. EBML nesting is an attack surface, so the
+// FuzzDemux exercises the EBML parser, the block/lacing splitter, and the seek
+// paths. EBML nesting is an attack surface, so the
 // invariants are: no panic, no unbounded work, accepted tracks are well-formed,
 // packet production is bounded by the input size, seeks never overshoot the
 // target, and a walk's settled length is the run the packets reported (a

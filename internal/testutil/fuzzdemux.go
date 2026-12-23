@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/colespringer/waxflow/container"
@@ -40,7 +41,9 @@ type DemuxFuzz struct {
 	SeekPTS bool
 	// Walk holds the walk (container.Walker), after the read and the seeks
 	// and on a fresh open: Walked holds after a nil Walk, a second Walk
-	// answers the same, and an open walked to nil reads as one never walked.
+	// answers the same, and an open walked to nil reads as one never walked,
+	// and lands every target, and four inside its length, where one never
+	// walked does.
 	Walk bool
 	// Restore holds the index snapshot (container.Indexer) taken once the
 	// seeks and any walk are done: restored into a fresh open, it lands every
@@ -216,6 +219,13 @@ func (f DemuxFuzz) hold(t testing.TB, raw []byte, d container.Demuxer, strict bo
 		w, plain := f.reopen(t, raw, strict), f.reopen(t, raw, strict)
 		if walked(t, w) == nil {
 			sameReads(t, w, plain, maxPackets)
+			targets := f.Targets
+			if n := w.Tracks()[0].Samples; len(targets) > 0 && n > 0 {
+				targets = append(slices.Clone(targets), n/4, n/2, n-n/4, n-1)
+			}
+			for _, target := range targets {
+				f.sameLanding(t, "one never walked", f.reopen(t, raw, strict), "one walked", w, target)
+			}
 		}
 	}
 	if f.Restore {
@@ -254,12 +264,18 @@ func (f DemuxFuzz) restored(t testing.TB, raw []byte, d container.Demuxer, stric
 	e := f.reopen(t, raw, strict)
 	e.(container.Indexer).RestoreIndex(blob) // accepted or refused, it lands the same
 	for _, target := range f.Targets {
-		want, errD := d.(container.Seeker).SeekSample(context.Background(), 0, target)
-		got, errE := e.(container.Seeker).SeekSample(context.Background(), 0, target)
-		if (errD == nil) != (errE == nil) || got != want {
-			t.Fatalf("seek to %d: the restored open landed at %d (%v), the one its snapshot came from at %d (%v)",
-				target, got, errE, want, errD)
-		}
+		f.sameLanding(t, "the restored open", e, "the one its snapshot came from", d, target)
+	}
+}
+
+// sameLanding holds a seek to target to land d, error or not, where it lands
+// ref; what and refWhat name them.
+func (f DemuxFuzz) sameLanding(t testing.TB, what string, d container.Demuxer, refWhat string, ref container.Demuxer, target int64) {
+	t.Helper()
+	want, errRef := ref.(container.Seeker).SeekSample(context.Background(), 0, target)
+	got, err := d.(container.Seeker).SeekSample(context.Background(), 0, target)
+	if (err == nil) != (errRef == nil) || got != want {
+		t.Fatalf("seek to %d: %s landed at %d (%v), %s at %d (%v)", target, what, got, err, refWhat, want, errRef)
 	}
 }
 

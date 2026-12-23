@@ -1,6 +1,7 @@
 package mka
 
 import (
+	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -24,6 +25,39 @@ type blockHeader struct {
 	frames  []frameLoc
 }
 
+// blockWindow is the window blocks are read through. In a movie they lie among
+// another track's, which a fixed read-ahead would take in whole. A read whose
+// bytes it does not hold takes blockProbe of them, and twice what the last one
+// took while it falls within a Chunk of where that ended, up to a Chunk: audio
+// and small pictures are read as they come, in few reads, and large pictures
+// are passed over.
+type blockWindow struct {
+	srcwin.Window
+	fill, end int64 // how much the last such read took, and where it ended
+}
+
+// blockProbe holds a block's header and most codecs' frames.
+const blockProbe = 4 << 10
+
+func newBlockWindow(src container.Source) blockWindow {
+	return blockWindow{Window: srcwin.New(src, src.Size(), "mka: reading block data")}
+}
+
+func (w *blockWindow) BytesAt(off int64, n int) []byte {
+	if w.Holds(off, n) {
+		return w.Peek(off, n)
+	}
+	w.fill = min(2*w.fill, srcwin.Chunk)
+	if gap := off - w.end; gap > srcwin.Chunk || gap < -srcwin.Chunk {
+		w.fill = 0
+	}
+	w.fill = max(w.fill, blockProbe)
+	b := w.Peek(off, int(max(w.fill, int64(n))))
+	w.end = off + int64(len(b))
+	n = min(n, len(b))
+	return b[:n:n]
+}
+
 // lacing selectors, from bits 0x06 of the block flags byte.
 const (
 	laceNone  = 0
@@ -38,7 +72,7 @@ const (
 // needs them. A read failure surfaces through the window's sticky error, which
 // the caller checks. frames is scratch storage the result reuses, so a linear
 // read allocates nothing per block.
-func parseBlock(w *srcwin.Window, dataOff, size int64, frames []frameLoc) (blockHeader, error) {
+func parseBlock(w *blockWindow, dataOff, size int64, frames []frameLoc) (blockHeader, error) {
 	var bh blockHeader
 	if size < 4 {
 		return bh, malformed("block of %d bytes too short", size)
@@ -137,7 +171,7 @@ func parseBlock(w *srcwin.Window, dataOff, size int64, frames []frameLoc) (block
 // readXiphSizes fills all but the last of sizes from a Xiph lacing table
 // (each size is a run of 0xFF bytes plus a final byte below 255) and returns
 // the offset just past the table.
-func readXiphSizes(w *srcwin.Window, pos, end int64, sizes []int) (int64, error) {
+func readXiphSizes(w *blockWindow, pos, end int64, sizes []int) (int64, error) {
 	for i := 0; i < len(sizes)-1; i++ {
 		total := 0
 		for {
@@ -162,7 +196,7 @@ func readXiphSizes(w *srcwin.Window, pos, end int64, sizes []int) (int64, error)
 // readEBMLSizes fills all but the last of sizes from an EBML lacing table: the
 // first size is an unsigned VINT, each following is a signed VINT difference
 // from its predecessor. It returns the offset just past the table.
-func readEBMLSizes(w *srcwin.Window, pos, end int64, sizes []int) (int64, error) {
+func readEBMLSizes(w *blockWindow, pos, end int64, sizes []int) (int64, error) {
 	prev := int64(0)
 	for i := 0; i < len(sizes)-1; i++ {
 		avail := int(min(8, end-pos))
@@ -193,7 +227,7 @@ func readEBMLSizes(w *srcwin.Window, pos, end int64, sizes []int) (int64, error)
 
 // readErr reports the window's sticky read failure, or an unexpected-EOF-style
 // malformed error when the window simply ran short of data.
-func readErr(w *srcwin.Window, what string) error {
+func readErr(w *blockWindow, what string) error {
 	if err := w.Err(); err != nil {
 		return err
 	}

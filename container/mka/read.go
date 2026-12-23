@@ -70,11 +70,11 @@ func (d *Demuxer) nextFrame() (frameLoc, []byte, error) {
 		}
 	}
 	f := d.pending[d.pendingIdx]
-	d.pendingIdx++
 	data, err := d.frameBytes(f)
 	if err != nil {
-		return frameLoc{}, nil, err
+		return frameLoc{}, nil, err // the frame is still due
 	}
+	d.pendingIdx++
 	return f, data, nil
 }
 
@@ -95,9 +95,11 @@ func (d *Demuxer) timeBlock(frames []frameLoc, discardNS int64) error {
 		return nil
 	}
 	d.w.Trim(frames[0].off)
+	prev := d.vorbisPrevBlock
 	for i := range frames {
 		dur, err := d.frameDur(frames[i])
 		if err != nil {
+			d.vorbisPrevBlock = prev // the block is timed again whole
 			return err
 		}
 		frames[i].dur, frames[i].pad = dur, 0
@@ -222,13 +224,6 @@ func (d *Demuxer) advanceBlock(ctx context.Context) error {
 // stepSegment reads one segment-level element, entering a cluster or skipping
 // anything else. done reports end of stream.
 func (d *Demuxer) stepSegment(ctx context.Context) (done bool, err error) {
-	if d.recording && d.walkLimit >= 0 && d.curOff >= d.walkLimit {
-		// Stopping before the element is read is what makes the walk
-		// resumable: curOff is exactly the limit cluster's first byte, so a
-		// resume enters it, and indexes it, once.
-		d.walkStopped = true
-		return true, nil
-	}
 	if d.curOff >= d.segmentEnd {
 		return true, nil
 	}
@@ -507,21 +502,15 @@ type clusterPos struct {
 	bytes  int64
 }
 
-// ensureWalk frame-counts every block once, building the whole seek index and
-// recording the gapless raw total and DiscardPadding sum. It runs to the end
-// at most once, on the first seek or the first Walk; no open runs it.
-func (d *Demuxer) ensureWalk(ctx context.Context) error { return d.walk(ctx, -1) }
-
 var _ container.Walker = (*Demuxer)(nil)
 
 // Walk implements container.Walker: the full cluster walk, which a measure of
-// an advisory-length file runs anyway (its ceiling is past the last cue and
-// past the seconds cap, so cueLimit answers -1 and the walk runs whole). A
+// an advisory-length file runs anyway (its ceiling is past any stream's end). A
 // strict probe of such a file walks its clusters, by name. The walk runs on
 // its own cursor (see walk), so a Walk mid-read leaves the next packet where
 // it was, and one whose context ends resumes on the next Walk.
 func (d *Demuxer) Walk(ctx context.Context) error {
-	if err := d.ensureWalk(ctx); err != nil {
+	if err := d.walk(ctx, -1); err != nil {
 		return err
 	}
 	d.adoptWalkedLength()
@@ -601,12 +590,14 @@ func (d *Demuxer) restoreReader(s readerState) {
 }
 
 // Walked implements container.Walker: whether the full walk has reached the
-// end of the segment. A walk that failed or was canceled is not finished.
-// Cues do not enter it, for the reason above.
+// end of the segment. A walk that failed, was canceled or stopped at a seek's
+// target is not finished.
 func (d *Demuxer) Walked() bool { return d.walked }
 
-// walk frame-counts blocks into the seek index up to limit, a segment-level
-// byte offset, or -1 for the whole stream.
+// walk frame-counts blocks into the seek index until it has counted past the
+// position until, or the whole stream for -1. Every cluster it has not reached
+// is then anchored past until too, so where a seek there lands is settled. No
+// open runs it, and what it has counted it does not count again.
 //
 // Only a walk that reached the end commits rawTotal, the two trim totals, and
 // the walked flag: whether anything plays after a trim is the whole of what
@@ -614,19 +605,21 @@ func (d *Demuxer) Walked() bool { return d.walked }
 // does not know.
 //
 // The walk runs on a cursor of its own, swapped in for the packet reader's
-// and out again: a Walk mid-read moves nothing, and a walk stopped at a bound
+// and out again: a Walk mid-read moves nothing, and a walk stopped at a target
 // or a cancel resumes where it stood (a scrub would otherwise cost 0.1n +
 // 0.2n + 0.3n where one full walk pays n). The cursor carries the Vorbis
-// block state, so every codec takes the cue bound. A failed walk starts over.
-func (d *Demuxer) walk(ctx context.Context, limit int64) error {
+// block state, so every codec stops alike. A walk its source failed resumes
+// too, at the element that did not arrive, of which nothing is counted yet; one
+// the file's own faults stopped is kept as it stands.
+func (d *Demuxer) walk(ctx context.Context, until int64) error {
 	if d.walked {
 		return nil
 	}
 	if d.walkErr != nil {
 		return d.walkErr
 	}
-	if limit >= 0 && d.walkBegun && d.walkCursor.curOff >= limit {
-		return nil // already counted past this bound
+	if until >= 0 && d.walkBegun && d.walkCumulative > until {
+		return nil
 	}
 	saved := d.saveReader()
 	if d.walkBegun {
@@ -642,53 +635,62 @@ func (d *Demuxer) walk(ctx context.Context, limit int64) error {
 		d.resetReading(d.firstClusterOff)
 		d.walkBegun = true
 	}
-	d.recording, d.walkLimit, d.walkStopped = true, limit, false
+	d.recording = true
 	defer func() {
 		d.walkCursor = d.saveReader()
 		d.restoreReader(saved)
-		d.recording, d.walkLimit = false, -1
+		d.recording = false
 	}()
-	fail := func(e error) error {
-		d.walkBegun = false // the counters ran past the cursor: start over
-		// The file's own faults are kept; a source that failed to read is
-		// tried again by the next walk.
-		if limit < 0 && waxerr.CodeOf(e) != waxerr.CodeSourceUnreadable {
-			d.walkErr = e
-		}
-		return e
+	var ended bool
+	var err error
+	// Through the window set aside, a read that fails stops this walk alone,
+	// not the reader or the walk that goes on from here.
+	if _, failed := d.w.Try(true, func() bool {
+		ended, err = d.walkBlocks(ctx, until)
+		return true
+	}); failed != nil {
+		err = failed
 	}
-	for {
-		err := d.advanceBlock(ctx)
-		if err == io.EOF {
-			break
-		}
-		if waxerr.CodeOf(err) == waxerr.CodeCanceled {
-			return err // paused between elements; the cursor stands
-		}
-		if err != nil {
-			return fail(err)
+	switch code := waxerr.CodeOf(err); {
+	case code == waxerr.CodeCanceled || code == waxerr.CodeSourceUnreadable:
+		return err // paused between elements; the cursor stands
+	case err != nil:
+		d.walkErr = err
+		return err
+	case !ended:
+		return nil
+	}
+	// The stream ended, so the counts are whole whatever was asked for. The
+	// trims that run to the end go back into the raw run, since that is where
+	// SettleLength expects the end trim's frames to be; the inner ones stay out
+	// of both sides.
+	d.rawTotal = d.walkCumulative + d.walkTail
+	d.padding = d.walkTail + d.walkTailOver
+	d.midPadding = d.walkMid
+	d.midCount = d.walkMidCount
+	d.walked = true
+	return nil
+}
+
+// walkBlocks counts blocks from the cursor on, until the count is past until
+// (-1 for none) or the stream has ended.
+func (d *Demuxer) walkBlocks(ctx context.Context, until int64) (ended bool, err error) {
+	for until < 0 || d.walkCumulative <= until {
+		if err := d.advanceBlock(ctx); err == io.EOF {
+			return true, nil
+		} else if err != nil {
+			return false, err
 		}
 		for d.pendingIdx < len(d.pending) {
 			f := d.pending[d.pendingIdx]
 			d.pendingIdx++
 			if d.walkFrames++; d.walkFrames > maxFrames {
-				return fail(malformed("more than %d frames", int64(maxFrames)))
+				return false, malformed("more than %d frames", int64(maxFrames))
 			}
 			d.walkFrame(f)
 		}
 	}
-	if !d.walkStopped {
-		// The stream ended, so the counts are whole even if a bound was set.
-		// The trims that run to the end go back into the raw run, since that
-		// is where SettleLength expects the end trim's frames to be; the
-		// inner ones stay out of both sides.
-		d.rawTotal = d.walkCumulative + d.walkTail
-		d.padding = d.walkTail + d.walkTailOver
-		d.midPadding = d.walkMid
-		d.midCount = d.walkMidCount
-		d.walked = true
-	}
-	return nil
+	return false, nil
 }
 
 // walkFrame counts one frame into the walk, and indexes the cluster it is the
@@ -732,79 +734,20 @@ func (d *Demuxer) walkFrame(f frameLoc) {
 	}
 }
 
-// maxSeekSeconds and maxSeekRate bound the operands of cueLimit's conversion to
-// timestamp units. samplesToNs multiplies both whole seconds and the remainder
-// by a billion, and a declared SamplingFrequency is only required to be
-// positive, so bounding the sample count alone would be tuned to one rate.
-// Anything past either bound falls back to the full walk.
-const (
-	maxSeekSeconds = 1 << 32 // ~136 years; sec*1e9 stays well inside int64
-	maxSeekRate    = 1 << 24 // ~16 MHz; bounds the remainder product
-)
-
-// cueLimit is where the walk may stop when seeking to sample: the first indexed
-// cluster past the target, or -1 for no usable bound (walk it all). The raw
-// target is used, not the pre-roll-adjusted one, so the bound is never early.
-//
-// The target is a position on the trimmed timeline and the cue times are the
-// container's own, which count the trimmed frames, so the converted target
-// lands at or before the cue that holds it: the bound is at least as tight as
-// it was and still never early. Block timestamps continue from the trimmed end
-// after an mkvmerge seam, which is the case that puts a trim mid-file at all.
-func (d *Demuxer) cueLimit(sample int64) int64 {
-	if sample <= 0 {
-		// Zero lands on the first cluster whatever the index says, and
-		// SeekSample reads that off firstClusterOff with nothing indexed.
-		// Otherwise the search picks the cue after the zero-timestamped first
-		// one and walks that whole cluster for an answer it already had, and a
-		// file without Cues walks whole.
-		return d.firstClusterOff
+// seekWalk walks far enough to place a seek whose decode restarts at or before
+// raw. A cancel and a read that failed are the seek's own, and the next seek
+// goes on from there. A walk the file's own faults stopped is Walk's to report:
+// a strict seek refuses with it, a tolerant one lands on what was indexed.
+func (d *Demuxer) seekWalk(ctx context.Context, raw int64) error {
+	if raw == 0 {
+		return nil // the first cluster, whatever is in it
 	}
-	d.resolveCues()
-	rate := int64(d.setup.fmt.Rate)
-	if len(d.cues) == 0 || rate <= 0 {
-		return -1
+	err := d.walk(ctx, raw)
+	switch waxerr.CodeOf(err) {
+	case waxerr.CodeCanceled, waxerr.CodeSourceUnreadable:
+		return err
 	}
-	if rate > maxSeekRate || sample/rate > maxSeekSeconds {
-		return -1
-	}
-	t := samplesToNs(sample, int(rate)) / d.timestampScale
-	i := sort.Search(len(d.cues), func(i int) bool { return d.cues[i].time > t })
-	if i >= len(d.cues) {
-		return -1 // past the last indexed cluster: nothing to bound with
-	}
-	// Read back the one entry this seek uses; parseCues checks none of them.
-	// One element header, and a stale offset costs only the seeks using it.
-	off := d.cues[i].off
-	if e, kind, err := d.readChild(off, d.segmentEnd); err != nil || kind != childOK || e.id != idCluster {
-		return -1
-	}
-	return off
-}
-
-// seekWalk walks far enough to place a seek to sample. Cues supply byte offsets
-// only; the frame walk still counts the samples, since a CueTime is a
-// millisecond timestamp and cannot name a sample position.
-//
-// A wrong index can only make a landing earlier or slower, never wrong: the
-// bound decides where the walk stops, and landing early is already
-// SeekSample's contract, with format.Media pre-rolling the remainder.
-func (d *Demuxer) seekWalk(ctx context.Context, sample int64) error {
-	if d.walked {
-		return nil
-	}
-	limit := d.cueLimit(sample)
-	var err error
-	if limit < 0 {
-		err = d.ensureWalk(ctx)
-	} else {
-		err = d.walk(ctx, limit)
-	}
-	// A cancel is the seek's own, and so is a bounded walk's failure, which
-	// the next seek tries again. A full walk the file's damage stopped is
-	// Walk's to report: a strict seek refuses with it, a tolerant one lands
-	// on what the walk indexed.
-	if err == nil || limit >= 0 || d.log.Strict() || waxerr.CodeOf(err) == waxerr.CodeCanceled {
+	if d.log.Strict() {
 		return err
 	}
 	return nil
@@ -826,10 +769,10 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 	if !d.haveFirstCluster {
 		return 0, nil
 	}
-	if err := d.seekWalk(ctx, sample); err != nil {
+	searchRaw := max(sample-d.seekPreRollSamples, 0)
+	if err := d.seekWalk(ctx, searchRaw); err != nil {
 		return 0, err
 	}
-	searchRaw := max(sample-d.seekPreRollSamples, 0)
 	clusterOff, landed := d.firstClusterOff, int64(0)
 	if len(d.clusterIndex) > 0 {
 		// The last cluster anchored at or before the search point.
@@ -842,6 +785,9 @@ func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int6
 		}
 		clusterOff = d.clusterIndex[idx].off
 		landed = d.clusterIndex[idx].sample
+	}
+	if d.w.Err() != nil {
+		d.w = newBlockWindow(d.src) // the read starts over, behind one that failed
 	}
 	d.resetReading(clusterOff)
 	d.running = landed

@@ -78,6 +78,19 @@ func Size(b []byte) (total int64, hasHeader bool) {
 	return total, hasHeader
 }
 
+// HeaderSize is Size read from the front: the total byte length of the tag
+// whose optional header b begins with, or 0 when it begins with none.
+func HeaderSize(b []byte) int64 {
+	if !StartsTag(b) {
+		return 0
+	}
+	n := int64(binary.LittleEndian.Uint32(b[12:16])) + FooterLen
+	if n < 2*FooterLen || n > maxTagBytes {
+		return 0
+	}
+	return n
+}
+
 // StartsTag reports whether b begins with the tag's optional header, the
 // confirmation for an extent whose footer declared one.
 func StartsTag(b []byte) bool {
@@ -211,6 +224,19 @@ func ParseItems(items []byte, count int) map[string][]string {
 	}
 	tags, _ := parseItems(items, count)
 	return tags
+}
+
+// ItemLen is the length of the item b opens with, whose value may run on past
+// b, or 0 where b holds no item's head whole.
+func ItemLen(b []byte) int64 {
+	if len(b) < 8 {
+		return 0
+	}
+	key := bytes.IndexByte(b[8:], 0)
+	if key < 0 {
+		return 0
+	}
+	return 8 + int64(key) + 1 + int64(binary.LittleEndian.Uint32(b[0:4]))
 }
 
 // parseItems reads up to count items off the front of items, and counts the

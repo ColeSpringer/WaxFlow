@@ -327,6 +327,9 @@ func TestALinkOfAnotherFormatEndsTheTrack(t *testing.T) {
 			if ws := d.Warnings(); len(ws) != 1 || ws[0].Kind != container.Note || ws[0].Msg != c.note || ws[0].Offset != int64(len(c.first)) {
 				t.Errorf("%s: findings %v, want the note %q at %d once", c.name, ws, c.note, len(c.first))
 			}
+			if got := d.UnplayedBytes(); got != int64(len(c.next)) {
+				t.Errorf("%s: %d bytes behind the track, want %d", c.name, got, len(c.next))
+			}
 		}
 	}
 }
@@ -947,5 +950,67 @@ func TestAStreamThatEndsFirstInItsGroupReadsToItsEnd(t *testing.T) {
 	}
 	if tr := d.Tracks()[0]; tr.Chained != 0 || tr.Samples != 40*960-312 || !d.Walked() {
 		t.Errorf("the track says %d samples, %d chained, walked %v", tr.Samples, tr.Chained, d.Walked())
+	}
+}
+
+// TestAChainCountsTheLinksWhoseTagsAreUnread: a reader of a chained file's tags
+// reads the first link that plays, so those of each link behind it that plays
+// are unread, where it holds any: an Icecast source names each song in a link of
+// its own, liquidsoap names none and opens a file with headers alone, and an
+// encoder given nothing to name leaves its stamp.
+func TestAChainCountsTheLinksWhoseTagsAreUnread(t *testing.T) {
+	link := func(serial uint32, audio bool, comments ...string) []byte {
+		tags := binary.LittleEndian.AppendUint32([]byte("OpusTags\x02\x00\x00\x00me"), uint32(len(comments)))
+		for _, c := range comments {
+			tags = append(binary.LittleEndian.AppendUint32(tags, uint32(len(c))), c...)
+		}
+		out := slices.Concat(buildPage(flagBOS, 0, serial, 0, muxOpusHead(312)), buildPage(0, 0, serial, 1, tags))
+		if !audio {
+			return append(out, buildPage(flagEOS, 1, serial, 2)...)
+		}
+		return append(out, buildPage(flagEOS, 960, serial, 2, []byte{31<<3 | 0x4, 0, 0})...)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want int
+	}{
+		{"an ezstream rip of three songs", fixtureLocal(t, "ezstream-opus.opus"), 2},
+		{"the same in Vorbis", fixtureLocal(t, "ezstream-vorbis.ogg"), 2},
+		{"a liquidsoap file, its links untagged", fixtureLocal(t, "liquidsoap-chain.opus"), 0},
+		{"FLAC", slices.Concat(flacLink(t, 1, 2), flacLink(t, 2, 2)), 0},
+		{"headers alone, then two songs", slices.Concat(link(1, false, "TITLE=a"), link(2, true, "TITLE=b"), link(3, true, "TITLE=c")), 1},
+		{"a song, then headers alone", slices.Concat(link(1, true, "TITLE=a"), link(2, false, "TITLE=b")), 0},
+		{"three songs, the second untagged", slices.Concat(link(1, true, "TITLE=a"), link(2, true), link(3, true, "TITLE=c")), 1},
+		{"one song", link(1, true, "TITLE=a"), 0},
+		{"three songs stamped alone", slices.Concat(link(1, true, "encoder=Lavc62 libopus"), link(2, true, "encoder=Lavc62 libopus"),
+			link(3, true, "ENCODER=opusenc", "ENCODER_OPTIONS=--bitrate 96")), 0},
+		{"three songs with a level alone", slices.Concat(link(1, true, "R128_TRACK_GAIN=-512"), link(2, true, "R128_TRACK_GAIN=100"),
+			link(3, true, "replaygain_track_gain=-3.00 dB")), 0},
+		{"a stamp in front of a title, and an empty title", slices.Concat(link(1, true), link(2, true, "encoder=Lavc62 libopus", "title=b"),
+			link(3, true, "TITLE=")), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			walked := open(t, tc.raw, false)
+			walk(t, walked)
+			restored := open(t, tc.raw, false)
+			if blob := walked.IndexSnapshot(); blob != nil {
+				if !restored.RestoreIndex(blob) {
+					t.Fatal("the link table did not restore")
+				}
+				// A split's pieces each restore it and read a part.
+				if got := restored.JoinedTagCount(); got != tc.want {
+					t.Errorf("a restored link table counts %d, want %d", got, tc.want)
+				}
+			}
+			for how, d := range map[string]*Demuxer{"a read": open(t, tc.raw, false), "a read behind a walk": walked, "a read of a restored chain": restored} {
+				if _, err := readEvery(d); err != io.EOF {
+					t.Fatal(err)
+				}
+				if got := d.JoinedTagCount(); got != tc.want {
+					t.Errorf("%s counts %d, want %d", how, got, tc.want)
+				}
+			}
+		})
 	}
 }

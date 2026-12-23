@@ -5,30 +5,35 @@ depends on.
 
 ## WaxLabel
 
-### Reading the tags alone walks the audio
+### An ID3v1 tag `id3v2` wrote is taken for no tag
 
-`Parse` measures every track, and a caller that wants only the tags, pictures,
-chapters and lyrics waits for it. From an SSD, nothing cached:
+`id3v2 -t "Café Zoë – “Live”" song.mp3` (0.1.12, the version Debian and Ubuntu
+package) keeps the low bits of each character in the ID3v1 title, so a dash, a
+curly quote and the Cyrillic capitals А to П leave a control byte there, and it
+stores a year as typed (`-y "c. 1950"` as `c. 1`). `LooksLikeID3v1` refuses both:
 
-- a 467 MB Matroska movie takes 11581 reads and 2.0 s, where 1.13.1 took 5961
-  and 0.85 s; a 46 GB one takes 35 s by the 1.14.0 changelog;
-- an hour of WMA from ffmpeg takes 19386 reads of 60 MB, where 1.13.1 took 6
-  of 2 KB;
-- an hour of ADTS, of MP3 with no Xing frame, as a radio rip is, or of Opus in
-  Matroska is read whole, 55 MB.
+- the song warns `trailing-bytes`, "128 byte(s) after the MPEG stream belong to
+  no tag", and the tag is not listed;
+- three chapters tagged so and joined read 6 s of their 21, in MP3 and in ADTS:
+  the first tag ends the stream, and the two chapters behind it, 246,144 bytes of
+  the MP3, are trailing bytes.
 
-Wanted: a `ParseOption` that leaves the audio unmeasured. The tags, families,
-legacy content, pictures, chapters, lyrics and their warnings read as now, with
-no cluster, packet or frame walked for a length alone, and `TotalSamples` and
-`Duration` read 0.
+Wanted: 128 bytes that open with `TAG` are an ID3v1 tag, whatever their text and
+year hold, where the stream's frames end right in front of them at the end of the
+file, and where a frame or another tag opens right behind them between joined
+streams.
 
-### An encoder's settings are copied as if they were the work's
+### An APEv2 tag between joined files is read as the whole file's
 
-dBpoweramp writes the command line its encoder ran with into every FLAC it
-makes, as `Encoder Settings=-compression-level-5 -verify`, and Picard names the
-same field `ENCODERSETTINGS`. `waxlabel copy rip.flac song.mp3` leaves the FLAC's
-`Encoder` behind and carries these onto the MP3, which then states a FLAC
-encoder's settings as its own.
+mp3gain leaves an APEv2 tag behind every file it levels, and kid3 and mutagen
+write a title there when asked to. Joined, three such chapters read whole, and:
 
-Wanted: `DescribesOwnAudio` true for `ENCODER SETTINGS` and `ENCODERSETTINGS`,
-so a copy leaves them out as it does `ENCODER_OPTIONS`.
+- `Families` lists the values of the first chapter's tag beside the last one's,
+  with nothing to tell which is which, so a caller that takes a legacy value the
+  ID3v2 tag lacks gets the title "Chapter 1; Chapter 3";
+- the file warns `trailing-bytes`, "242202 byte(s) after an APE tag are audio the
+  stream goes on with", and `duplicate-tag-block`, though nothing is lost.
+
+Wanted: an APE tag the audio goes on behind is a tag between joined streams, as
+an ID3 one there is: in no family and no legacy content, told by the warning
+those have.

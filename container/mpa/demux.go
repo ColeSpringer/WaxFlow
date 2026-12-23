@@ -31,7 +31,7 @@ const (
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples for a file that has not changed.
-const DemuxerVersion = "mpa-demux-5"
+const DemuxerVersion = "mpa-demux-6"
 
 // Demuxer reads one MP3 track from an elementary stream source.
 type Demuxer struct {
@@ -51,6 +51,10 @@ type Demuxer struct {
 // container.Seeker and container.Warner.
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
 	d := &Demuxer{log: diag.New("mp3: ", opts)}
+	var front map[string][]string
+	if opts != nil {
+		front = opts.Front
+	}
 	d.walk = mpegframes.New(src, src.Size(), mpegframes.Options{
 		Prefix:  "mp3: ",
 		Warn:    func(off int64, msg string) error { return d.warn(off, "%s", msg) },
@@ -60,6 +64,7 @@ func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer,
 		// run of NULs behind the frames is recognizedTrailer's to answer.
 		Trailers: trailer.APEv2 | trailer.ID3v1 | trailer.ID3v2 | trailer.Lyrics3,
 		Joined:   true,
+		Front:    front,
 		Free:     true,
 	})
 	if err := d.parse(); err != nil {
@@ -132,6 +137,9 @@ func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
 // TruncatedSamples implements container.Truncated: what the metadata frame's
 // count declares past the run, known once the walk has reached its end.
 func (d *Demuxer) TruncatedSamples(int) int64 { return d.walk.Truncated() }
+
+// JoinedTagCount implements container.JoinedTags.
+func (d *Demuxer) JoinedTagCount() int { return d.walk.JoinedTags() }
 
 // recognizedTrailer reports whether the region from off to the end of
 // data is plain tag baggage: ID3v1, APEv2, an appended ID3v2, Lyrics3,

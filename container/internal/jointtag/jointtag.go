@@ -1,8 +1,11 @@
-// Package jointtag passes the ID3 tags between files joined end to end in a
-// bare run of frames, by waxlabel's rule (its id3.PassJoint): a tag ends where
+// Package jointtag passes the tags between files joined end to end in a bare
+// run of frames. An ID3 tag ends by waxlabel's rule (its id3.PassJoint): where
 // its frames and padding end, short of its size, when a metadata frame opens
 // there or frames run from there to exactly where its size lands; otherwise
-// it is as long as it declares.
+// it is as long as it declares. An APEv2 tag, which mp3gain and other taggers
+// leave behind a file, is as long as its header and its footer both declare. An
+// ID3v1 tag is known by its magic alone where the stream goes on behind it.
+// The package counts the streams whose tags nothing reads, too (says.go).
 package jointtag
 
 import (
@@ -10,7 +13,9 @@ import (
 	"io"
 
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/internal/apev2"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
+	"github.com/colespringer/waxflow/container/internal/trailer"
 	"github.com/colespringer/waxflow/internal/id3"
 	"github.com/colespringer/waxflow/waxerr"
 )
@@ -18,8 +23,6 @@ import (
 const (
 	// MaxTags bounds the tags passed at one joint.
 	MaxTags = 8
-	// id3v1Len is an ID3v1 tag's length.
-	id3v1Len = 128
 	// A run's passes read probeFloor bytes and one in probeShare of the bytes
 	// in front of the tags passed, at most; past that share a tag is as long
 	// as it declares. waxlabel reads a tag in the 64 KiB its walk holds for
@@ -50,19 +53,23 @@ type Stream[F any] interface {
 // Result is what Pass finds: At, where the tags it passed end; Tags, how many;
 // On, whether the stream goes on at At, Frame being the frame it opens with
 // there; Over, whether a tag was taken as long as it declares though nothing
-// read in it bears that out.
+// read in it bears that out; Closes, what the APEv2 and ID3v1 tags say, which
+// the file in front ends with, and Opens the ID3v2 ones, which the one behind
+// opens with.
 type Result[F any] struct {
-	At    int64
-	Tags  int
-	On    bool
-	Over  bool
-	Frame F
+	At            int64
+	Tags          int
+	On            bool
+	Over          bool
+	Closes, Opens Says
+	Frame         F
 }
 
-// Joints is a run's passes and what they have read. They read the source a
-// run's window reads through windows of their own, so the walk's stays where
-// it is.
+// Joints is a run's passes, what they have read, and the streams whose tags go
+// unread. They read the source a run's window reads through windows of their
+// own, so the walk's stays where it is.
 type Joints struct {
+	tally
 	src    container.Source
 	win    *srcwin.Window
 	prefix string
@@ -75,10 +82,14 @@ func New(src container.Source, win *srcwin.Window, prefix string) Joints {
 	return Joints{src: src, win: win, prefix: prefix}
 }
 
-// OpensTag reports whether b opens with an ID3v2 or ID3v1 tag's magic, the
+// OpensTag reports whether b opens with the magic of a tag Pass knows, the
 // bytes a pass is worth asking about.
 func OpensTag(b []byte) bool {
-	return len(b) >= 3 && (string(b[:3]) == "ID3" || string(b[:3]) == "TAG")
+	if len(b) < 3 {
+		return false
+	}
+	magic := string(b[:3])
+	return magic == "ID3" || magic == "TAG" || magic == "APE"
 }
 
 // Pass passes the tags at off, short of the end of the window's data, at most
@@ -188,12 +199,17 @@ func (p *pass) runs(follow func(read Reader, at, to int64) bool, at, to int64) b
 func passTags[F any](p *pass, off int64, s Stream[F]) Result[F] {
 	r := Result[F]{At: off}
 	for range MaxTags {
-		n, v2 := jointTag(p.read(r.At, id3v1Len))
-		if n == 0 {
+		n, kind := jointTag(p.read, r.At)
+		to := r.At + n
+		if n == 0 || kind == oddID3v1 && !landsAt(p.read, to, p.end, s) {
 			break
 		}
-		to := r.At + n
-		if v2 {
+		switch kind {
+		case id3v1, oddID3v1:
+			r.Closes = both(r.Closes, id3v1Says(p.read(r.At, trailer.ID3v1Len)))
+		case ape:
+			r.Closes = both(r.Closes, speaking(apeItems(p.read, r.At, n)))
+		case id3v2:
 			landed, asked := false, false
 			lands := func() bool {
 				if !asked {
@@ -201,10 +217,11 @@ func passTags[F any](p *pass, off int64, s Stream[F]) Result[F] {
 				}
 				return landed
 			}
-			short, sure := to, false
+			short, sure, says := to, false, Says{}
 			if !p.tight {
-				short, sure = shortEnd(p.look, r.At, to, p.end, lands)
+				short, sure, says = shortEnd(p.look, r.At, to, p.end, lands)
 			}
+			r.Opens = both(r.Opens, says)
 			if short < to {
 				if f, frame, head := s.Opens(p.look, short); frame && (head || lands() && p.runs(s.Runs, short, to)) {
 					r.At, r.Tags, r.On, r.Frame = short, r.Tags+1, true, f
@@ -229,24 +246,25 @@ func passTags[F any](p *pass, off int64, s Stream[F]) Result[F] {
 // where they reach it, and where only the reading behind the likelier does and
 // something opens there (lands); to unborne where they cannot be read, and
 // where a v2.4 tag's two readings of its frame sizes end apart, neither
-// reaching it.
-func shortEnd(read Reader, off, to, end int64, lands func() bool) (int64, bool) {
+// reaching it. says is what they say of the recording, empty where nothing can
+// be read of it.
+func shortEnd(read Reader, off, to, end int64, lands func() bool) (short int64, sure bool, says Says) {
 	t, ok, err := id3.Walk(tagSource{read: read, end: min(end, to)}, off, end, nil)
 	if err != nil || !ok || len(t.Readings) == 0 {
-		return to, false
+		return to, false, Says{}
 	}
 	r := t.Readings
 	switch {
 	case r[0].End >= to:
-		return to, true
+		return to, true, t.Says
 	case len(r) > 1 && r[1].End >= to:
 		if lands() {
-			return to, true
+			return to, true, t.Says
 		}
 	case len(r) > 1 && r[1].End != r[0].End:
-		return to, false
+		return to, false, t.Says
 	}
-	return r[0].End, true
+	return r[0].End, true, t.Says
 }
 
 // landsAt reports whether something opens at to, where a tag's size lands:
@@ -255,49 +273,48 @@ func landsAt[F any](read Reader, to, end int64, s Stream[F]) bool {
 	if to >= end {
 		return to == end
 	}
-	if n, _ := jointTag(read(to, id3v1Len)); n > 0 {
+	if n, _ := jointTag(read, to); n > 0 {
 		return true
 	}
 	_, frame, _ := s.Opens(read, to)
 	return frame
 }
 
-// jointTag is the length the tag b opens with declares, as a file joined
-// behind another opens with one, and whether it is an ID3v2 tag: an ID3v1
-// tag's where b holds one, else an ID3v2 tag's by its header, 0 for none.
-func jointTag(b []byte) (int64, bool) {
-	if len(b) >= id3v1Len && looksLikeID3v1(b[:id3v1Len]) {
-		return id3v1Len, false
-	}
-	n := id3.Size(b)
-	return n, n > 0
-}
+// tagKind is the kind of tag jointTag found.
+type tagKind int
 
-// looksLikeID3v1 reports whether b, 128 bytes, is an ID3v1 tag rather than
-// bytes that happen to open with its magic, as waxlabel judges it: the year
-// is digits, spaces or NULs, and the text fields hold no control bytes, the
-// comment's last two bytes left out where they are a v1.1 track number.
-func looksLikeID3v1(b []byte) bool {
-	if len(b) != id3v1Len || string(b[:3]) != "TAG" {
-		return false
-	}
-	for _, c := range b[93:97] {
-		if (c < '0' || c > '9') && c != ' ' && c != 0 {
-			return false
+const (
+	id3v1 tagKind = iota
+	// oddID3v1 opens with an ID3v1 tag's magic and holds what no such tag
+	// should: id3lib's id3v2 keeps the low bits of a character past Latin-1, a
+	// curly quote's a control byte, and any year its user types.
+	oddID3v1
+	id3v2
+	ape
+)
+
+// jointTag is the length and the kind of the tag at at, 0 for none, as one
+// file ends with or the next opens with: an ID3v1 tag's, an ID3v2 tag's by its
+// header, or an APEv2 tag's where its footer states what its header does.
+func jointTag(read Reader, at int64) (int64, tagKind) {
+	b := read(at, trailer.ID3v1Len)
+	if len(b) == trailer.ID3v1Len && string(b[:3]) == "TAG" {
+		if _, ok := trailer.ReadID3v1(b); !ok {
+			return trailer.ID3v1Len, oddID3v1
 		}
+		return trailer.ID3v1Len, id3v1
 	}
-	comment := 127
-	if b[125] == 0 && b[126] != 0 {
-		comment = 125
+	if n := id3.Size(b); n > 0 {
+		return n, id3v2
 	}
-	for _, field := range [2][]byte{b[3:93], b[97:comment]} {
-		for _, c := range field {
-			if c >= 1 && c <= 8 || c == 11 || c == 12 || c >= 14 && c <= 31 || c == 127 {
-				return false
-			}
-		}
+	n := apev2.HeaderSize(b)
+	if n == 0 {
+		return 0, ape
 	}
-	return true
+	if total, _ := apev2.Size(read(at+n-apev2.FooterLen, apev2.FooterLen)); total != n {
+		return 0, ape
+	}
+	return n, ape
 }
 
 // tagSource is the bytes read serves, up to end, as id3.Walk reads a source.

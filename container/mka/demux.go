@@ -3,7 +3,6 @@ package mka
 import (
 	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/colespringer/waxflow/codec"
@@ -12,7 +11,6 @@ import (
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/codecname"
 	"github.com/colespringer/waxflow/container/internal/diag"
-	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -75,7 +73,8 @@ type Demuxer struct {
 	recording    bool                   // walk is building the index
 
 	// In-flight walk state, carried across calls so a walk that stopped, at a
-	// bound or a cancel, extends the index rather than restarting.
+	// seek's target, a cancel or a failed read, extends the index rather than
+	// restarting.
 	walkCumulative int64 // running sample count on the delivered timeline
 	walkRaw        int64 // running sample count on the raw one, every frame whole
 	walkMid        int64 // running sum of the inner trims seen so far
@@ -91,24 +90,19 @@ type Demuxer struct {
 	walkFrames    int   // running frame count, against maxFrames
 	walkBytes     int64 // running byte count of those frames
 	walkCluster   int64 // where the newest cluster starts until a frame of it is counted, else 0
-	walkLimit     int64
-	walkStopped   bool // the walk in progress hit walkLimit rather than the end
 	// walkCursor is the walk's own reader cursor, where the last walk stood;
 	// walkBegun says it holds one, and the counters above describe what lies
 	// before it.
 	walkCursor readerState
 	walkBegun  bool
-	// walkErr is a full walk's failure, kept: Walk reports it again and a
-	// seek lands on what the walk indexed, with no second walk.
+	// walkErr is the fault of the file's own that stopped a walk, Walk's or a
+	// seek's, kept: Walk reports it again and a seek lands on what the walk
+	// indexed, with no second walk.
 	walkErr error
-
-	// Cues, parsed lazily on the first seek. Byte offsets only; see seekWalk.
-	cues         []cueEntry
-	cuesResolved bool
 
 	// Reading state: the frame iterator's cursor over clusters and blocks,
 	// one struct so a walk can save and restore it whole.
-	w srcwin.Window
+	w blockWindow
 	readerState
 
 	log                    diag.Log
@@ -125,8 +119,7 @@ func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer,
 		size:           src.Size(),
 		timestampScale: defaultTimestampScale,
 		seekPositions:  map[uint32]int64{},
-		w:              srcwin.New(src, src.Size(), "mka: reading block data"),
-		walkLimit:      -1,
+		w:              newBlockWindow(src),
 	}
 	d.log = diag.New("mka: ", opts)
 	if err := d.parse(); err != nil {
@@ -420,110 +413,8 @@ func (d *Demuxer) readViaSeek(id uint32, cap int64, parse func([]byte) error) er
 
 func (d *Demuxer) parseTracksAt(body []byte) error { return d.parseTracks(body) }
 
-// cueEntry is one index point: a cluster's timestamp and its byte offset.
-type cueEntry struct {
-	time int64
-	off  int64
-}
-
-// resolveCues parses the Cues index on first use. Nothing about reading it may
-// fail a seek: the index is an optimization, so a bad one leaves it empty and
-// the walk unbounded, exactly as a file with no Cues. Raising would also make
-// the outcome depend on call order, since cuesResolved latches before the read.
-func (d *Demuxer) resolveCues() {
-	if d.cuesResolved {
-		return
-	}
-	d.cuesResolved = true
-	_ = d.readViaSeek(idCues, maxCuesElement, d.parseCues)
-}
-
-// parseCues reads the Cues index: one entry per CuePoint naming the selected
-// track, as an absolute cluster offset, sorted by time.
-//
-// Past maxCuePoints the index is thinned rather than truncated, as recordCue
-// does. Truncating in file order would leave a head-only index, where every
-// seek past the retained part finds no bound at all.
-//
-// Offsets are range-checked but not read back; cueLimit checks the one entry a
-// seek picks. Checking all of them would cost a scattered read apiece on the
-// first seek, and would discard the whole index over one stale offset.
-func (d *Demuxer) parseCues(body []byte) error {
-	var out []cueEntry
-	seen, stride := 0, 1
-	err := walkElements(body, func(id uint32, data []byte) error {
-		if id != idCuePoint {
-			return nil
-		}
-		e, ok := d.parseCuePoint(data)
-		if !ok {
-			return nil
-		}
-		if seen%stride == 0 {
-			if len(out) == maxCuePoints {
-				for i := range maxCuePoints / 2 {
-					out[i] = out[2*i]
-				}
-				out = out[:maxCuePoints/2]
-				stride *= 2
-			}
-			out = append(out, e)
-		}
-		seen++
-		return nil
-	})
-	if err != nil {
-		return nil // a damaged index is dropped, not raised
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].time < out[j].time })
-	d.cues = out
-	return nil
-}
-
-// parseCuePoint reads one CuePoint's time and its cluster position for the
-// selected track. One omitting CueTrack is taken; a single-track file often
-// writes none.
-func (d *Demuxer) parseCuePoint(body []byte) (cueEntry, bool) {
-	var e cueEntry
-	haveTime, havePos := false, false
-	_ = walkElements(body, func(id uint32, data []byte) error {
-		switch id {
-		case idCueTime:
-			if v := int64(beUint(data)); v >= 0 {
-				e.time, haveTime = v, true
-			}
-		case idCueTrackPositions:
-			if havePos {
-				return nil
-			}
-			var track uint64
-			pos := int64(-1)
-			haveTrack := false
-			_ = walkElements(data, func(cid uint32, cdata []byte) error {
-				switch cid {
-				case idCueTrack:
-					track, haveTrack = beUint(cdata), true
-				case idCueClusterPosition:
-					pos = int64(beUint(cdata))
-				}
-				return nil
-			})
-			if pos >= 0 && (!haveTrack || track == d.sel.number) {
-				// A position near int64's ceiling wraps the sum negative,
-				// which the range check below rejects.
-				e.off, havePos = d.segmentDataOff+pos, true
-			}
-		}
-		return nil
-	})
-	if !haveTime || !havePos || e.off < d.segmentDataOff || e.off >= d.segmentEnd {
-		return cueEntry{}, false
-	}
-	return e, true
-}
-
-// parseSeekHead records the byte positions SeekHead advertises for Tracks,
-// Info, and Cues. Positions are relative to the segment's data start.
+// parseSeekHead records the byte positions SeekHead advertises. Positions are
+// relative to the segment's data start.
 func (d *Demuxer) parseSeekHead(body []byte) {
 	_ = walkElements(body, func(id uint32, data []byte) error {
 		if id != idSeek {
@@ -667,7 +558,7 @@ func parseAudioSettings(t *trackEntry, body []byte) {
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer
 // deliver other samples for a file that has not changed.
-const DemuxerVersion = "mka-demux-6"
+const DemuxerVersion = "mka-demux-7"
 
 // selectTrack picks the first audio track carrying a codec this build decodes,
 // preferring a track the file marks usable and then one it marks default
@@ -735,7 +626,9 @@ func (d *Demuxer) selectTrack() error {
 		}
 	}
 	if setup.haveAAC {
-		d.probeImplicitSBR(&setup, chosen)
+		if err := d.probeImplicitSBR(&setup, chosen); err != nil {
+			return err
+		}
 	}
 	if err := setup.fmt.Valid(); err != nil {
 		return container.UnusableFormat("mka", setup.fmt, err)
@@ -794,7 +687,7 @@ const maxProbeChildren = 64
 // reader where it was: the read meets the same bytes again and reports them
 // then.
 func (d *Demuxer) firstFrameHead(t *trackEntry) (head []byte, at int64, ok bool) {
-	d.firstFrames(t, maxProbeChildren, -1, func(f frameLoc) bool {
+	_ = d.firstFrames(t, maxProbeChildren, -1, func(f frameLoc) bool {
 		if b := d.restoredPrefix(t, f, mp3.HeaderLen); len(b) == mp3.HeaderLen {
 			head, at, ok = append([]byte(nil), b...), f.off, true
 		}
@@ -809,14 +702,15 @@ func (d *Demuxer) firstFrameHead(t *trackEntry) (head []byte, at int64, ok bool)
 // into the cluster, which bounds what reading the block headers costs. It
 // reads through the window set aside, which keeps what it read; a block it
 // cannot parse is passed over and records no damage, so the read meets it
-// again and reports it then. fn reads frames through d.w.
-func (d *Demuxer) firstFrames(t *trackEntry, children int, span int64, fn func(f frameLoc) bool) {
+// again and reports it then. fn reads frames through d.w. A read that fails
+// ends it, and is the error.
+func (d *Demuxer) firstFrames(t *trackEntry, children int, span int64, fn func(f frameLoc) bool) error {
 	if !d.haveFirstCluster {
-		return
+		return nil
 	}
 	cl, kind, err := d.readChild(d.firstClusterOff, d.segmentEnd)
 	if err != nil || kind != childOK || cl.id != idCluster {
-		return
+		return err
 	}
 	end := d.segmentEnd
 	if !cl.unknownSize {
@@ -825,22 +719,24 @@ func (d *Demuxer) firstFrames(t *trackEntry, children int, span int64, fn func(f
 	off := cl.dataOff
 	for range children {
 		if off >= end || span >= 0 && off-cl.dataOff > span {
-			return
+			return nil
 		}
 		e, kind, err := d.readChild(off, end)
 		if err != nil || kind != childOK || e.unknownSize || e.clamped {
-			return
+			return err
 		}
 		if cl.unknownSize && isSegmentLevel(e.id) {
-			return
+			return nil
 		}
 		block := e
 		if e.id == idBlockGroup {
-			block = d.groupBlock(e)
+			if block, err = d.groupBlock(e); err != nil {
+				return err
+			}
 		}
 		if block.id == idSimpleBlock || block.id == idBlock {
 			more := true
-			_, _ = d.w.Try(true, func() bool {
+			if _, err := d.w.Try(true, func() bool {
 				bh, err := parseBlock(&d.w, block.dataOff, block.size, nil)
 				if err != nil || bh.track != t.number {
 					return false
@@ -851,13 +747,16 @@ func (d *Demuxer) firstFrames(t *trackEntry, children int, span int64, fn func(f
 					}
 				}
 				return true
-			})
+			}); err != nil {
+				return err
+			}
 			if !more {
-				return
+				return nil
 			}
 		}
 		off = e.dataEnd()
 	}
+	return nil
 }
 
 // The implicit-SBR probe's bounds. Thirty-two frames is three times fdk's
@@ -878,28 +777,28 @@ const (
 // plain AAC-LC config at the core rate. Either way the extensions ride in the
 // access units, so the track's first frames, from the first cluster only,
 // are run through aac.DetectSBR, and a hit rewrites the config as the
-// explicit HE-AAC one.
-func (d *Demuxer) probeImplicitSBR(s *codecSetup, t *trackEntry) {
+// explicit HE-AAC one. What they say decides how the track sounds, so a read
+// that fails here is the open's.
+func (d *Demuxer) probeImplicitSBR(s *codecSetup, t *trackEntry) error {
 	cfg := s.aacCfg
 	psOnly := cfg.SBR && !cfg.PS && cfg.ChannelConfig == 1 && cfg.ExtensionRate == 2*cfg.SampleRate
 	sbrToo := !cfg.SBR && cfg.SampleRate <= 24000 && cfg.ChannelConfig >= 1 && cfg.ChannelConfig <= 6
 	if cfg.FrameLength != 1024 || !psOnly && !sbrToo {
-		return
+		return nil
 	}
 	var frames []frameLoc
-	d.firstFrames(t, sbrProbeChildren, sbrProbeSpan, func(f frameLoc) bool {
+	if err := d.firstFrames(t, sbrProbeChildren, sbrProbeSpan, func(f frameLoc) bool {
 		if len(t.framePrefix)+f.size > sbrProbeFrame {
 			return false
 		}
 		frames = append(frames, f)
 		return len(frames) < sbrProbeFrames
-	})
-	if len(frames) == 0 {
-		return
+	}); err != nil || len(frames) == 0 {
+		return err
 	}
 	var sbr, ps bool
 	var perr error
-	_, _ = d.w.Try(true, func() bool {
+	if _, err := d.w.Try(true, func() bool {
 		i := 0
 		var buf []byte
 		sbr, ps, perr = aac.DetectSBR(cfg, func() []byte {
@@ -916,48 +815,54 @@ func (d *Demuxer) probeImplicitSBR(s *codecSetup, t *trackEntry) {
 			return buf
 		})
 		return true
-	})
+	}); err != nil {
+		return err
+	}
 	if perr != nil {
 		d.note(frames[0].off, "SBR probe failed on the first frame (%v); reading the track as its AudioSpecificConfig says", perr)
-		return
+		return nil
 	}
 	if psOnly && !ps || sbrToo && !sbr {
-		return
+		return nil
 	}
 	asc, err := aac.BuildHEASC(cfg.SampleRate, cfg.ChannelConfig, ps && cfg.Channels == 1)
 	if err != nil {
 		d.note(frames[0].off, "implicit SBR detected but not expressible (%v); reading the track as its AudioSpecificConfig says", err)
-		return
+		return nil
 	}
 	he, err := aac.ParseASC(asc)
 	if err != nil {
-		return
+		return nil
 	}
 	f, err := he.Format()
 	if err != nil {
-		return
+		return nil
 	}
 	*s = aacSetup(he, asc, f)
+	return nil
 }
 
 // groupBlock returns the Block inside a BlockGroup, or an element of ID 0
-// when the first few children hold none.
-func (d *Demuxer) groupBlock(g element) element {
+// when the first few children hold none. Only a read that fails is an error.
+func (d *Demuxer) groupBlock(g element) (element, error) {
 	off, end := g.dataOff, g.dataEnd()
 	for range 8 {
 		if off >= end {
 			break
 		}
 		e, err := d.readElement(off, end)
+		if waxerr.CodeOf(err) == waxerr.CodeSourceUnreadable {
+			return element{}, err
+		}
 		if err != nil || e.unknownSize {
 			break
 		}
 		if e.id == idBlock {
-			return e
+			return e, nil
 		}
 		off = e.dataEnd()
 	}
-	return element{}
+	return element{}, nil
 }
 
 // finalizeTrack builds the container.Track, resolving gapless trims. An open

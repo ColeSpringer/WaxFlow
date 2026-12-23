@@ -412,7 +412,7 @@ func timelineSeconds(boundaries []waxflow.MemberBoundary, rate int) float64 {
 // has not run it: a frame index to build (MP3, bare or in a WAV or AIFF-C;
 // ADTS), or a cluster walk behind an advisory length (a Matroska file, whose
 // Opus or Vorbis track no longer settles at open either; its Cues do not help,
-// since the measure's ceiling is past the last one). A fragmented MP4 joined
+// since they give the container's clock, not samples). A fragmented MP4 joined
 // that list, and its verdict moved with it: its length comes from a segment
 // index or a header duration, neither of which is a measurement, so it now
 // mints through a job where it used to mint inline. That is the cheaper of

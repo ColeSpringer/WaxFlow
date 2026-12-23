@@ -22,6 +22,9 @@ type VBRInfo struct {
 	// Music is the extension's music length, the stream's bytes as its
 	// encoder counted them, 0 when it states none.
 	Music int64
+	// Constant says the frame is an Info frame, whose stream is of one bit
+	// rate.
+	Constant bool
 	// Joined says the run goes on past the stream this frame counts (see
 	// Options.Joined). Frames is then the whole run's count where every
 	// joined stream stated its own, each later stream's metadata frame among
@@ -111,6 +114,7 @@ func parseVBRTagAt(frame []byte, off int) (VBRInfo, bool) {
 	if len(frame) >= off+8 {
 		magic := string(frame[off : off+4])
 		if magic == "Xing" || magic == "Info" {
+			tag.Constant = magic == "Info"
 			flags := binary.BigEndian.Uint32(frame[off+4:])
 			p := off + 8
 			take := func(n int) []byte {

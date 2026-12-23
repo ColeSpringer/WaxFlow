@@ -76,31 +76,42 @@ func TestAHeaderWithNoFrameCountKeepsItsTrims(t *testing.T) {
 
 // TestAMetadataFrameOpensAStreamWhereNoTotalIsStated: where the head states no
 // total, a metadata frame the walk meets opens a stream with its own trims,
-// though no byte count names the join. Behind a stated total the count bounds
-// the run, and what lies past it opens nothing; a wrapped run opens nothing.
+// though no byte count names the join. Behind a stated total any frame opens one
+// where the frames counted end, as in two of this tree's own streams joined, or
+// one and a file with no header; behind bytes that are none the count bounds the
+// run, and nothing opens there but a metadata frame. Nothing does in a wrapped
+// run.
 func TestAMetadataFrameOpensAStreamWhereNoTotalIsStated(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
 		data                  []byte
-		stated                [3]int64 // samples, delay, padding
+		stated                [4]int64 // samples, delay, padding, trims inside
 		trims                 map[int][2]int64
 		samples, padding, mid int64
 	}{
-		{"after frames with no header", slices.Concat(frames(4), stream(5, 576, 1000)), [3]int64{-1, 0, 0},
+		{"after frames with no header", slices.Concat(frames(4), stream(5, 576, 1000)), [4]int64{-1, 0, 0, 0},
 			map[int][2]int64{4: {0, frameSPF}, 5: {1105, 0}, 9: {0, 471}},
 			4*frameSPF + 5*frameSPF - 1105 - 471, 471, frameSPF + 1105},
-		{"after a header with no count", slices.Concat(noCountFrame(576, 1000), frames(3), stream(4, 576, 1200)), [3]int64{-1, 1105, 471},
+		{"after a header with no count", slices.Concat(noCountFrame(576, 1000), frames(3), stream(4, 576, 1200)), [4]int64{-1, 1105, 471, 0},
 			map[int][2]int64{2: {0, 471}, 3: {0, frameSPF}, 4: {1105, 0}, 7: {0, 671}},
 			3*frameSPF - 1105 - 471 + 4*frameSPF - 1105 - 671, 671, 471 + frameSPF + 1105},
-		{"behind a stated total", slices.Concat(xingFrame(5, true, 576, 1000), frames(5), stream(4, 576, 1200)), [3]int64{5*frameSPF - 1105 - 471, 1105, 471},
+		{"where the frames counted end", slices.Concat(xingFrame(5, true, 576, 1000), frames(5), stream(4, 576, 1200)),
+			[4]int64{5*frameSPF - 1105 - 471 + 4*frameSPF - 1105 - 671, 1105, 671, 471 + frameSPF + 1105},
+			map[int][2]int64{4: {0, 471}, 5: {0, frameSPF}, 6: {1105, 0}},
+			5*frameSPF - 1105 - 471 + 4*frameSPF - 1105 - 671, 671, 471 + frameSPF + 1105},
+		{"frames where the frames counted end", slices.Concat(xingFrame(5, true, 576, 1000), frames(7), stream(4, 576, 1200)), [4]int64{-1, 1105, 0, 471},
+			map[int][2]int64{4: {0, 471}, 7: {0, frameSPF}, 8: {1105, 0}, 11: {0, 671}},
+			7*frameSPF - 1105 - 471 + 4*frameSPF - 1105 - 671, 671, 471 + frameSPF + 1105},
+		{"behind a stated total", slices.Concat(xingFrame(5, true, 576, 1000), frames(5), make([]byte, 700), frames(2), stream(4, 576, 1200)),
+			[4]int64{5*frameSPF - 1105 - 471, 1105, 471, 0},
 			map[int][2]int64{},
-			5*frameSPF - 1105 - 471, 10*frameSPF - 1105 - (5*frameSPF - 1105 - 471), 0},
+			5*frameSPF - 1105 - 471, 12*frameSPF - 1105 - (5*frameSPF - 1105 - 471), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var o walkOpts
 			w, _ := beginBare(t, tc.data, &o)
-			if st := w.Stated(); st.Samples != tc.stated[0] || st.Delay != tc.stated[1] || st.Padding != tc.stated[2] || st.MidPadding != 0 {
-				t.Errorf("stated %d samples, trims %d/%d, %d inside; want %v and none", st.Samples, st.Delay, st.Padding, st.MidPadding, tc.stated)
+			if st := w.Stated(); [4]int64{st.Samples, st.Delay, st.Padding, st.MidPadding} != tc.stated {
+				t.Errorf("stated %d samples, trims %d/%d, %d inside; want %v", st.Samples, st.Delay, st.Padding, st.MidPadding, tc.stated)
 			}
 			if got := trimsOf(packets(t, w)); !maps.Equal(got, tc.trims) {
 				t.Errorf("the packets carry trims %v, want %v", got, tc.trims)

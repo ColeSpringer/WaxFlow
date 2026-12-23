@@ -49,10 +49,12 @@ const (
 
 // chain is the run of leading tags resolveChain resolved: where the stream
 // is looked for, and the damage met on the way, one warning for each tag
-// whose declared size was not believed.
+// whose declared size was not believed. front is what the first tag that says
+// something of the recording says (id3.Tag.Says).
 type chain struct {
-	end  int64
-	lead []container.Warning
+	end   int64
+	lead  []container.Warning
+	front map[string][]string
 }
 
 // resolveChain resolves the leading ID3v2 tags of src, up to maxLeadingTags
@@ -93,7 +95,9 @@ func resolveChain(src container.Source, head []byte) (chain, *headCache, error) 
 		if r.warn != nil {
 			c.lead = append(c.lead, *r.warn)
 		}
-		c.end = r.next
+		if c.end = r.next; c.front == nil {
+			c.front = r.says
+		}
 		if r.stream {
 			break
 		}
@@ -188,12 +192,13 @@ func pastChainEnd(src container.Source) (int64, error) {
 
 // tagEnd is where resolveTag left one tag: where the chain goes on, the
 // tag's own offset where none starts there, whether that is a stream found
-// inside what the tag declares, and the declared size as damage where it was
-// not believed.
+// inside what the tag declares, the declared size as damage where it was not
+// believed, and what the tag says of the recording.
 type tagEnd struct {
 	next   int64
 	stream bool
 	warn   *container.Warning
+	says   map[string][]string
 }
 
 // resolveTag resolves the tag at off. A size that fits is believed where the
@@ -206,9 +211,10 @@ type tagEnd struct {
 // (streamIn), and none believes the size or, past the source's end, leaves
 // the tag its header. Only formats with a FindStart count at a position; a
 // stream of another behind the frames is taken where nothing else is found.
-func resolveTag(src container.Source, off int64) (tagEnd, error) {
+func resolveTag(src container.Source, off int64) (r tagEnd, err error) {
 	size := src.Size()
 	t, ok, err := id3.Walk(src, off, size, stopsWalk)
+	defer func() { r.says = t.Says }()
 	if err != nil {
 		return tagEnd{}, unreadable(err)
 	}

@@ -324,7 +324,7 @@ walk:
 	for i := range n {
 		title, size, err := d.readTextSample(at[i].off, at[i].size, titles)
 		if read += size; err != nil || read > maxChapterTextBytes {
-			return nil, false, false
+			return nil, false, false // a read that failed is the open's (opened)
 		}
 		ch := Chapter{Start: addClamp(ticksToDuration(times[i], ct.timescale), offset), Title: title}
 		if i+1 < len(times) {
@@ -351,7 +351,7 @@ func (d *Demuxer) readTextSample(off, size int64, titles *titleReader) (title st
 		return "", 0, nil
 	}
 	var head [2]byte
-	if err := container.ReadFull(d.src, head[:], off); err != nil {
+	if err := d.read(head[:], off, "chapter title"); err != nil {
 		return "", 0, err
 	}
 	n = min(int64(be16(head[:])), size-2)
@@ -359,7 +359,7 @@ func (d *Demuxer) readTextSample(off, size int64, titles *titleReader) (title st
 		return "", 0, nil
 	}
 	raw := make([]byte, n)
-	if err := container.ReadFull(d.src, raw, off+2); err != nil {
+	if err := d.read(raw, off+2, "chapter title"); err != nil {
 		return "", 0, err
 	}
 	return titles.read(raw), n, nil

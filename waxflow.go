@@ -174,6 +174,13 @@ type TranscodeResult struct {
 	// whole source, for a header that states no length, and for a window
 	// that stops short of the source's end (Slice).
 	TruncatedSamples int64
+	// UnplayedBytes counts the bytes the source goes on for in a stream that
+	// does not play on from its track (format.Info.Unplayed), so the output
+	// lacks what they hold.
+	UnplayedBytes int64
+	// JoinedTags counts the streams joined into the source whose tags nothing
+	// reads (format.Info.JoinedTags), so the output lacks them.
+	JoinedTags int
 }
 
 // LossNote returns the one warning line LostSamples and TruncatedSamples
@@ -185,6 +192,22 @@ func (r *TranscodeResult) LossNote() string {
 		return ""
 	}
 	return lossNote(r.LostSamples, r.TruncatedSamples, r.Format.Rate)
+}
+
+// UnplayedNote returns the line UnplayedBytes warrants, or "" for none. It is
+// apart from LossNote, since the source is not damaged.
+func (r *TranscodeResult) UnplayedNote() string {
+	if r == nil {
+		return ""
+	}
+	return unplayedNote(r.UnplayedBytes)
+}
+
+func unplayedNote(n int64) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the source goes on for %d bytes in a stream of another codec or format, which does not play", n)
 }
 
 // lossNote is LossNote's wording for a result at rate, which says how long
@@ -408,7 +431,9 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 		ClippedSamples: clipped, TruePeak: truePeak, Quantized: chain.Quantized(),
 		InputWarnings:    slices.Clone(found.Warnings),
 		LostSamples:      rescale(found.Lost-lostBefore, l, m),
-		TruncatedSamples: rescale(found.Truncated, l, m)}, nil
+		TruncatedSamples: rescale(found.Truncated, l, m),
+		UnplayedBytes:    found.Unplayed,
+		JoinedTags:       found.JoinedTags}, nil
 }
 
 // lengthWalker is the deferred walk both domains expose under the same two

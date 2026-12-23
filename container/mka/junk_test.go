@@ -16,23 +16,13 @@ import (
 const resyncWindow = 64 << 10
 
 // insertJunk returns file with junk inserted at at, a Segment child's
-// offset, and every position that names a byte at or past at moved to match:
-// the Cues, the SeekHead entries, and a stated Segment size.
+// offset, and what the reader goes by that names a byte at or past at moved to
+// match: the SeekHead entries, and a stated Segment size.
 func insertJunk(t *testing.T, file []byte, at int, junk []byte) []byte {
 	t.Helper()
 	_, segData, definite := segment(t, file)
 	rel := uint64(at - segData)
-	out := file
-	if _, _, ok := segChild(t, file, idCues); ok {
-		pts := cueEntriesOf(t, file)
-		for i := range pts {
-			if uint64(pts[i].pos) >= rel {
-				pts[i].pos += int64(len(junk))
-			}
-		}
-		out = replaceCues(t, file, pts)
-	}
-	out = append([]byte(nil), out...)
+	out := append([]byte(nil), file...)
 	// SeekPosition is a fixed 8-byte integer in this muxer's entries.
 	_, shPos, _ := segChild(t, out, idSeekHead)
 	_, shBody, shEnd := readElemAt(t, out, segData+shPos)
@@ -71,10 +61,10 @@ func junkDecoys() []byte {
 
 // TestJunkBetweenSegmentChildren: bytes that head no element are stepped over
 // to the next Segment-level element, up to 64 KiB of them, so every block
-// arrives on every path, and a seek bounded by Cues past the junk lands where
-// the read does. Junk ahead of the first cluster is met at open, which a
-// strict open refuses; junk after it is met by the read and the walk, which
-// strict refuses there, having delivered the blocks before it.
+// arrives on every path, and a seek past the junk lands where the read does.
+// Junk ahead of the first cluster is met at open, which a strict open refuses;
+// junk after it is met by the read and the walk, which strict refuses there,
+// having delivered the blocks before it.
 func TestJunkBetweenSegmentChildren(t *testing.T) {
 	file := IndexPCM(t, true)
 	children, blocks := segmentChildren(t, file)
@@ -104,14 +94,13 @@ func TestJunkBetweenSegmentChildren(t *testing.T) {
 				strictOpen:   tc.header,
 				strictBlocks: wholeBefore(blocks, tc.at),
 			})
-			// A seek past the junk takes the Cues bound, the cue after the
-			// fourth cluster, and lands where the same seek on the clean file
-			// does.
+			// A seek past the junk stops at its target, and lands where the
+			// same seek on the clean file does.
 			target := int64(130) * indexBlock
-			if !boundTaken(t, bad, target) {
-				t.Error("a seek past the junk did not take the Cues bound")
+			got, _, d := landAll(t, bad, []int64{target})
+			if d.walked {
+				t.Error("a seek past the junk walked the whole file")
 			}
-			got, _, _ := landAll(t, bad, []int64{target})
 			want, _, _ := landAll(t, file, []int64{target})
 			if got[0] != want[0] {
 				t.Errorf("a seek to %d past the junk landed at %d, on the clean file at %d", target, got[0], want[0])

@@ -243,6 +243,7 @@ data track occupies part of the file the split says what it skipped.`,
 				sp.readMeta(cmd, info.Tags, plan.Format.Channels != track.Fmt.Channels)
 			}
 
+			joined := 0 // the joined streams whose tags the pieces' reads passed
 			for _, p := range pieces {
 				if p.skip != "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "skipping %s\n", p.skip)
@@ -256,7 +257,9 @@ data track occupies part of the file the split says what it skipped.`,
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", name)
 				clippingNote(cmd.ErrOrStderr(), res)
 				lossNote(cmd.ErrOrStderr(), res) // this piece's own, not the source's
+				joined = max(joined, res.JoinedTags)
 			}
+			sp.album.NoteJoinedTags(joined)
 			return nil
 		},
 	}

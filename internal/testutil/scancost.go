@@ -211,3 +211,20 @@ func (s *FailingSource) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (s *FailingSource) Size() int64 { return s.Src.Size() }
+
+// FailingRead is Source with one read that fails, the one behind N others, or
+// none for N below zero. Failed says whether it has.
+type FailingRead struct {
+	container.Source
+	N      int
+	Failed bool
+}
+
+func (s *FailingRead) ReadAt(p []byte, off int64) (int, error) {
+	if s.N == 0 {
+		s.N, s.Failed = -1, true
+		return 0, ErrSourceDown
+	}
+	s.N = max(s.N-1, -1)
+	return s.Source.ReadAt(p, off)
+}

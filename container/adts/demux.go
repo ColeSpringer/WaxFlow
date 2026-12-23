@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/aac"
@@ -69,6 +70,9 @@ type Demuxer struct {
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
 	d := &Demuxer{src: src, w: srcwin.New(src, src.Size(), "adts: reading frame data"), log: diag.New("adts: ", opts)}
 	d.joints = jointtag.New(src, &d.w, "adts: ")
+	if opts != nil {
+		d.joints.Front(opts.Front)
+	}
 	if err := d.parse(); err != nil {
 		return nil, err
 	}
@@ -98,6 +102,9 @@ func (d *Demuxer) parse() error {
 		} else {
 			break
 		}
+	}
+	if off > 0 {
+		d.joints.Front(jointtag.Says{}) // a tag, which nothing here reads
 	}
 
 	first, h, ok := d.nextFrame(off, off+maxResync)
@@ -247,12 +254,17 @@ func (d *Demuxer) stripTrailers(floor int64) error {
 	// from stays where it is. The probes decide where the audio ends, so a
 	// read that fails is the open's.
 	end := d.w.DataEnd()
+	var v1 []byte
 	if _, err := d.w.Try(false, func() bool {
+		if at := end - trailer.ID3v1Len; at >= floor {
+			v1 = slices.Clone(d.w.Peek(at, trailer.ID3v1Len))
+		}
 		end, d.tags = trailer.PeelAll(&d.w, trailer.APEv2|trailer.ID3v1|trailer.ID3v2|trailer.Lyrics3, floor, end)
 		return true
 	}); err != nil {
 		return err
 	}
+	d.joints.Back(d.tags, v1)
 	d.w.SetDataEnd(end)
 	return nil
 }
@@ -324,6 +336,9 @@ func (d *Demuxer) Tags() map[string][]string { return d.tags }
 
 // DamageCount implements container.Damaged.
 func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
+
+// JoinedTagCount implements container.JoinedTags.
+func (d *Demuxer) JoinedTagCount() int { return d.joints.Unread(d.done) }
 
 // extend grows the frame index by one and reports whether it did. The
 // window is trimmed to the last indexed frame first, and the next header is
@@ -403,7 +418,8 @@ func (d *Demuxer) extend(ctx context.Context) (bool, error) {
 			switch {
 			case found:
 			case r.On:
-				d.note(next, "%d bytes of ID3 tags between frames, where another stream was joined on", r.At-next)
+				d.note(next, "%d bytes of tags between frames, where another stream was joined on", r.At-next)
+				d.joints.Took(r.Closes, r.Opens)
 				cand, nh, joined = r.At, r.Frame, true
 			case r.Tags > 0 && r.At == d.w.DataEnd() && !r.Over:
 				d.done = true

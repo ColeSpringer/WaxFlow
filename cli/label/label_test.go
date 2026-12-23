@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -629,6 +630,104 @@ func TestLegacyOnlyValuesAreCarried(t *testing.T) {
 			t.Errorf("a tag whose values were all carried warned: %v", info.Warnings)
 		}
 	})
+	// Files joined end to end keep a tag between them, and a reader takes the
+	// one at the end: neither the others' values nor a word of where they lie.
+	t.Run("the last APEv2 tag of files joined", func(t *testing.T) {
+		chapter := func(title, gain string, more ...apeItem) []byte {
+			return append(encode(t, "mp3"), apev2(append([]apeItem{{key: "Title", value: title}, {key: "MP3GAIN_UNDO", value: "-010,-010,N"},
+				{key: "REPLAYGAIN_TRACK_GAIN", value: gain}, {key: "Cover Art (Front)", value: "c.png\x00" + string(smallPNG()) + title, binary: true}}, more...)...)...)
+		}
+		src := slices.Concat(chapter("One", "+0.230000 dB", apeItem{key: "Composer", value: "Not Theirs"}), chapter("Two", "+0.130000 dB"),
+			chapter("Three", "+0.110000 dB"))
+		info, err := label.New().Read(t.Context(), container.BytesSource(src), "mp3", meta.ReadOptions{Pictures: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]string{"TITLE": {"Three"}, "MP3GAIN_UNDO": {"-010,-010,N"}, "REPLAYGAIN_TRACK_GAIN": {"+0.110000 dB"}}
+		if !reflect.DeepEqual(info.Tags, want) {
+			t.Errorf("tags %q, want the last tag's %q", info.Tags, want)
+		}
+		if len(info.Pictures) != 1 || !bytes.HasSuffix(info.Pictures[0].Data, []byte("Three")) {
+			t.Errorf("%d pictures, want the last tag's one", len(info.Pictures))
+		}
+		if len(info.Warnings) != 0 {
+			t.Errorf("tags between joined files warned: %v", info.Warnings)
+		}
+		// Nor does what stands behind that tag change it, or a tag behind the
+		// one of a file that was never joined, which nothing reads.
+		padded, err := label.New().Read(t.Context(), container.BytesSource(append(slices.Clip(src), make([]byte, 160)...)), "mp3", meta.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(padded.Tags, want) || len(padded.Warnings) != 1 || !strings.Contains(padded.Warnings[0], "160 byte") {
+			t.Errorf("zeros behind them: tags %q, warnings %v; want %q and one of the zeros", padded.Tags, padded.Warnings, want)
+		}
+		one, err := label.New().Read(t.Context(), container.BytesSource(append(chapter("One", "+0.230000 dB"), "ID3\x04\x00\x00\x00\x00\x00\x0fTIT2\x00\x00\x00\x05\x00\x00\x03late"...)), "mp3", meta.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := one.Tags["TITLE"]; !slices.Equal(got, []string{"One"}) || len(one.Warnings) != 1 {
+			t.Errorf("an ID3v2 tag behind the APEv2 one of one file: TITLE %q, warnings %v; want its own and one of the other", got, one.Warnings)
+		}
+		// With none at the end there is none to read.
+		info, err = label.New().Read(t.Context(), container.BytesSource(append(src, encode(t, "mp3")...)), "mp3", meta.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(info.Tags) != 0 || len(info.Warnings) != 0 {
+			t.Errorf("with an untagged file joined on: tags %q, warnings %v; want none", info.Tags, info.Warnings)
+		}
+	})
+	// An ADTS stream's last, where it is short: the library lists the audio in
+	// front of it as bytes.
+	t.Run("the last APEv2 tag of ADTS files joined", func(t *testing.T) {
+		adts, err := os.ReadFile(filepath.Join("..", "..", "container", "adts", "testdata", "stereo.aac"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		chapter := func(title string) []byte {
+			return slices.Concat(adts, apev2(apeItem{key: "Title", value: title}))
+		}
+		src := slices.Concat(chapter("One"), chapter("Two"), chapter("Three"))
+		info, err := label.New().Read(t.Context(), container.BytesSource(src), "aac", meta.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Tags["TITLE"]; !slices.Equal(got, []string{"Three"}) || len(info.Warnings) != 0 {
+			t.Errorf("TITLE %q, warnings %v; want the last file's and none", got, info.Warnings)
+		}
+	})
+	// The bytes id3v2 leaves of a title past Latin-1 are a tag to the engine,
+	// which passes them, and none to the library.
+	t.Run("an ID3v1 tag the library does not know", func(t *testing.T) {
+		src := slices.Concat(encode(t, "mp3"), []byte("TAG\x13;020 1"), make([]byte, 118))
+		info, err := label.New().Read(t.Context(), container.BytesSource(src), "mp3", meta.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(info.Warnings) != 0 {
+			t.Errorf("a tag at the end of an MP3 warned: %v", info.Warnings)
+		}
+	})
+	// What nothing reads and nothing else tells of still warns.
+	t.Run("bytes behind an MP3 that are lost", func(t *testing.T) {
+		mp3, page := encode(t, "mp3"), []byte(strings.Repeat("<p>502 Bad Gateway</p>", 40))
+		ape := apev2(apeItem{key: "Title", value: "One"})
+		for name, raw := range map[string][]byte{
+			"a tag cut short":                slices.Concat(mp3, ape[:len(ape)-10]),
+			"an ID3v2 tag cut short":         slices.Concat(mp3, []byte("ID3\x04\x00\x00\x00\x00\x02\x0fTIT2\x00\x00\x00\x05\x00\x00\x03late")),
+			"a page behind an ID3v1 tag":     slices.Concat(mp3, ape, id3v1("One", "Author"), page),
+			"bytes in the middle of the run": slices.Concat(mp3[:len(mp3)/2], page, mp3[len(mp3)/2:]),
+		} {
+			info, err := label.New().Read(t.Context(), container.BytesSource(raw), "mp3", meta.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(info.Warnings, func(w string) bool { return strings.Contains(w, "[trailing-bytes]") }) {
+				t.Errorf("%s: warnings %v, want one of the bytes", name, info.Warnings)
+			}
+		}
+	})
 	t.Run("an APEv2 tag behind a FLAC stream", func(t *testing.T) {
 		path := writeEncoded(t, "flac", "native.flac")
 		if err := label.New().Apply(t.Context(), path,
@@ -1129,6 +1228,23 @@ func TestEncoderStampsAreNotes(t *testing.T) {
 	}
 	if got := info.Tags["ENCODER"]; len(got) != 1 {
 		t.Errorf("ENCODER = %q, want the one stamp", got)
+	}
+}
+
+// TestAChainIsANote: liquidsoap opens a file with a link of headers alone, which
+// is the chain an unmeasured parse still sees. The engine says which links'
+// tags go unread, and here none holds any.
+func TestAChainIsANote(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "container", "ogg", "testdata", "liquidsoap-chain.opus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := label.New().Read(t.Context(), container.BytesSource(raw), "opus", meta.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Warnings) != 0 || !slices.ContainsFunc(info.Notes, func(s string) bool { return strings.Contains(s, "chained-stream") }) {
+		t.Errorf("warnings %v, notes %v; want the chain as a note alone", info.Warnings, info.Notes)
 	}
 }
 

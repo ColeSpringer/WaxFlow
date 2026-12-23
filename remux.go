@@ -735,6 +735,9 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 				if t.ID == track.ID {
 					track = t
 					plan.Track.Samples = t.Samples
+					if t.Codec == codec.MP3 {
+						plan.Track.Padding = t.Padding // its muxer counts the frames from it
+					}
 					plan.Track.SamplesExact, plan.Track.SamplesAdvisory = t.SamplesExact, t.SamplesAdvisory
 					break
 				}
@@ -831,7 +834,8 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 	format.RefreshWarnings(&found, demux)
 	return &TranscodeResult{Samples: trailer.Samples, Format: track.Fmt, Container: plan.Container,
 		InputWarnings: found.Warnings, LostSamples: copied.lost,
-		TruncatedSamples: container.TruncatedOf(demux, track.ID)}, nil
+		TruncatedSamples: container.TruncatedOf(demux, track.ID),
+		UnplayedBytes:    found.Unplayed, JoinedTags: found.JoinedTags}, nil
 }
 
 // runPlan is planRemux for a run, which refuses what a plan declines.

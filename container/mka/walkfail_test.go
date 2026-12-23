@@ -149,7 +149,7 @@ func TestWarningsAreCappedDedupedAndCounted(t *testing.T) {
 			t.Errorf("one damaged block read twice was listed %d times, want once: %v", n, d.Warnings())
 		}
 		// Met twice, by the read and the read again: a seek to 0 walks
-		// nothing, Cues or not.
+		// nothing.
 		if got := container.DamageOf(d); got != 2 {
 			t.Errorf("DamageOf = %d after meeting the damage twice", got)
 		}

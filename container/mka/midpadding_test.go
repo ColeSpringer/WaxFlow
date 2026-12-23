@@ -33,8 +33,8 @@ type MidPadding struct {
 	MidPad int64
 	EndPad int64
 	Raw    int64
-	// Seekable writes the fixture through an io.WriteSeeker, so it carries a
-	// Cues index and a seek of it takes the bounded walk.
+	// Seekable writes the fixture through an io.WriteSeeker, so it carries
+	// Cues and stated sizes.
 	Seekable bool
 }
 
@@ -243,9 +243,10 @@ func TestMidStreamDiscardPadding(t *testing.T) {
 	}
 }
 
-// TestMidPaddingWalkRetryAfterFailure: a bounded walk that dies partway has
-// advanced the trim counters as well as the sample count, so the restart must
-// reset all of them. A fresh demuxer over the same bytes is the control.
+// TestMidPaddingWalkRetryAfterFailure: a seek's walk that a failed read stops
+// partway has advanced the trim counters as well as the sample count, and the
+// walk that goes on adds to all of them, none twice. A fresh demuxer over the
+// same bytes is the control.
 func TestMidPaddingWalkRetryAfterFailure(t *testing.T) {
 	p := buildMidPadding(t, MidPadding{
 		Blocks: 500, BlockDur: 480, Mid: 100, MidPad: 48, EndPad: 96, Seekable: true,
@@ -265,19 +266,13 @@ func TestMidPaddingWalkRetryAfterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDemuxer: %v", err)
 	}
-	// Resolve while reads work, so the seek below takes the bounded path: a
-	// full walk keeps its failure and would never retry.
-	d.resolveCues()
-	if len(d.cues) == 0 {
-		t.Fatal("no Cues; the seek below would not be a bounded walk")
-	}
 	// Fail across the padded block, so the dead walk has counted a trim.
 	f.from, f.to, f.armed = int64(len(p.File))/8, int64(len(p.File))/2, true
 	if _, err := d.SeekSample(context.Background(), 0, p.Raw/2); err == nil {
 		t.Fatal("the seek succeeded through a failing source")
 	}
 	if d.walkErr != nil {
-		t.Fatal("the failed walk was the full one; this test needs the bounded path")
+		t.Fatal("the source's fault was kept as the file's")
 	}
 
 	f.armed = false

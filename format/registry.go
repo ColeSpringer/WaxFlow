@@ -99,13 +99,15 @@ type driver struct {
 type openOptions struct {
 	strict bool
 	base   int64
-	// lead is what was left in front of the source (see resolve).
-	lead []container.Warning
+	// lead is what was left in front of the source, and front what a tag there
+	// says of the recording (see resolve).
+	lead  []container.Warning
+	front map[string][]string
 }
 
 // demuxerOptions is o as a demuxer takes it.
 func (o openOptions) demuxerOptions() *container.DemuxerOptions {
-	return &container.DemuxerOptions{Strict: o.strict, Base: o.base, Lead: o.lead}
+	return &container.DemuxerOptions{Strict: o.strict, Base: o.base, Lead: o.lead, Front: o.front}
 }
 
 // drivers is the explicit ordered magic table (no blank-import

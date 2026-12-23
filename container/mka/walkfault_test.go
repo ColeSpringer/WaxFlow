@@ -3,9 +3,14 @@ package mka
 import (
 	"context"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"io"
+	"slices"
 	"testing"
 
+	"github.com/colespringer/waxflow/audio"
+	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/internal/testutil"
 	"github.com/colespringer/waxflow/waxerr"
@@ -158,9 +163,10 @@ func (s *flakyHeaders) ReadAt(p []byte, off int64) (int, error) {
 
 func (s *flakyHeaders) Size() int64 { return s.src.Size() }
 
-// TestATransientFaultDoesNotLatchTheWalk: a full walk a read fault stopped is
-// tried again by the next seek or Walk, which succeed once the source serves;
-// only the file's own faults are kept.
+// TestATransientFaultDoesNotLatchTheWalk: a seek whose walk a read fault
+// stopped fails with it, since a landing short of the target would have the
+// caller decode all that lies between. The next seek or Walk tries again and
+// succeeds once the source serves; only the file's own faults are kept.
 func TestATransientFaultDoesNotLatchTheWalk(t *testing.T) {
 	p := BuildMidPadding(t)
 	fresh, err := NewDemuxer(container.BytesSource(p.File), nil)
@@ -178,8 +184,8 @@ func TestATransientFaultDoesNotLatchTheWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	src.armed = true
-	if _, err := d.SeekSample(t.Context(), 0, target); err != nil {
-		t.Fatalf("a tolerant seek over a faulting source failed: %v; it lands on what was indexed", err)
+	if at, err := d.SeekSample(t.Context(), 0, target); !errors.Is(err, waxerr.ErrSourceUnreadable) {
+		t.Fatalf("a seek over a faulting source = %d, %v; want source-unreadable", at, err)
 	}
 	if d.walked {
 		t.Fatal("the walk finished through a faulting source")
@@ -188,8 +194,157 @@ func TestATransientFaultDoesNotLatchTheWalk(t *testing.T) {
 	if got, err := d.SeekSample(t.Context(), 0, target); err != nil || got != want {
 		t.Errorf("the seek after the source recovered landed at %d (%v), a fresh demuxer at %d: the walk was not tried again", got, err, want)
 	}
-	if !d.walked {
-		t.Error("the walk after the source recovered did not finish")
+	if err := d.Walk(t.Context()); err != nil || !d.walked {
+		t.Errorf("the walk after the source recovered did not finish: %v", err)
+	}
+}
+
+// lacedVorbis is a Vorbis file whose blocks lace lace packets each.
+func lacedVorbis(t *testing.T, lace int) []byte {
+	t.Helper()
+	const blocks = 6 // a cluster
+	track, packets, tr := vorbisPackets(t, 8000, VorbisSeekSamples)
+	whole := muxToBytes(t, track, nil, packets, tr)
+	body, dataOff, _ := segment(t, whole)
+	out := slices.Clone(whole[:dataOff])
+	for off := 0; off < len(body); {
+		id, _, end := readElemAt(t, body, off)
+		if id != idCluster {
+			out = append(out, body[off:end]...)
+		}
+		off = end
+	}
+	for c := 0; len(packets) > 0; c++ {
+		cluster := appendUint(nil, idTimestamp, uint64(c*1000))
+		for b := 0; b < blocks && len(packets) > 0; b++ {
+			var frames [][]byte
+			for _, p := range packets[:min(lace, len(packets))] {
+				frames = append(frames, p.Data)
+			}
+			packets = packets[len(frames):]
+			cluster = appendElement(cluster, idSimpleBlock, xiphLaced(int16(b*100), frames, true))
+		}
+		out = appendElement(out, idCluster, cluster)
+	}
+	return out
+}
+
+// TestAFailedReadCostsTheCallItStops: a source that fails one read, whichever
+// of a seek, the reads behind it and a walk makes it, stops that call and no
+// more. The seek after it lands, and reads and walks on, as if none had failed,
+// and the file is not called damaged for it.
+func TestAFailedReadCostsTheCallItStops(t *testing.T) {
+	film, _ := movie{clusters: 8, pictures: 4, size: 40_000}.file()
+	for _, tc := range []struct {
+		name  string
+		file  []byte
+		reads int // the least a pass makes
+	}{
+		{"a movie", film, 20},
+		{"laced Vorbis", lacedVorbis(t, 12), 6},
+		{"a trim mid-file", BuildMidPadding(t).File, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := func(src container.Source) *Demuxer {
+				d, err := NewDemuxer(src, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+			settled := open(container.BytesSource(tc.file))
+			if err := settled.Walk(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			target := settled.Tracks()[0].Samples * 3 / 4
+
+			// pass seeks, reads to the end and walks, and tells what it was given.
+			pass := func(d *Demuxer, failed func() bool) (string, error) {
+				landed, err := d.SeekSample(t.Context(), 0, target)
+				if err != nil {
+					return "", err
+				}
+				if failed() {
+					t.Errorf("a seek with a read that failed landed at %d", landed)
+				}
+				h, n := fnv.New64a(), 0
+				for pkt := (container.Packet{}); ; n++ {
+					if err := d.ReadPacket(&pkt); err == io.EOF {
+						break
+					} else if err != nil {
+						return "", err
+					}
+					fmt.Fprintln(h, pkt.PTS, pkt.Dur, pkt.Padding, pkt.Data)
+				}
+				if err := d.Walk(t.Context()); err != nil {
+					return "", err
+				}
+				tr := d.Tracks()[0]
+				return fmt.Sprintf("landed at %d, read %d packets (%x), settled %d samples, padding %d, trims %v",
+					landed, n, h.Sum64(), tr.Samples, tr.Padding, tr.MidTrims), nil
+			}
+			never := func() bool { return false }
+			want, err := pass(open(container.BytesSource(tc.file)), never)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for n := 0; ; n++ {
+				src := &testutil.FailingRead{Source: container.BytesSource(tc.file), N: -1}
+				d := open(src)
+				src.N = n
+				if _, err := pass(d, func() bool { return src.Failed }); err != nil && waxerr.CodeOf(err) != waxerr.CodeSourceUnreadable {
+					t.Errorf("read %d failing stopped the pass with %v", n, err)
+				}
+				if !src.Failed {
+					if n < tc.reads {
+						t.Fatalf("a pass made %d reads, want %d for this to try enough of them", n, tc.reads)
+					}
+					return
+				}
+				if got, err := pass(d, never); err != nil || got != want {
+					t.Errorf("behind read %d, which failed, a pass %s (%v)\nwant %s", n, got, err, want)
+				}
+				if d.DamageCount() != 0 {
+					t.Errorf("read %d failing left damage: %v", n, d.Warnings())
+				}
+			}
+		})
+	}
+}
+
+// TestAFailedReadIsNoEnd: whichever read of a file fails, the packet that asked
+// for it is not lost behind the end of the stream when it is read again. The
+// packets are larger than the read-ahead, so the last one takes its own read.
+func TestAFailedReadIsNoEnd(t *testing.T) {
+	const packets, frames = 6, 20_000
+	f := audio.Format{Rate: 96000, Channels: 2, Layout: audio.DefaultLayout(2), Type: audio.Int, BitDepth: 32}
+	var pkts []codec.Packet
+	for i := range packets {
+		pkts = append(pkts, codec.Packet{Data: make([]byte, frames*8), PTS: int64(i * frames), Dur: frames, Sync: true})
+	}
+	file := muxToBytes(t, container.Track{Codec: codec.PCM, Fmt: f, Samples: packets * frames, Default: true}, nil, pkts,
+		codec.Trailer{Samples: packets * frames})
+	for n := 0; ; n++ {
+		src := &testutil.FailingRead{Source: container.BytesSource(file), N: -1}
+		d, err := NewDemuxer(src, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.N = n
+		got := 0
+		var pkt container.Packet
+		for err = d.ReadPacket(&pkt); err == nil; err = d.ReadPacket(&pkt) {
+			got++
+		}
+		if !src.Failed {
+			if got != packets || n < packets {
+				t.Fatalf("%d packets in %d reads, want %d and a read each at least", got, n, packets)
+			}
+			return
+		}
+		if err = d.ReadPacket(&pkt); err == io.EOF && got < packets {
+			t.Errorf("behind read %d, which failed, the stream ends at packet %d of %d", n, got, packets)
+		}
 	}
 }
 
