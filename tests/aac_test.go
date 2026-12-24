@@ -4,7 +4,8 @@ package waxflow_test
 // ffmpeg's within an RMS gate (2^-13 full scale). Fixtures are
 // generated with ffmpeg at test time and self-skip without it. Perceptual
 // noise substitution is non-reproducible across decoders, so fixtures are
-// encoded with -aac_pns 0 (and -aac_is 0) to keep the comparison exact.
+// encoded with -aac_pns 0 (and -aac_is 0) to keep the comparison exact, but
+// for TestAACNoiseBandsPlayAsFFmpegs, which compares levels.
 
 import (
 	"math"
@@ -17,6 +18,7 @@ import (
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/dsp/fft"
 	"github.com/colespringer/waxflow/internal/testutil"
 )
 
@@ -96,6 +98,52 @@ func TestAACDecodeADTSDifferential(t *testing.T) {
 				t.Errorf("RMS %g exceeds gate %g (offset %d)", rms, aacRMSGate, off)
 			}
 		})
+	}
+}
+
+// bandLevel is the level of interleaved x between lo and hi Hz, over all channels, in dB.
+func bandLevel(x []float32, channels int, rate, lo, hi float64) float64 {
+	const n = 2048
+	plan := fft.NewPlan(n)
+	re, im, outRe, outIm := make([]float32, n), make([]float32, n), make([]float32, n), make([]float32, n)
+	sum := 0.0
+	for off := 0; off+n*channels <= len(x); off += n * channels {
+		for c := range channels {
+			for i := range n {
+				re[i] = x[off+i*channels+c] * float32(0.5-0.5*math.Cos(2*math.Pi*float64(i)/n))
+			}
+			plan.Transform(outRe, outIm, re, im)
+			for k := int(math.Ceil(lo * n / rate)); float64(k)*rate/n < hi; k++ {
+				sum += float64(outRe[k])*float64(outRe[k]) + float64(outIm[k])*float64(outIm[k])
+			}
+		}
+	}
+	return 10 * math.Log10(sum)
+}
+
+// TestAACNoiseBandsPlayAsFFmpegs: by default ffmpeg codes many of the bands above 4 kHz as
+// noise, which each decoder draws for itself, at the level the stream states.
+func TestAACNoiseBandsPlayAsFFmpegs(t *testing.T) {
+	ffmpeg := testutil.FFmpeg(t)
+	path := filepath.Join(t.TempDir(), "noise.aac")
+	if out, err := exec.Command(ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=color=pink:sample_rate=44100:duration=3:seed=5",
+		"-ac", "2", "-c:a", "aac", "-b:a", "64k", path).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg aac: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeAllDynamic(t, container.BytesSource(raw), "aac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audio.Put(got)
+	ours, ref := testutil.InterleaveF(got), testutil.FFmpegDecodeF32(t, path)
+	for lo := 2000.0; lo < 14000; lo += 2000 {
+		if a, b := bandLevel(ours, 2, 44100, lo, lo+2000), bandLevel(ref, 2, 44100, lo, lo+2000); !(math.Abs(a-b) <= 0.5) {
+			t.Errorf("%g to %g Hz play at %.2f dB, ffmpeg's decoder at %.2f", lo, lo+2000, a, b)
+		}
 	}
 }
 

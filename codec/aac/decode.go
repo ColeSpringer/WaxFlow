@@ -1,14 +1,17 @@
 package aac
 
 import (
+	"math"
+
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/codec"
 )
 
 var (
-	_ codec.Decoder  = (*Decoder)(nil)
-	_ codec.Mender   = (*Decoder)(nil)
-	_ codec.Releaser = (*Decoder)(nil)
+	_ codec.Decoder    = (*Decoder)(nil)
+	_ codec.Mender     = (*Decoder)(nil)
+	_ codec.Positioner = (*Decoder)(nil)
+	_ codec.Releaser   = (*Decoder)(nil)
 )
 
 // Syntactic element types (ISO 14496-3 Table 4.85).
@@ -52,7 +55,6 @@ type channelData struct {
 	hasTNS     bool
 	hasPulse   bool
 	pulse      pulseInfo
-	pnsSeed    uint32
 }
 
 // Decoder decodes AAC-LC and HE-AAC v1/v2 access units into planar float
@@ -78,6 +80,7 @@ type Decoder struct {
 	ch       [audio.MaxChannels]channelData
 	overlap  [audio.MaxChannels][1024]float64
 	prevWin  [audio.MaxChannels]int // previous window_shape per output channel
+	frame    int64                  // the next unit's, by which its noise is drawn
 	pnsState uint32                 // perceptual-noise PRNG state
 
 	// SBR state, nil/unused for plain LC. Core samples land in stage
@@ -91,6 +94,12 @@ type Decoder struct {
 	outLen    int
 	stage     [audio.MaxChannels][]float32
 	sbrEls    []*sbrElement
+
+	// torn counts the frames, from the one being decoded on, that are held to maxLevel:
+	// that of a unit that is cut or does not read to its own end, and the one behind it,
+	// which overlaps it. cut is whether the container found the unit to be torn (Torn).
+	torn int
+	cut  bool
 }
 
 // NewDecoder returns a Decoder for a stream. The track format must be what
@@ -129,7 +138,7 @@ func NewDecoder(cfg Config, f audio.Format) (*Decoder, error) {
 			cfg.ChannelConfig, len(elems), len(slots))
 	}
 	d := &Decoder{cfg: cfg, fmt: f, rateIdx: rateIdx,
-		frameLen: int(cfg.FrameLength), slots: slots, elems: elems, pnsState: 0x1f2e3d4c}
+		frameLen: int(cfg.FrameLength), slots: slots, elems: elems}
 	d.sbrActive = cfg.heDecode()
 	d.psActive = cfg.psDecode()
 	d.outLen = cfg.OutputSamplesPerAU()
@@ -193,33 +202,59 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 		clear(d.buf.ChanF(c)[:d.outLen])
 	}
 
-	r := newBitReader(pkt)
-	if d.sbrActive {
-		if err := d.decodeSBRFrame(r); err != nil {
-			return err
-		}
-		return d.deliver(emit)
+	d.seedPNS(d.frame)
+	d.frame++
+	for _, el := range d.sbrEls {
+		el.beginFrame()
 	}
+	r := newBitReader(pkt)
+	reached := d.torn
+	d.torn = 2 // until the unit has read to its end
+	var whole bool
+	var err error
+	if d.sbrActive {
+		whole, err = d.decodeSBRFrame(r)
+	} else {
+		whole, err = d.decodeFrame(r)
+	}
+	if whole && !d.cut {
+		d.torn = reached
+	}
+	d.cut = false
+	if err == nil {
+		err = d.checkLevel()
+	}
+	if err != nil {
+		for _, el := range d.sbrEls {
+			el.rollback()
+		}
+		return err
+	}
+	return emit(d.buf)
+}
+
+// decodeFrame is the AAC-LC element loop. whole is whether the unit read to its own end.
+func (d *Decoder) decodeFrame(r *bitReader) (whole bool, err error) {
 	// elem walks the frame's channel sequence; d.slots turns that position
 	// into the output channel, which past stereo is not the same number.
 	elem := 0
 	for {
 		if r.left() < 3 {
-			break
+			return false, nil
 		}
 		tag := r.read(3)
 		switch tag {
 		case elSCE, elLFE:
 			r.read(4) // element_instance_tag
 			if elem >= len(d.slots) {
-				return malformed("more channels in bitstream than configured")
+				return false, malformed("more channels in bitstream than configured")
 			}
 			if err := d.checkElement(elem, tag); err != nil {
-				return err
+				return false, err
 			}
 			cd := &d.ch[0]
 			if err := d.decodeChannelData(r, cd, false); err != nil {
-				return err
+				return false, err
 			}
 			d.dequant(cd)
 			d.applyPNS(cd)
@@ -228,17 +263,17 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 		case elCPE:
 			r.read(4) // element_instance_tag
 			if elem+2 > len(d.slots) {
-				return malformed("channel pair exceeds configured channels")
+				return false, malformed("channel pair exceeds configured channels")
 			}
 			if err := d.checkElement(elem, tag); err != nil {
-				return err
+				return false, err
 			}
 			// The pair's two output slots are passed explicitly: a coupled
 			// pair is adjacent in the bitstream but need not be adjacent in
 			// WAVE order (configuration 6 sends L/R to 0 and 1, then Ls/Rs to
 			// 4 and 5, straddling the LFE).
 			if err := d.decodePair(r, d.slots[elem], d.slots[elem+1]); err != nil {
-				return err
+				return false, err
 			}
 			elem += 2
 		case elDSE:
@@ -249,37 +284,64 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 			skipFIL(r)
 		case elEND:
 			r.byteAlign()
-			goto done
+			return r.left() == 0, nil
 		default: // CCE
-			return unsupported("unsupported element type %d", tag)
+			return false, unsupported("unsupported element type %d", tag)
 		}
 		if r.overrun() {
-			return malformed("access unit overruns packet")
+			return false, malformed("access unit overruns packet")
 		}
 		if elem >= len(d.slots) {
-			// Remaining elements (fill, padding) do not add audio.
-			break
+			return endsWhole(r), nil
 		}
 	}
-done:
-	return d.deliver(emit)
 }
 
-// maxLevel is the most a frame may decode to, full scale being 1. Clipped noise at a low
-// rate reaches 4. The head of one frame with the tail of another, as a dropped connection
-// leaves them, can parse and decode to thousands.
-const maxLevel = 16
+// endsWhole passes the elements behind the last channel (fill, padding), which add no
+// audio, and reports whether END closes the unit in its last byte, as an encoder's does.
+// The head of one unit with the tail of another all but never does.
+func endsWhole(r *bitReader) bool {
+	for r.left() >= 3 {
+		switch r.read(3) {
+		case elDSE:
+			skipDSE(r)
+		case elPCE:
+			skipPCE(r)
+		case elFIL:
+			skipFIL(r)
+		case elEND:
+			r.byteAlign()
+			return r.left() == 0
+		default:
+			return false
+		}
+	}
+	return false
+}
 
-// deliver emits the decoded frame, or refuses it as damage where it is past maxLevel.
-func (d *Decoder) deliver(emit func(*audio.Buffer) error) error {
+// maxLevel is the most a torn unit's frame, or the one that overlaps it, may decode to,
+// full scale being 1: what clipped noise at a low rate reaches. The head of one unit with
+// the tail of another, as a dropped connection leaves them, can parse and decode to
+// thousands. No other frame is held to a level: a float source in the range of int16 makes
+// a good one 32768 times full scale.
+const maxLevel = 4
+
+// checkLevel refuses the decoded frame as damage: a torn one past maxLevel, or one that is
+// not finite.
+func (d *Decoder) checkLevel() error {
+	limit := float32(math.MaxFloat32)
+	if d.torn > 0 {
+		d.torn--
+		limit = maxLevel
+	}
 	for c := range d.fmt.Channels {
 		for _, v := range d.buf.ChanF(c)[:d.outLen] {
-			if !(v <= maxLevel && v >= -maxLevel) { // so NaN is
+			if !(v <= limit && v >= -limit) { // so NaN is
 				return malformed("a frame decodes to %g times full scale", v)
 			}
 		}
 	}
-	return emit(d.buf)
+	return nil
 }
 
 // decodePair decodes a channel-pair element, applying the shared window and
@@ -319,7 +381,7 @@ func (d *Decoder) decodePair(r *bitReader, leftCh, rightCh int) error {
 	d.dequant(right)
 	// PNS fills noise bands before the stereo tools so intensity, which
 	// copies the left channel, sees the filled spectrum (ISO 14496-3 order:
-	// dequant, PNS, M/S, intensity). M/S and intensity both skip PNS bands.
+	// dequant, PNS, M/S, intensity).
 	d.applyPNS(left)
 	d.applyPNS(right)
 	if common && msMask != 0 {
@@ -336,15 +398,19 @@ func (d *Decoder) decodePair(r *bitReader, leftCh, rightCh int) error {
 // elements, because the SBR payload rides in a fill element after the
 // channel element it extends. Core samples land in staging; each element's
 // SBR machine then writes the doubled-rate output, with a zero high band
-// when its fill is missing or damaged (concealment keeps the AU shape).
-func (d *Decoder) decodeSBRFrame(r *bitReader) error {
+// when its fill is missing or damaged (concealment keeps the AU shape). whole
+// is whether the unit read to its own end.
+func (d *Decoder) decodeSBRFrame(r *bitReader) (whole bool, err error) {
 	elem, elIdx := 0, 0
 	var pend *sbrElement
 	var pendFill bool
 	var pendIn, pendOut [2][]float32
-	flush := func() {
+	flush := func(whole bool) {
 		if pend == nil {
 			return
+		}
+		if d.cut && !whole {
+			pend.rollback() // the payload is another unit's, or none
 		}
 		pend.process(pendIn[:pend.chans], pendOut[:pend.outChans()])
 		pend = nil
@@ -354,32 +420,32 @@ func (d *Decoder) decodeSBRFrame(r *bitReader) error {
 			break
 		}
 		tag := r.read(3)
-		// Once every channel slot is filled the LC loop stops reading, so
-		// its acceptance envelope includes AUs with trailing junk. This loop
-		// must keep reading (the last element's SBR payload is still ahead),
-		// so it matches that envelope the other way: junk past the last slot
-		// ends the frame rather than failing an AU LC would have emitted.
+		// Once every channel slot is filled the LC loop takes the frame,
+		// whatever follows, so its acceptance envelope includes AUs with
+		// trailing junk. This loop must keep reading (the last element's SBR
+		// payload is still ahead), so it matches that envelope the other
+		// way: junk past the last slot ends the frame rather than failing an
+		// AU LC would have emitted.
 		full := elem >= len(d.slots)
 		switch tag {
 		case elSCE, elLFE:
-			flush()
+			flush(false)
 			if full {
-				return nil
+				return false, nil
 			}
 			r.read(4) // element_instance_tag
 			if err := d.checkElement(elem, tag); err != nil {
-				return err
+				return false, err
 			}
 			cd := &d.ch[0]
 			if err := d.decodeChannelData(r, cd, false); err != nil {
-				return err
+				return false, err
 			}
 			d.dequant(cd)
 			d.applyPNS(cd)
 			outCh := d.slots[elem]
 			d.finishChannel(cd, outCh)
 			el := d.sbrElem(elIdx, 1)
-			el.beginFrame()
 			pend = el
 			// The LFE cannot carry SBR data, so its element permanently
 			// conceals (a pure QMF upsample) and a fill after it is not its
@@ -396,24 +462,22 @@ func (d *Decoder) decodeSBRFrame(r *bitReader) error {
 			elem++
 			elIdx++
 		case elCPE:
-			flush()
+			flush(false)
 			if full {
-				return nil
+				return false, nil
 			}
 			r.read(4) // element_instance_tag
 			if elem+2 > len(d.slots) {
-				return malformed("channel pair exceeds configured channels")
+				return false, malformed("channel pair exceeds configured channels")
 			}
 			if err := d.checkElement(elem, tag); err != nil {
-				return err
+				return false, err
 			}
 			leftCh, rightCh := d.slots[elem], d.slots[elem+1]
 			if err := d.decodePair(r, leftCh, rightCh); err != nil {
-				return err
+				return false, err
 			}
-			el := d.sbrElem(elIdx, 2)
-			el.beginFrame()
-			pend = el
+			pend = d.sbrElem(elIdx, 2)
 			pendFill = true
 			pendIn[0], pendIn[1] = d.stage[leftCh], d.stage[rightCh]
 			pendOut[0] = d.buf.ChanF(leftCh)[:d.outLen]
@@ -433,39 +497,50 @@ func (d *Decoder) decodeSBRFrame(r *bitReader) error {
 			}
 		case elEND:
 			r.byteAlign()
-			flush()
-			return nil
+			whole = r.left() == 0
+			flush(whole)
+			return whole, nil
 		default: // CCE
 			if full {
-				flush()
-				return nil
+				flush(false)
+				return false, nil
 			}
-			return unsupported("unsupported element type %d", tag)
+			return false, unsupported("unsupported element type %d", tag)
 		}
 		if r.overrun() {
 			if full {
-				flush()
-				return nil
+				flush(false)
+				return false, nil
 			}
-			return malformed("access unit overruns packet")
+			return false, malformed("access unit overruns packet")
 		}
 	}
-	flush()
-	return nil
+	flush(false)
+	return false, nil
 }
 
 // PacketSamples implements codec.Mender: an access unit is one frame, whatever it holds.
 func (d *Decoder) PacketSamples() int64 { return int64(d.outLen) }
 
+// Torn implements codec.Mender: the next unit is torn, wherever it seems to end.
+func (d *Decoder) Torn() { d.cut = true }
+
 // Drain is a no-op: each access unit emits its full frame, and the
 // trailing filterbank overlap belongs to no further frame.
 func (d *Decoder) Drain(func(*audio.Buffer) error) error { return nil }
+
+// SetPosition implements codec.Positioner: the next unit is the one whose frame
+// carries the given sample, and its noise is drawn as that one's.
+func (d *Decoder) SetPosition(sample int64) {
+	d.frame = (max(sample, 0) + int64(d.outLen)/2) / int64(d.outLen)
+}
 
 // Reset clears the filterbank overlap, window history, and SBR channel
 // state after a seek. Parsed SBR headers and band tables survive: they
 // repeat only every half second or so, and dropping them would mute the
 // high band until the next one.
 func (d *Decoder) Reset() {
+	d.torn = 0 // with the overlap
 	for c := range d.overlap {
 		d.overlap[c] = [1024]float64{}
 		d.prevWin[c] = shapeSine

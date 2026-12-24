@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("\xfd1\xfc7\xbf")
+byte('!')
+bool(false)

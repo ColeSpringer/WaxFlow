@@ -476,6 +476,10 @@ type Packet struct {
 	// positions (WavPack), whose length then counts it; elsewhere it writes
 	// silent frames into the hole first.
 	Lost int64
+	// Torn is whether the container finds no other packet where this one ends, as
+	// where a recording lacks bytes: it may hold the head of one packet and the
+	// tail of another. A reader tells a decoder that asks (codec.Mender).
+	Torn bool
 	// Config is the codec configuration of the chained stream (Track.Chained)
 	// this packet is the first delivered from, from which a reader builds its
 	// decoder afresh; nil otherwise. Borrowed, like Data. A chained stream of

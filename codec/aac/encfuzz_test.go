@@ -11,8 +11,9 @@ import (
 // FuzzEncode feeds arbitrary PCM (including non-finite and out-of-range
 // values) and bit rates through the encoder and decodes every emitted
 // access unit with our decoder. Invariants: no panic, every AU decodes to
-// exactly one 1024-sample frame, and no AU exceeds the 6144-bit-per-channel
-// spec ceiling. The opus encoder fuzz target is the precedent.
+// exactly one 1024-sample frame and reads to its own end, and no AU exceeds
+// the 6144-bit-per-channel spec ceiling. The opus encoder fuzz target is the
+// precedent.
 func FuzzEncode(f *testing.F) {
 	f.Add([]byte{0x01, 0x02, 0x03, 0x04}, uint8(0), true)
 	f.Add(make([]byte, 4096), uint8(255), false)
@@ -55,6 +56,9 @@ func FuzzEncode(f *testing.F) {
 				return nil
 			}); err != nil {
 				t.Fatalf("our decoder rejects our AU: %v", err)
+			}
+			if d.torn > 0 {
+				t.Fatal("our AU does not read to its own end")
 			}
 			if frames != 1 {
 				t.Fatalf("AU decoded to %d frames, want 1", frames)

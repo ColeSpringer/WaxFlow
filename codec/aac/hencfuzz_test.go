@@ -12,10 +12,10 @@ import (
 // and out-of-range values included) and bit rates through the HEEncoder,
 // every emitted access unit decoded by our own decoder. Invariants: no
 // panic, every AU decodes to exactly one 2048-sample frame at the
-// doubled rate, and no AU exceeds the 6144-bit-per-channel ceiling
-// (which now includes the SBR fill element). v2 runs the same
-// invariants over the PS front end and the mono core (whose AU ceiling
-// is single-channel; the decode still emits the widened pair).
+// doubled rate and reads to its own end, and no AU exceeds the
+// 6144-bit-per-channel ceiling (which now includes the SBR fill element).
+// v2 runs the same invariants over the PS front end and the mono core (whose
+// AU ceiling is single-channel; the decode still emits the widened pair).
 func FuzzHEEncode(f *testing.F) {
 	f.Add([]byte{0x01, 0x02, 0x03, 0x04}, uint8(0), true, false)
 	f.Add(make([]byte, 4096), uint8(255), false, false)
@@ -69,6 +69,9 @@ func FuzzHEEncode(f *testing.F) {
 				return nil
 			}); err != nil {
 				t.Fatalf("our decoder rejects our AU: %v", err)
+			}
+			if d.torn > 0 {
+				t.Fatal("our AU does not read to its own end")
 			}
 			if frames != 1 {
 				t.Fatalf("AU decoded to %d frames, want 1", frames)

@@ -62,12 +62,12 @@ import (
 
 // Version is the decoder's cache-key version constant: bump on
 // any change that alters decoded samples.
-const Version = "aac-dec-3"
+const Version = "aac-dec-4"
 
 // HEVersion is the cache-key version for codec.HEAAC sources, apart from
 // Version so an SBR or PS change invalidates only the HE sources' cached
 // transcodes.
-const HEVersion = "aac-hedec-2"
+const HEVersion = "aac-hedec-3"
 
 // HESeekPreroll is the decode restart distance for HE-AAC in output
 // samples: twelve AUs (about half a second). The IMDCT overlap and the

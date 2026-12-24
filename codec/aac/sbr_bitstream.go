@@ -565,8 +565,7 @@ func (el *sbrElement) parseSBRData(r *bitReader, fillEnd int) bool {
 }
 
 // parseFill parses one fill-element extension payload of count bytes
-// routed to this element, leaving the reader exactly past it. It reports
-// whether this frame now has usable SBR data.
+// routed to this element, leaving the reader exactly past it.
 func (el *sbrElement) parseFill(r *bitReader, count int) {
 	// A zero-length fill is padding, not an extension payload; parsing its
 	// nonexistent type field would read the neighbouring element's bits.
@@ -590,40 +589,10 @@ func (el *sbrElement) parsePayload(r *bitReader, end int) {
 	}
 	el.sawSBR = true
 	if r.bit() != 0 {
-		hdr := parseSBRHeader(r)
-		el.applyHeader(hdr)
+		el.applyHeader(parseSBRHeader(r))
 	}
-	if !el.haveHdr || !el.haveTbl {
-		return // no header yet: the element keeps concealing
-	}
-	// The delta anchors (and the PS parameter state, which the extended
-	// block mutates on the way through) update while the payload parses;
-	// snapshot them so a rejected payload cannot leave garbage for the next
-	// frame's delta-time references to anchor on, or a latched PS start
-	// widening the element with grids the frame was rejected over.
-	var savedEnv [2][64]int32
-	var savedNoise [2][5]int32
-	var savedRes [2]int
-	for c := range el.ch {
-		savedEnv[c] = el.ch[c].prevEnv
-		savedNoise[c] = el.ch[c].prevNoise
-		savedRes[c] = el.ch[c].prevRes
-	}
-	var savedPS psData
-	if el.ps != nil {
-		savedPS = el.ps.data
-	}
-	if el.parseSBRData(r, end) && r.pos <= end {
-		el.dataOK = true
-	} else {
-		el.dataOK = false
-		for c := range el.ch {
-			el.ch[c].prevEnv = savedEnv[c]
-			el.ch[c].prevNoise = savedNoise[c]
-			el.ch[c].prevRes = savedRes[c]
-		}
-		if el.ps != nil {
-			el.ps.data = savedPS
-		}
+	el.dataOK = el.haveHdr && el.haveTbl && el.parseSBRData(r, end) && r.pos <= end
+	if !el.dataOK {
+		el.rollback()
 	}
 }

@@ -166,6 +166,9 @@ type Decoder interface {
 type Mender interface {
 	// PacketSamples is how many samples a packet decodes to.
 	PacketSamples() int64
+	// Torn says that the packet decoded next may be damaged, which its container
+	// can tell where the packet itself does not.
+	Torn()
 }
 
 // Releaser is optionally implemented by decoders and encoders that hold

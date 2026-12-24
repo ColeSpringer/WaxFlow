@@ -624,6 +624,9 @@ func (m *media) decode(dst *audio.Buffer, pkt container.Packet) error {
 	if m.conv != nil {
 		return m.decodeConverted(pkt)
 	}
+	if d, ok := m.decoder.(codec.Mender); ok && pkt.Torn {
+		d.Torn()
+	}
 	var err error
 	if pkt.Padding <= 0 && pkt.Skip <= 0 {
 		err = m.decoder.Decode(pkt.Data, m.stashFn)

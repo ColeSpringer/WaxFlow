@@ -1,6 +1,7 @@
 package adts
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -267,5 +268,48 @@ func TestOnlyFrameTruncated(t *testing.T) {
 	}
 	if _, err := NewDemuxer(container.BytesSource(trunc), &container.DemuxerOptions{Strict: true}); !errors.Is(err, waxerr.ErrMalformedInput) {
 		t.Errorf("strict open = %v, want malformed", err)
+	}
+}
+
+// TestAFrameCutShortIsTorn: a frame that lost bytes ends in those of another, and no header
+// stands behind it. It alone is torn: not one ahead of a tag or of the end of the data,
+// wherever that is, nor one behind which whole frames are missing.
+func TestAFrameCutShortIsTorn(t *testing.T) {
+	file := bytes.Repeat(fixture(t, "stereo.aac"), 2)
+	offs, _ := frameSpans(t, file)
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		torn []int
+	}{
+		{"whole", file, nil},
+		{"joined to another, tagged in front", slices.Concat(file, titleTag(nil, 0), file), nil},
+		{"joined to one of other channels", slices.Concat(file, fixture(t, "mono.aac")), nil},
+		{"tagged behind", slices.Concat(file, apeTag(t, "title")), nil},
+		{"cut off in a header", file[:offs[9]+5], nil},
+		{"cut off in a frame", file[:offs[9]+40], nil},
+		{"without frames 5 to 7", slices.Concat(file[:offs[5]], file[offs[8]:]), nil},
+		{"without bytes of frame 5", slices.Concat(file[:offs[5]+30], file[offs[5]+50:]), []int{5}},
+		{"without bytes of frames 5 to 8", slices.Concat(file[:offs[5]+30], file[offs[8]+30:]), []int{5}},
+	} {
+		d, err := NewDemuxer(container.BytesSource(tc.raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var torn []int
+		var pkt container.Packet
+		for n := 0; ; n++ {
+			if err := d.ReadPacket(&pkt); err == io.EOF {
+				break
+			} else if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if pkt.Torn {
+				torn = append(torn, n)
+			}
+		}
+		if !slices.Equal(torn, tc.torn) {
+			t.Errorf("%s: frames %v are torn, want %v", tc.name, torn, tc.torn)
+		}
 	}
 }

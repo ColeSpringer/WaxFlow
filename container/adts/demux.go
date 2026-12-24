@@ -573,7 +573,8 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 		return waxerr.New(waxerr.CodeSourceUnreadable, "adts: indexed frame vanished")
 	}
 	d.w.Trim(off)
-	frame := d.w.BytesAt(off, h.frameLen)
+	// The header behind the frame is read with it, as extend reads it.
+	frame := d.w.BytesAt(off, h.frameLen+headerLen)
 	if len(frame) < h.frameLen {
 		if d.w.Err() != nil {
 			return d.w.Err()
@@ -584,8 +585,9 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 	}
 	*pkt = container.Packet{
 		Track: 0,
+		Torn:  torn(frame[h.frameLen:]),
 		Packet: codec.Packet{
-			Data: frame[h.hdrLen:],
+			Data: frame[h.hdrLen:h.frameLen],
 			PTS:  d.cur * d.spf,
 			Dur:  d.spf,
 			Sync: true,
@@ -593,6 +595,14 @@ func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
 	}
 	d.cur++
 	return nil
+}
+
+// torn reports whether next, what stands behind a frame, opens neither another
+// nor a tag: the frame's length may then lead past bytes that are gone, and it
+// ends in those of another. The end of the data says nothing.
+func torn(next []byte) bool {
+	_, ok := parseHeader(next)
+	return len(next) == headerLen && !ok && !jointtag.OpensTag(next)
 }
 
 // SeekSample lands preFrames before the target (the decoder's restart

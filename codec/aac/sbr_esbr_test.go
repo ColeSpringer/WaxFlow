@@ -8,6 +8,8 @@ import "testing"
 type sbrPayloadOpts struct {
 	envStart   uint32 // 7-bit start value
 	envDelta   int
+	timed      bool   // the envelope is coded in time: envDelta on every band of the last
+	coarse     bool   // two envelopes alike, which are in steps of 3 dB, with a start value of 6 bits
 	noiseStart uint32 // 5-bit start value
 	noiseDelta int
 	ext        []byte // bs_extended_data contents, nil for none
@@ -16,24 +18,52 @@ type sbrPayloadOpts struct {
 // writeSCESBRData appends one SCE sbr_data body (a flat FIXFIX frame with
 // dF-coded values), optionally trailed by a bs_extended_data block.
 func writeSCESBRData(w *sbrTestBits, tbl *sbrFreqTables, o sbrPayloadOpts) {
-	w.put(0, 1) // bs_data_extra
-	w.put(0, 2) // grid: fixfix
-	w.put(0, 2) // numEnv = 1
-	w.put(0, 1) // freqRes low
-	w.put(0, 1) // dtdf env: dF
+	// Envelope: single-envelope FIXFIX forces 1.5 dB, plain tables, 7-bit start.
+	envs, fTab, tTab, startBits := uint32(1), sbrHuffFEnv15[:], sbrHuffTEnv15[:], uint(7)
+	if o.coarse {
+		envs, fTab, tTab, startBits = 2, sbrHuffFEnv30[:], sbrHuffTEnv30[:], 6
+	}
+	w.put(0, 1)      // bs_data_extra
+	w.put(0, 2)      // grid: fixfix
+	w.put(envs-1, 2) // numEnv, its logarithm
+	w.put(0, 1)      // freqRes low
+	if o.timed {
+		w.put(1, 1) // dtdf env: dT
+	} else {
+		w.put(0, 1) // dtdf env: dF
+	}
+	if o.coarse {
+		w.put(1, 1) // dT, for the second
+	}
 	w.put(0, 1) // dtdf noise: dF
+	if o.coarse {
+		w.put(1, 1) // dT, for the second
+	}
 	for i := 0; i < tbl.nQ; i++ {
 		w.put(0, 2) // invf off
 	}
-	// Envelope: single-envelope FIXFIX forces 1.5 dB, plain tables, 7-bit start.
-	w.put(o.envStart, 7)
-	for i := 1; i < tbl.nLow; i++ {
-		d := 0
-		if i == 1 {
+	if !o.timed {
+		w.put(o.envStart, startBits)
+	}
+	for i := range tbl.nLow {
+		d, tab := 0, fTab
+		switch {
+		case o.timed:
+			d, tab = o.envDelta, tTab
+		case i == 0:
+			continue // the start value
+		case i == 1:
 			d = o.envDelta
 		}
-		for _, bit := range huffPath(sbrHuffFEnv15[:], d) {
+		for _, bit := range huffPath(tab, d) {
 			w.put(uint32(bit), 1)
+		}
+	}
+	if o.coarse {
+		for range tbl.nLow {
+			for _, bit := range huffPath(tTab, 0) {
+				w.put(uint32(bit), 1)
+			}
 		}
 	}
 	// Noise: 5-bit start plus deltas from the 3 dB env table.
@@ -45,6 +75,13 @@ func writeSCESBRData(w *sbrTestBits, tbl *sbrFreqTables, o sbrPayloadOpts) {
 		}
 		for _, bit := range huffPath(sbrHuffFEnv30[:], d) {
 			w.put(uint32(bit), 1)
+		}
+	}
+	if o.coarse {
+		for range tbl.nQ {
+			for _, bit := range huffPath(sbrHuffTNoise30[:], 0) {
+				w.put(uint32(bit), 1)
+			}
 		}
 	}
 	w.put(0, 1) // bs_add_harmonic_flag

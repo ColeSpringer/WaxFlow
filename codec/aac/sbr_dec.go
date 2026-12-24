@@ -1,5 +1,7 @@
 package aac
 
+import "slices"
+
 // SBR per-element decoding state and frame orchestration (ISO/IEC 14496-3
 // 4.6.18): each SCE or CPE with SBR carries its own header, derived band
 // tables, and channel histories. A frame runs core decode into staging,
@@ -34,6 +36,9 @@ type sbrChanState struct {
 	prevNoise [5]int32
 	prevInvf  [5]int
 	bw        [5]float64
+	prevLoud  bool // the envelopes were past sbrLoud
+	prevAmp   int  // the resolution prevEnv is in, as sbrFrameData.ampRes
+	lost      bool // a payload behind prevEnv was dropped
 
 	// Envelope-gain smoothing FIFO, rows indexed by absolute slot plus the
 	// smoothing lead, and the previous frame's last envelope border that
@@ -75,6 +80,7 @@ type sbrElement struct {
 
 	coupled bool // this frame's channel pair coupling
 	dataOK  bool // this frame carries a usable payload
+	before  sbrCoded
 
 	kxPrev, mPrev int
 	pendingReset  bool
@@ -95,6 +101,19 @@ type sbrElement struct {
 	// dual-rate QMF domain either way, and the output decimates to 32
 	// samples per slot.
 	downsampled bool
+}
+
+// sbrCoded is what a payload is read against and changes as it parses: the header and its
+// band tables, the delta anchors, and the PS parameters.
+type sbrCoded struct {
+	hdr              sbrHeader
+	tbl              sbrFreqTables
+	haveHdr, haveTbl bool
+
+	prevEnv   [2][64]int32
+	prevNoise [2][5]int32
+	prevRes   [2]int
+	ps        psData
 }
 
 func newSBRElement(chans, sbrRate int, ps, downsampled bool) *sbrElement {
@@ -134,10 +153,10 @@ func (el *sbrElement) applyHeader(h sbrHeader) {
 	}
 	tbl, err := deriveFreqTables(h, el.sbrRate)
 	if err != nil {
-		// An unusable header mutes the tool entirely. The stream's data is
-		// now coded against the header we could not derive, so keeping the
-		// old tables would parse it against the wrong band counts; conceal
-		// until a usable header arrives.
+		// An unusable header mutes the tool: the data behind it is coded
+		// against bands we could not derive, and would parse against the old
+		// ones as garbage. It rejects the payload it opens, which puts back
+		// the header before it.
 		el.haveHdr = false
 		el.haveTbl = false
 		return
@@ -163,6 +182,8 @@ func (st *sbrChanState) resetTables() {
 	st.prevNoise = [5]int32{}
 	st.prevInvf = [5]int{}
 	st.bw = [5]float64{}
+	st.prevLoud = false
+	st.lost = false
 	st.gTemp = [44][64]float64{}
 	st.qTemp = [44][64]float64{}
 	st.prevEnvEnd = 0
@@ -170,11 +191,36 @@ func (st *sbrChanState) resetTables() {
 	st.prevLaEnd = false
 }
 
-// beginFrame clears the per-frame payload markers before the element's
-// core data and fill elements are parsed.
+// beginFrame clears the per-frame payload markers before the unit is parsed,
+// and keeps what rollback puts back.
 func (el *sbrElement) beginFrame() {
 	el.dataOK = false
 	el.coupled = false
+	b := &el.before
+	b.hdr, b.haveHdr, b.tbl, b.haveTbl = el.hdr, el.haveHdr, el.tbl, el.haveTbl
+	for c := range el.ch {
+		b.prevEnv[c], b.prevNoise[c], b.prevRes[c] = el.ch[c].prevEnv, el.ch[c].prevNoise, el.ch[c].prevRes
+	}
+	if el.ps != nil {
+		b.ps = el.ps.data
+	}
+}
+
+// rollback drops the frame's payload as damage, and with it all it changed of
+// what the next is read against: garbage for that one's delta-time references
+// to anchor on, band tables the frames up to the next header would be read
+// against, or a latched PS start.
+func (el *sbrElement) rollback() {
+	el.dataOK = false
+	b := &el.before
+	el.hdr, el.haveHdr, el.tbl, el.haveTbl = b.hdr, b.haveHdr, b.tbl, b.haveTbl
+	for c := range el.ch {
+		el.ch[c].prevEnv, el.ch[c].prevNoise, el.ch[c].prevRes = b.prevEnv[c], b.prevNoise[c], b.prevRes[c]
+		el.ch[c].lost = true
+	}
+	if el.ps != nil {
+		el.ps.data = b.ps
+	}
 }
 
 // process runs one frame for every channel: in holds each channel's 1024
@@ -190,10 +236,20 @@ func (el *sbrElement) process(in, out [][]float32) {
 	}
 	kxCur, mCur := el.kxPrev, el.mPrev
 	var lTemp [2]int
+	var deq sbrDequant
+	if el.dataOK && el.haveTbl {
+		dequantElement(el, &deq)
+		if el.stale(&deq, in) {
+			// The high band stays out until the stream codes an envelope
+			// that refers to no other.
+			el.dataOK = false
+			for c := range el.ch {
+				el.ch[c].resetTables()
+			}
+		}
+	}
 	if el.dataOK && el.haveTbl {
 		kxCur, mCur = el.tbl.kx, el.tbl.m
-		var deq sbrDequant
-		dequantElement(el, &deq)
 		for c := 0; c < el.chans; c++ {
 			st := &el.ch[c]
 			// Below lTemp the band split stays the previous frame's: the
@@ -248,6 +304,62 @@ func (el *sbrElement) process(in, out [][]float32) {
 		}
 	}
 	el.kxPrev, el.mPrev = kxCur, mCur
+}
+
+// sbrLoud is the energy, summed over the subbands of the high band, that puts it at twice
+// full scale, RMS; full scale has an amplitude of 64 in this domain. Envelopes are measured
+// from the source, and the loudest within full scale reaches about a quarter of it.
+// coreLoud is more than the core of such a source decodes to.
+const (
+	sbrLoud  = (2 * 64) * (2 * 64)
+	coreLoud = 4
+)
+
+// stale reports whether the envelopes were coded against a frame that is not there. Most
+// are coded in time against the one before. Where that one's payload was dropped, the last
+// levels taken stand in for it, near enough unless they are in the other resolution, which
+// reads them at twice the decibels or half. Where a recording lacks whole units nothing
+// tells but the level: the high band is far past full scale, though a source that is itself
+// so loud has a core as loud, or had its envelopes there where the stream last stated them
+// outright.
+func (el *sbrElement) stale(deq *sbrDequant, core [][]float32) bool {
+	high, timed, was, other := 0.0, false, false, false
+	for c := range el.chans {
+		st := &el.ch[c]
+		fd := &st.frame
+		grid := &fd.grid
+		timed = timed || fd.dfEnv[0]
+		was = was || st.prevLoud
+		other = other || st.lost && fd.dfEnv[0] && fd.ampRes != st.prevAmp
+		st.lost = st.lost && !slices.Contains(fd.dfEnv[:grid.numEnv], false)
+		st.prevAmp = fd.ampRes
+		st.prevLoud = false
+		for l := range grid.numEnv {
+			bands, sum := el.tbl.fLow, 0.0
+			if grid.freqRes[l] == 1 {
+				bands = el.tbl.fHigh
+			}
+			for b, e := range deq.ch[c].eOrig[l][:len(bands)-1] {
+				sum += e * float64(bands[b+1]-bands[b])
+			}
+			st.prevLoud = st.prevLoud || sum > sbrLoud
+			high = max(high, sum)
+		}
+	}
+	if other {
+		return true
+	}
+	if high <= sbrLoud || was || !timed {
+		return false
+	}
+	for _, ch := range core {
+		for _, v := range ch {
+			if !(v <= coreLoud && v >= -coreLoud) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // processPS is the v2 tail of process: the mono chain's spectrum is
