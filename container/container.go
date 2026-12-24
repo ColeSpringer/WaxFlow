@@ -342,6 +342,37 @@ type Track struct {
 	// LinkWidthsKnown says the pass that set LinkWidthsDiffer met every link,
 	// so its false means one width. A span keeps both from its source.
 	LinkWidthsKnown bool
+	// Joined lists the streams joined into the track, as the walk of a
+	// format.Media settles it (waxflow.MeasureLength returns it) and a track
+	// made of that one keeps it. Nil until then, and for a file of one
+	// stream. A demuxer that reads a file lists them through the Joined
+	// interface alone, walked or not.
+	Joined []JoinedStream
+}
+
+// JoinedStream is one of the streams a demuxer plays joined end to end as one
+// track: a chained Ogg file's link, or a bare MP3 or ADTS file behind another.
+// Its bytes are a file of their own, so a tag library reads its tags from them.
+// What the newest one's end tells (Samples, End, and Unread where its tags lie
+// there) is settled once a read or a walk has met that end.
+type JoinedStream struct {
+	// Start is its first sample on the track's timeline, and Samples how many
+	// it plays, -1 until its end is met.
+	Start, Samples int64
+	// Offset and End are its bytes in the file, tags and all, End -1 until it
+	// is met. Ranges need not tile the file: an Ogg link that plays nothing is
+	// in none, and a tail that does not play lies behind the last.
+	Offset, End int64
+	// Unread says it holds tags no reader of the whole file takes. One takes
+	// the tags the file opens with, or the APEv2 or ID3v1 tag it ends with
+	// where it opens with none. Tags that say nothing of a recording, an
+	// encoder's stamp or a level, are not Unread, and neither is one at the
+	// end of the file that repeats the one it opens with, as a tagger writes
+	// both.
+	Unread bool
+	// Member is the timeline member whose file it lies in, the first of those that
+	// play one file (waxflow.ConcatSource.Source), 0 off a timeline.
+	Member int
 }
 
 // PacketTrim is one trim inside a run: a Packet.Padding on a packet audio
@@ -474,7 +505,7 @@ type DemuxerOptions struct {
 	// them, under canonical uppercase keys. It is empty for a tag that says
 	// something else of it, and nil with no tag, or one that holds an encoder's
 	// stamp or a level and no more. A reader of the file takes that tag, so of
-	// streams joined end to end only the others' go unread (JoinedTags).
+	// streams joined end to end only the others' go unread (JoinedStream).
 	Front map[string][]string
 }
 
@@ -626,25 +657,63 @@ func UnplayedOf(d Demuxer) int64 {
 	return 0
 }
 
-// JoinedTags is implemented by a demuxer that plays streams joined end to end
-// as one track: a chained Ogg file's links, or bare MP3 or ADTS files behind
-// one another. It counts the streams whose tags nothing reads, as far as a read
-// or a walk has come. A reader of the file takes the tags it opens with, or the
-// APEv2 or ID3v1 tag it ends with where it opens with none, so the others go
-// unread. Tags that say nothing of a recording, an encoder's stamp or a level,
-// are not counted, and neither is one at the end of the file that repeats the
-// one it opens with, as a tagger writes both.
-type JoinedTags interface {
-	JoinedTagCount() int
+// Joined is implemented by a demuxer that plays streams joined end to end as
+// one track. It lists them in the order they play, as far as a read or a walk
+// has come, nil while it has met no more than one. A list handed out never
+// changes, and its reader does not change it.
+type Joined interface {
+	JoinedStreams() []JoinedStream
 }
 
-// JoinedTagsOf is how many joined streams d has met whose tags nothing reads,
-// 0 for a demuxer that keeps no count.
-func JoinedTagsOf(d Demuxer) int {
-	if j, ok := d.(JoinedTags); ok {
-		return j.JoinedTagCount()
+// JoinedOf is the streams d plays joined, nil for a demuxer that lists none.
+func JoinedOf(d Demuxer) []JoinedStream {
+	if j, ok := d.(Joined); ok {
+		return j.JoinedStreams()
 	}
-	return 0
+	return nil
+}
+
+// UnreadJoined counts the streams among streams whose tags go unread. One that
+// several entries are spans of, as in a timeline's list, counts once.
+func UnreadJoined(streams []JoinedStream) int {
+	type stream struct {
+		member int
+		offset int64
+	}
+	unread := map[stream]bool{}
+	for _, s := range streams {
+		if s.Unread {
+			unread[stream{s.Member, s.Offset}] = true
+		}
+	}
+	return len(unread)
+}
+
+// JoinedWithin is streams as the window [from, to) of their timeline plays
+// them, to below 0 for its end: those it holds any of, placed on the window's
+// timeline and cut to it. Each is held to its own extent, so streams may have
+// gaps and overlaps. streams is left as it is.
+func JoinedWithin(streams []JoinedStream, from, to int64) []JoinedStream {
+	var out []JoinedStream
+	for _, s := range streams {
+		at, n := max(s.Start, from), s.Samples // it plays n samples from at on
+		if n >= 0 {
+			if n -= at - s.Start; n <= 0 {
+				continue
+			}
+		}
+		if to >= 0 {
+			if at >= to {
+				continue
+			}
+			if n < 0 || n > to-at {
+				n = to - at
+			}
+		}
+		s.Start, s.Samples = at-from, n
+		out = append(out, s)
+	}
+	return out
 }
 
 // DamageOf is the damage d has met: its own count where it keeps one, else the

@@ -110,7 +110,7 @@ func TestSegmentedPlansRefuseAsTheirRuns(t *testing.T) {
 			}
 			got := []refusal{{"TranscodeSegmentsMedia", merr}, {"InitSegment", ierr}, {"PlanSegments", perr}}
 			rp, rerr := e.PlanRemuxSegments(track, tc.opts, 0, knownGrid(1024))
-			_, rserr := e.RemuxSegments(ctx, container.BytesSource(raw), "wav", tc.opts,
+			_, rserr := e.RemuxSegments(ctx, container.BytesSource(raw), "wav", tc.opts, track,
 				SegmentedOptions{SegmentSamples: 4096}, emit)
 			switch {
 			case !tc.remuxDeclines:

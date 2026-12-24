@@ -622,3 +622,53 @@ func TestATrailingTagHoldsFramesOrEndsTheRun(t *testing.T) {
 		})
 	}
 }
+
+// TestJoinedMP3sAreListed: each file joined in is listed by its first sample, its
+// length and its bytes, tags and all, as far as a read or the walk has met it. A
+// list handed out stays as it was while the walk goes on.
+func TestJoinedMP3sAreListed(t *testing.T) {
+	file, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sine-cbr128.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const samples = 22050 // of file, its encoder's delay and padding off
+	chapter := slices.Concat(titleTag(nil, 0), file)
+	raw, part := bytes.Repeat(chapter, 3), int64(len(chapter))
+	for _, base := range []int64{0, 7} {
+		d, err := mpa.NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Base: base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.JoinedStreams(); got != nil {
+			t.Errorf("base %d: %+v listed before a joint is met", base, got)
+		}
+		var pkt container.Packet
+		for d.JoinedStreams() == nil {
+			if err := d.ReadPacket(&pkt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		met := d.JoinedStreams()
+		want := []container.JoinedStream{
+			{Samples: samples, End: base + part},
+			{Start: samples, Samples: -1, Offset: base + part, End: -1, Unread: true},
+		}
+		if !slices.Equal(met, want) {
+			t.Errorf("base %d: a read past the first joint lists %+v, want %+v", base, met, want)
+		}
+		if err := d.Walk(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(met, want) {
+			t.Errorf("base %d: the walk changed the list handed out in front of it to %+v", base, met)
+		}
+		want[1].Samples, want[1].End = samples, base+2*part
+		want = append(want, container.JoinedStream{Start: 2 * samples, Samples: samples, Offset: base + 2*part, End: base + 3*part, Unread: true})
+		if got := d.JoinedStreams(); !slices.Equal(got, want) {
+			t.Errorf("base %d: the walk lists %+v, want %+v", base, got, want)
+		}
+		if allocs := testing.AllocsPerRun(10, func() { d.JoinedStreams() }); allocs != 0 {
+			t.Errorf("base %d: a second look at the list allocates %v times", base, allocs)
+		}
+	}
+}

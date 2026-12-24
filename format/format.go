@@ -100,11 +100,12 @@ type Info struct {
 	// default track, in a stream of another codec or format that does not play
 	// on from it (container.Unplayed), once a read or a walk has met it.
 	Unplayed int64
-	// JoinedTags counts the streams joined into the default track whose tags
-	// nothing reads (container.JoinedTags), as far as reads or a walk have
-	// come: a chained Ogg rip's later songs, chapters joined into one MP3.
-	// Neither Tags nor a tag library holds them.
-	JoinedTags int
+	// Joined lists the streams joined into the default track (container.Joined),
+	// as far as reads or a walk have come: a chained Ogg rip's songs, chapters
+	// joined into one MP3. Nil for a file of one stream. A Media that plays part
+	// of a file, or parts of several, lists the streams its audio is of, where it
+	// plays them.
+	Joined []container.JoinedStream
 	// Notes describe what this build did with a file that is not damaged: a
 	// stream it ignored, a list it capped, a timeline it rescaled, a band it
 	// does not synthesize. Strict mode never refuses over one of these, which
@@ -118,8 +119,12 @@ type Info struct {
 // verdict through this, so a field that joins the set reaches every wrapper.
 func (i *Info) AdoptLive(src *Info) {
 	i.Warnings, i.Notes, i.Damage = src.Warnings, src.Notes, src.Damage
-	i.Lost, i.Truncated, i.Unplayed, i.JoinedTags = src.Lost, src.Truncated, src.Unplayed, src.JoinedTags
+	i.Lost, i.Truncated, i.Unplayed, i.Joined = src.Lost, src.Truncated, src.Unplayed, src.Joined
 }
+
+// JoinedTags counts the streams of Joined whose tags nothing reads: neither Tags
+// nor a tag library's reading of the file holds them.
+func (i *Info) JoinedTags() int { return container.UnreadJoined(i.Joined) }
 
 // Default returns the container's designated default track, or the first
 // track. Probe and Open never return an Info without tracks; Default
@@ -146,7 +151,7 @@ func (i *Info) Default() container.Track {
 // length is known: a container that states its trims per packet is trimmed as
 // the packets arrive, and one that states a total is capped at it.
 //
-// Info's Warnings, Notes, Damage, Lost, Truncated, Unplayed and JoinedTags are
+// Info's Warnings, Notes, Damage, Lost, Truncated, Unplayed and Joined are
 // live, and nothing else in it is: they are current as of the last ReadChunk
 // or SeekSample, on the goroutine that reads, because a demuxer whose walk is
 // lazy finds damage where the read reaches it and a hole is only delivered by
@@ -388,7 +393,7 @@ func Open(src container.Source, hint string, opts *Options) (Media, error) {
 	}
 	// newMedia rejects a trackless demux, so Open shares Probe's
 	// guarantee: a returned Info always has at least one track.
-	return newMedia(buildInfo(d.name, demux), demux)
+	return newMedia(buildInfo(d.name, demux), demux, opts != nil && opts.Strict)
 }
 
 // OpenDemuxer identifies src and opens its demuxer without wiring a decoder,
@@ -426,7 +431,7 @@ func FromDemuxer(name string, demux container.Demuxer) (Media, error) {
 	if len(info.Tracks) == 0 {
 		return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: no audio tracks")
 	}
-	return newMedia(info, demux)
+	return newMedia(info, demux, false)
 }
 
 func buildInfo(name string, demux container.Demuxer) *Info {
@@ -442,8 +447,8 @@ func buildInfo(name string, demux container.Demuxer) *Info {
 }
 
 // RefreshWarnings sets what info reports of demux's findings to what demux
-// holds now: Warnings and Notes refolded, Damage, Unplayed, JoinedTags, and
-// the default track's Truncated. It is for a caller that drives a demuxer it
+// holds now: Warnings and Notes refolded, Damage, Unplayed, Joined, and the
+// default track's Truncated. It is for a caller that drives a demuxer it
 // opened through OpenDemuxer: these are live on a Media (see Media), and this
 // is the same refresh for the packet path, where damage past the head is found
 // by the read that reaches it. A demuxer that records no warnings leaves the
@@ -453,7 +458,7 @@ func RefreshWarnings(info *Info, demux container.Demuxer) {
 		foldWarnings(info, w.Warnings())
 	}
 	info.Damage = container.DamageOf(demux)
-	info.Unplayed, info.JoinedTags = container.UnplayedOf(demux), container.JoinedTagsOf(demux)
+	info.Unplayed, info.Joined = container.UnplayedOf(demux), container.JoinedOf(demux)
 	if len(info.Tracks) > 0 {
 		info.Truncated = container.TruncatedOf(demux, info.Default().ID)
 	}

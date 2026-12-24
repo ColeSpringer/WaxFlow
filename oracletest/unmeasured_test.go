@@ -61,7 +61,7 @@ func TestTheEngineSaysWhatAnUnmeasuredParseDoesNot(t *testing.T) {
 			"chapters": d.Chapters(), "pictures": d.Pictures(), "synced lyrics": d.SyncedLyrics(), "legacy content": d.LegacyContent(),
 			"opaque": d.HasOpaqueLegacyContent(), "uncarried": d.HasUncarriedLegacyContent(), "filler": d.Capabilities().TextDefaultLanguage()}
 	}
-	damaged, joined := 0, 0
+	damaged, joined, links := 0, 0, 0
 	for path, raw := range files {
 		measured, err := waxlabel.Parse(t.Context(), container.BytesSource(raw))
 		got, gotErr := waxlabel.Parse(t.Context(), container.BytesSource(raw), waxlabel.WithUnmeasuredAudio())
@@ -102,12 +102,26 @@ func TestTheEngineSaysWhatAnUnmeasuredParseDoesNot(t *testing.T) {
 		for _, w := range lost {
 			switch {
 			case w.Code == waxlabel.WarnChainedStream:
-				if want := unreadLinks(t, raw); res.JoinedTags != want {
-					t.Errorf("%s: the engine counts %d links whose tags go unread, want %d", path, res.JoinedTags, want)
+				if got, want := res.JoinedTags(), unreadLinks(t, raw); got != want {
+					t.Errorf("%s: the engine counts %d links whose tags go unread, want %d", path, got, want)
 				}
+				for i, s := range res.Joined {
+					doc, err := waxlabel.Parse(t.Context(), io.NewSectionReader(bytes.NewReader(raw), s.Offset, s.End-s.Offset))
+					if err != nil {
+						t.Errorf("%s: link %d, bytes %d to %d, is no file of its own: %v", path, i, s.Offset, s.End, err)
+						continue
+					}
+					if n := doc.Properties().First().TotalSamples; n == 0 {
+						t.Errorf("%s: link %d is listed and holds no audio", path, i)
+					}
+					if want := i > 0 && len(doc.Families()) > 0; s.Unread != want {
+						t.Errorf("%s: link %d's tags go unread %v, want %v", path, i, s.Unread, want)
+					}
+				}
+				links += len(res.Joined)
 				joined++
 			case strings.Contains(w.Message, "between joined"):
-				if res.JoinedTags == 0 {
+				if res.JoinedTags() == 0 {
 					t.Errorf("%s: unmeasured %s goes untold", path, w)
 				}
 				joined++
@@ -119,8 +133,8 @@ func TestTheEngineSaysWhatAnUnmeasuredParseDoesNot(t *testing.T) {
 			}
 		}
 	}
-	if damaged < 20 || joined < 10 {
-		t.Errorf("%d warnings of damage and %d of joined streams were lost, too few to show who tells them", damaged, joined)
+	if damaged < 20 || joined < 10 || links < 20 {
+		t.Errorf("%d warnings of damage and %d of joined streams were lost, and %d links listed: too few to show who tells them", damaged, joined, links)
 	}
 }
 
@@ -130,7 +144,8 @@ func TestTheEngineSaysWhatAnUnmeasuredParseDoesNot(t *testing.T) {
 // joined file was then tagged as a whole, at one end or at both, over what its
 // first and last chapter had there. Which title is read is the library's rule:
 // that of the ID3v2 tag the file opens with, else of the APEv2 tag, else of the
-// ID3v1 tag it ends with.
+// ID3v1 tag it ends with. Each chapter is listed by the bytes that were joined,
+// which the mapper reads as it reads the chapter's own file.
 func TestJoinedTagsAreThoseNothingReads(t *testing.T) {
 	front := func(title string) []byte {
 		return slices.Concat([]byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, byte(11 + len(title))}, []byte("TIT2\x00\x00\x00"),
@@ -184,28 +199,30 @@ func TestJoinedTagsAreThoseNothingReads(t *testing.T) {
 		{"tagged in ID3v2, APEv2 and ID3v1", front(whole), slices.Concat(titled(whole), behind(whole))},
 	}
 	t.Run("mp3", func(t *testing.T) {
-		joinedTagMixes(t, "mp3", filepath.Join("..", "testdata", "sine-cbr128.mp3"), tags, kinds)
+		joinedTagMixes(t, "mp3", filepath.Join("..", "testdata", "sine-cbr128.mp3"), 22050, tags, kinds)
 	})
 	t.Run("aac", func(t *testing.T) {
-		joinedTagMixes(t, "aac", filepath.Join("..", "container", "adts", "testdata", "stereo.aac"), tags, kinds)
+		joinedTagMixes(t, "aac", filepath.Join("..", "container", "adts", "testdata", "stereo.aac"), 8192, tags, kinds)
 	})
 }
 
 // joinedTagMixes holds every mix of kinds over three copies of the file at path,
-// under each of tags, to what TestJoinedTagsAreThoseNothingReads says.
-func joinedTagMixes(t *testing.T, ext, path string, tags []wholeTag, kinds []chapterKind) {
+// of that many samples, under each of tags, to what
+// TestJoinedTagsAreThoseNothingReads says.
+func joinedTagMixes(t *testing.T, ext, path string, samples int64, tags []wholeTag, kinds []chapterKind) {
 	audio, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, wrong := 0, 0
+	n, wrong, chapters := 0, 0, []string{"one", "two", "three"}
 mixes:
 	for i := range len(tags) * len(kinds) * len(kinds) * len(kinds) {
 		tag := tags[i%len(tags)]
 		i /= len(tags)
 		var raw []byte
+		var want []container.JoinedStream
 		mix, held := []string{tag.name}, map[string]bool{}
-		for c, title := range []string{"one", "two", "three"} {
+		for c, title := range chapters {
 			k := kinds[i%len(kinds)]
 			i /= len(kinds)
 			at, after := k.front(title), k.behind(title)
@@ -218,7 +235,10 @@ mixes:
 			if c == 2 && tag.behind != nil {
 				after = tag.behind
 			}
+			s := container.JoinedStream{Start: int64(c) * samples, Samples: samples, Offset: int64(len(raw))}
 			raw = slices.Concat(raw, at, audio, after)
+			s.End = int64(len(raw))
+			want = append(want, s)
 			mix = append(mix, k.name)
 			held[title] = bytes.Contains(slices.Concat(at, after), []byte(title))
 		}
@@ -226,11 +246,8 @@ mixes:
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := 0
-		for title := range held {
-			if held[title] && !slices.Contains(info.Tags["TITLE"], title) {
-				want++
-			}
+		for c, title := range chapters {
+			want[c].Unread = held[title] && !slices.Contains(info.Tags["TITLE"], title)
 		}
 		if n++; len(info.Tags["TITLE"]) > 1 {
 			t.Errorf("%s: the mapper reads the titles %q of one file", strings.Join(mix, ", "), info.Tags["TITLE"])
@@ -242,16 +259,25 @@ mixes:
 		if err := format.WalkMedia(t.Context(), med); err != nil {
 			t.Fatal(err)
 		}
-		if got := med.Info().JoinedTags; got != want {
+		if got := med.Info().Joined; !slices.Equal(got, want) {
 			if wrong++; wrong <= 20 {
-				t.Errorf("%s: the engine counts %d chapters whose tags nothing reads, and the mapper reads %q of the whole, which leaves %d",
+				t.Errorf("%s: the engine lists %+v, and the mapper reads %q of the whole; want %+v",
 					strings.Join(mix, ", "), got, info.Tags["TITLE"], want)
 			}
+		}
+		// The second's tags are its own under every tag of the whole.
+		second := io.NewSectionReader(bytes.NewReader(raw), want[1].Offset, want[1].End-want[1].Offset)
+		own, err := label.New().Read(t.Context(), second, ext, meta.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := own.Tags["TITLE"]; len(got) > 1 || slices.Contains(got, chapters[1]) != held[chapters[1]] {
+			t.Errorf("%s: the mapper reads the titles %q of the second chapter's bytes, tagged %v", strings.Join(mix, ", "), got, held[chapters[1]])
 		}
 		med.Close()
 	}
 	if wrong > 0 || n < 1000 {
-		t.Errorf("%d of %d mixes counted wrong; want none of a thousand or more", wrong, n)
+		t.Errorf("%d of %d mixes listed wrong; want none of a thousand or more", wrong, n)
 	}
 }
 

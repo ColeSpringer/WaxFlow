@@ -33,23 +33,29 @@ const ToEnd = -1
 // MeasuredMedia returns med declaring measured's length (the track
 // MeasureLength returned) as its default track's, exact and with measured's
 // SamplesCounted, so a run is held to the length the caller measured rather
-// than the one the headers state. It returns med itself when
-// measured.Samples is negative, or when med already declares that length
-// exactly with the same SamplesCounted; the same number declared as an
-// estimate is not that. Warnings and Notes stay med's, live, and only what
-// format.Forwarder forwards is forwarded. A Media that confirms its own
-// length (format.LengthConfirmer) and is not returned itself is refused with
-// CodeInvalidRequest and left open, since the wrapper would hide the
-// confirming. A Concat confirms nothing, so it is restated and still answers
-// Members (format.Composite).
+// than the one the headers state, and listing the joined streams measured does
+// (container.Track.Joined) where med's own track lists none. It returns med
+// itself when measured.Samples is negative, or when med already declares that
+// length exactly with the same SamplesCounted and has no such list to take; the
+// same number declared as an estimate is not that. Warnings and Notes stay
+// med's, live, and only what format.Forwarder forwards is forwarded. A Media
+// that confirms its own length (format.LengthConfirmer) is returned itself
+// where only the list differs, and refused with CodeInvalidRequest and left
+// open where the length does, since the wrapper would hide the confirming. A
+// Concat confirms nothing, so it is restated and still answers Members
+// (format.Composite).
 func MeasuredMedia(med format.Media, measured container.Track) (format.Media, error) {
 	info := med.Info()
-	samples := measured.Samples
-	if t := info.Default(); samples < 0 ||
-		(t.Samples == samples && t.SamplesExact && t.SamplesCounted == measured.SamplesCounted) {
+	samples, t := measured.Samples, info.Default()
+	agrees := t.Samples == samples && t.SamplesExact && t.SamplesCounted == measured.SamplesCounted
+	lists := measured.Joined != nil && t.Joined == nil // what med's track does not
+	if samples < 0 || agrees && !lists {
 		return med, nil
 	}
 	if _, ok := med.(format.LengthConfirmer); ok {
+		if agrees {
+			return med, nil // its list is its source's
+		}
 		return nil, waxerr.New(waxerr.CodeInvalidRequest,
 			"waxflow: MeasuredMedia of a Media that confirms its own length")
 	}
@@ -68,6 +74,9 @@ func MeasuredMedia(med format.Media, measured container.Track) (format.Media, er
 	patched.Tracks[idx].SamplesExact = true
 	patched.Tracks[idx].SamplesAdvisory = false
 	patched.Tracks[idx].SamplesCounted = measured.SamplesCounted
+	if lists {
+		patched.Tracks[idx].Joined = measured.Joined
+	}
 	m := measuredMedia{Forwarder: format.Forwarder{Media: med}, info: &patched}
 	if members, ok := med.(format.Composite); ok {
 		return measuredComposite{measuredMedia: m, Composite: members}, nil
@@ -89,9 +98,13 @@ type measuredMedia struct {
 }
 
 // Info returns the patched description, its live fields refreshed from the
-// inner media on every call (see format.Media).
+// inner media on every call (see format.Media). Streams a walk listed on the
+// track stand for those the inner media's own read has met.
 func (m measuredMedia) Info() *format.Info {
 	m.info.AdoptLive(m.Media.Info())
+	if walked := m.info.Default().Joined; walked != nil {
+		m.info.Joined = walked
+	}
 	return m.info
 }
 
@@ -212,8 +225,9 @@ func SampleTime(n int64, rate int) time.Duration {
 }
 
 // SpanTrack is the track a Slice of track to [from, to) presents: the same
-// format, codec and chained links, the window's length, and no trims. It is
-// a pure function of the header, and Slice resolves its track through it, so
+// format, codec and chained links, the window's length, those of the joined
+// streams it plays any of (container.JoinedWithin), and no trims. It is a pure
+// function of the header, and Slice resolves its track through it, so
 // a plan made from a probed track and the run cannot disagree. to is
 // exclusive; ToEnd means to the end of track. A negative from, a to below
 // ToEnd, a to before from, and a from or to past a known track.Samples,
@@ -263,6 +277,7 @@ func SpanTrack(track container.Track, from, to int64) (container.Track, error) {
 	// from a span, only from its source's track.
 	out.Delay, out.Padding, out.MidPadding, out.MidTrims = 0, 0, 0, nil
 	out.TrimsUnread = false
+	out.Joined = container.JoinedWithin(track.Joined, from, to)
 	// The source's codec is kept: it names the decoder revision in a plan's
 	// Versions.
 	return out, nil
@@ -315,9 +330,8 @@ type slice struct {
 // Info returns the span's description: Warnings and Notes refreshed live from
 // med, Tracks and Chapters rebased once. Lost is the fill the window's own
 // reads delivered. Truncated and Unplayed are the source's for a window that
-// reaches its end, and 0 for one that stops short of it. JoinedTags, as Tags,
-// is the source's whatever the window holds of it, so a split reads the whole
-// count off any piece that comes to the end.
+// reaches its end, and 0 for one that stops short of it. Joined is the
+// source's streams that the window plays any of, on the window's timeline.
 func (s *slice) Info() *format.Info {
 	in := s.med.Info()
 	s.info.AdoptLive(in)
@@ -329,6 +343,11 @@ func (s *slice) Info() *format.Info {
 		// A window that stops short of the end holds all it asked for.
 		s.info.Truncated, s.info.Unplayed = 0, 0
 	}
+	to := int64(ToEnd)
+	if s.limit >= 0 {
+		to = s.from + s.limit
+	}
+	s.info.Joined = container.JoinedWithin(in.Joined, s.from, to)
 	return s.info
 }
 
@@ -623,6 +642,11 @@ type ConcatSource struct {
 	// a request context would kill a member's first read at a track boundary.
 	// container.Contextual is for this handoff.
 	Open func() (format.Media, error)
+	// Source names the file the member reads, by any name the caller picks.
+	// Members of one name are spans of one file, so a joined stream of it that
+	// several of them play counts once (format.Info.JoinedTags). Empty is a file
+	// of the member's own.
+	Source string
 }
 
 // ConcatOptions configures a Concat. Build one and hand the same value to the
@@ -1189,6 +1213,14 @@ func Concat(members []ConcatSource, opts ConcatOptions) (format.Media, error) {
 		return nil, err
 	}
 	opts.Crossfades = slices.Clone(opts.Crossfades)
+	sources, named := make([]int, len(members)), map[string]int{}
+	for i, m := range members {
+		first, met := named[m.Source]
+		if !met || m.Source == "" {
+			first, named[m.Source] = i, i
+		}
+		sources[i] = first
+	}
 	return &concat{
 		members: members,
 		tracks:  tracks,
@@ -1200,7 +1232,8 @@ func Concat(members []ConcatSource, opts ConcatOptions) (format.Media, error) {
 
 		truncated: make([]int64, len(members)),
 		unplayed:  make([]int64, len(members)),
-		joined:    make([]int, len(members)),
+		joined:    make([][]container.JoinedStream, len(members)),
+		sources:   sources,
 	}, nil
 }
 
@@ -1232,10 +1265,13 @@ type concat struct {
 	lost, lostBase int64
 	// truncated is each member's Truncated as its read last left it, on the
 	// envelope's timeline. It is a fact about the member's file, so a member
-	// reopened by a seek states it again, not twice. unplayed and joined are
-	// each member's Unplayed and JoinedTags, kept the same way.
+	// reopened by a seek states it again, not twice. unplayed is each member's
+	// Unplayed, kept the same way.
 	truncated, unplayed []int64
-	joined              []int
+	// joined is each member's Joined as its reads have met it, on the timeline,
+	// each stream of member sources[i]: the first of member i's file.
+	joined  [][]container.JoinedStream
+	sources []int
 	// found and noted are the finished members' Warnings and Notes, each
 	// line prefixed with its member's index, folded in as a member closes;
 	// Info adds the open member's live lists behind them.
@@ -1267,7 +1303,8 @@ type concat struct {
 // read through, and a crossfade zone counts each member's own fill. A seek
 // counts nothing, which leaves out what a member's chain read ahead of the
 // landing and, in a zone, the outgoing member's fill in the rest of it.
-// Truncated, Unplayed and JoinedTags sum the members'.
+// Truncated and Unplayed sum the members'. Joined is the members' streams where
+// the timeline plays them, two at once in a crossfade zone.
 func (c *concat) Info() *format.Info {
 	c.info.Warnings = append([]string(nil), c.found...)
 	c.info.Notes = append([]string(nil), c.noted...)
@@ -1281,12 +1318,12 @@ func (c *concat) Info() *format.Info {
 		c.info.Lost += c.memberLost(in)
 		c.memberFacts(in)
 	}
-	c.info.Truncated, c.info.Unplayed, c.info.JoinedTags = 0, 0, 0
+	c.info.Truncated, c.info.Unplayed = 0, 0
 	for i, n := range c.truncated {
 		c.info.Truncated = satmath.Add(c.info.Truncated, n)
 		c.info.Unplayed = satmath.Add(c.info.Unplayed, c.unplayed[i])
-		c.info.JoinedTags += c.joined[i]
 	}
+	c.info.Joined = slices.Concat(c.joined...)
 	return c.info
 }
 
@@ -1303,9 +1340,9 @@ func (c *concat) memberLost(in *format.Info) int64 {
 }
 
 // memberFacts records what the open member's in says of its file: its
-// Truncated, on the envelope's timeline, its Unplayed and its JoinedTags. A
-// member whose walk is deferred states them only as its read gets there, so a
-// later look never lowers them.
+// Truncated, on the envelope's timeline, its Unplayed and its Joined. A member
+// whose walk is deferred states them only as its read gets there, so a later
+// look never takes back what an earlier one found.
 func (c *concat) memberFacts(in *format.Info) {
 	n := in.Truncated
 	if c.chain != nil {
@@ -1314,7 +1351,38 @@ func (c *concat) memberFacts(in *format.Info) {
 	}
 	c.truncated[c.cur] = max(c.truncated[c.cur], n)
 	c.unplayed[c.cur] = max(c.unplayed[c.cur], in.Unplayed)
-	c.joined[c.cur] = max(c.joined[c.cur], in.JoinedTags)
+	// A list grows in order, and its newest stream's end is met last.
+	now, kept := c.memberJoined(in.Joined), c.joined[c.cur]
+	if n := len(now); n > len(kept) || n > 0 && n == len(kept) && (now[n-1].End >= 0 || kept[n-1].End < 0) {
+		c.joined[c.cur] = now
+	}
+}
+
+// memberJoined is the open member's joined streams where the timeline plays
+// them. One whose end is not met runs to the member's.
+func (c *concat) memberJoined(streams []container.JoinedStream) []container.JoinedStream {
+	if c.chain != nil {
+		streams = joinedThrough(c.chain, streams)
+	}
+	streams = container.JoinedWithin(streams, 0, c.lens[c.cur])
+	for i := range streams {
+		streams[i].Start += c.starts[c.cur]
+		streams[i].Member = c.sources[c.cur]
+	}
+	return streams
+}
+
+// joinedThrough is streams on chain's output timeline. Each starts and ends
+// where the chain delivers that sample, so streams that adjoin still do.
+func joinedThrough(chain *dsp.Chain, streams []container.JoinedStream) []container.JoinedStream {
+	out := slices.Clone(streams)
+	for i, s := range streams {
+		out[i].Start = chain.OutputSamples(s.Start)
+		if s.Samples >= 0 {
+			out[i].Samples = chain.OutputSamples(s.Start+s.Samples) - out[i].Start
+		}
+	}
+	return out
 }
 
 // rescale maps a count of samples across a chain's rate change of l/m, output

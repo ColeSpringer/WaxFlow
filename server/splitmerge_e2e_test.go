@@ -114,6 +114,32 @@ func TestSplitJobRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSplitJobWarnsOfTheTagsItsPiecesLack: chapters tagged at their ends and joined
+// into one ADTS file, split where they join. A piece's read stops short of the tag
+// its chapter ends with, so what tells of it is the measure the cuts were held to.
+func TestSplitJobWarnsOfTheTagsItsPiecesLack(t *testing.T) {
+	env := newTestEnv(t, func(cfg *server.Config) {
+		cfg.JobsDir = filepath.Join(t.TempDir(), "jobs")
+		cfg.Meta = coverMapper{}
+	})
+	adts, err := os.ReadFile(testutil.PkgFile("..", "container", "adts", "testdata", "stereo.aac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What kid3 3.9 leaves behind a file.
+	const tag = "APETAGEX\xd0\x07\x00\x00\x51\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\xa0\x00\x00\x00\x00\x00\x00\x00\x00" +
+		"\x0b\x00\x00\x00\x00\x00\x00\x00ARTIST\x00Some Author\x09\x00\x00\x00\x00\x00\x00\x00TITLE\x00Chapter 1" +
+		"APETAGEX\xd0\x07\x00\x00\x51\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x00\x00\x00\x00\x00"
+	if err := os.WriteFile(filepath.Join(env.root, "book.aac"), bytes.Repeat(append(adts, tag...), 3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id := createJob(t, env, `{"type":"split","src":"lib/book.aac","format":"flac","cuts":[8192,16384]}`)
+	want := []string{"the tags of 2 joined streams were not read"} // the last's are the file's
+	if got := awaitJob(t, env, id).Warnings; !slices.Equal(got, want) {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}
+
 // TestMergeJobLengthIsTheSum drives the other direction: N members in, one
 // product out, and its length is the members' lengths added up. A seam that
 // dropped or duplicated a sample fails here on arithmetic alone.

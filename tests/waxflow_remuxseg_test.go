@@ -15,7 +15,7 @@ func collectRemuxSegments(t *testing.T, e *waxflow.Engine, raw []byte, hint stri
 	opts waxflow.TranscodeOptions, segSamples int, start int64) []mp4.Segment {
 	t.Helper()
 	var segs []mp4.Segment
-	_, err := e.RemuxSegments(context.Background(), container.BytesSource(raw), hint, opts,
+	_, err := e.RemuxSegments(context.Background(), container.BytesSource(raw), hint, opts, container.Track{Samples: -1},
 		waxflow.SegmentedOptions{SegmentSamples: segSamples, StartSegment: start},
 		func(s mp4.Segment) error {
 			segs = append(segs, s)

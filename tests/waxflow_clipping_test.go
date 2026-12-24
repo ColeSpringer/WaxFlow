@@ -231,7 +231,7 @@ func TestCutReportsNoClipping(t *testing.T) {
 func TestRemuxSegmentsReportNoClipping(t *testing.T) {
 	e := waxflow.New()
 	res, err := e.RemuxSegments(context.Background(), container.BytesSource(clipFixtureAAC(t, e)), "m4a",
-		waxflow.TranscodeOptions{Format: "aac"},
+		waxflow.TranscodeOptions{Format: "aac"}, container.Track{Samples: -1},
 		waxflow.SegmentedOptions{SegmentSamples: 1024},
 		func(mp4.Segment) error { return nil })
 	if err != nil {

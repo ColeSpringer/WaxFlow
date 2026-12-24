@@ -669,16 +669,32 @@ func computeCut(track container.Track, opts TranscodeOptions, spans []Span, grid
 	if out.SamplesExact && out.Samples >= 0 {
 		lastEnd = dt[n-1]
 	}
+	out.Joined = cutJoined(track.Joined, landed)
 	return &cutResult{track: out, landed: landed, windows: windows, lastEnd: lastEnd,
 		blind: track.Samples < 0 || track.SamplesAdvisory, trims: track.MidTrims,
 		toEnd: lastToEnd || tailClamped || track.Samples >= 0 && spans[n-1].To >= track.Samples}, nil
 }
 
+// cutJoined is the joined streams of src that the landed spans play any of, on
+// the cut's timeline, where each span follows the one before it.
+func cutJoined(src []container.JoinedStream, landed []Span) []container.JoinedStream {
+	var out []container.JoinedStream
+	var at int64
+	for _, span := range landed {
+		for _, s := range container.JoinedWithin(src, span.From, span.To) {
+			s.Start += at
+			out = append(out, s)
+		}
+		at += span.To - span.From
+	}
+	return out
+}
+
 // adoptMeasured overlays measured's length and per-packet trims (see
 // container.Track.MidPadding) onto a fresh header open, and the free-format
-// frames and the links its walk may have met (container.Track.FreeFormat,
-// container.Track.Chained). A measured track
-// whose Samples is negative or advisory, or whose trims are unread, measured
+// frames, the links and the joined streams its walk may have met
+// (container.Track.FreeFormat, Chained and Joined). A measured track whose
+// Samples is negative or advisory, or whose trims are unread, measured
 // nothing, and track comes back as it was. Plan and run both read through
 // this, so their windows, trailer and init segment agree.
 func adoptMeasured(track, measured container.Track) container.Track {
@@ -689,7 +705,15 @@ func adoptMeasured(track, measured container.Track) container.Track {
 	track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
 	track.TrimsUnread = false
 	track.FreeFormat = track.FreeFormat || measured.FreeFormat
-	track.Chained = max(track.Chained, measured.Chained)
+	if measured.LinkWidthsKnown {
+		// A walk met every link, where the open could only guess at one.
+		track.Chained = measured.Chained
+	} else {
+		track.Chained = max(track.Chained, measured.Chained)
+	}
+	if measured.Joined != nil {
+		track.Joined = measured.Joined
+	}
 	return track
 }
 
@@ -717,9 +741,10 @@ func cutSource(ctx context.Context, demux container.Demuxer, header, measured co
 // a source that runs out before the end the cut is held to fails the read. A
 // span is applied by wrapping, never through TranscodeOptions. The
 // view is no container.Seeker, since a seek on the source's timeline under the
-// cut's packets would be silently wrong; it forwards Warnings,
-// TruncatedSamples and JoinedTagCount and nothing else outside
-// container.Demuxer.
+// cut's packets would be silently wrong. Outside container.Demuxer it forwards
+// what the source says of its input and nothing else: Warnings and DamageCount
+// as they are, TruncatedSamples and UnplayedBytes where the cut keeps the end,
+// and JoinedStreams as far as the cut plays them.
 //
 // The caller owns demux. Packets stay borrowed as through a plain remux: the
 // view sets only PTS, Padding and Lost. Padding is the plan's trim for the
@@ -729,8 +754,13 @@ func Cut(demux container.Demuxer, track container.Track, opts TranscodeOptions, 
 	if err != nil {
 		return nil, err
 	}
-	return &cutDemuxer{Demuxer: demux, cut: res.track, track: track.ID, windows: res.windows, damage: container.DamageOf(demux),
-		lastEnd: res.lastEnd, blind: res.blind, trims: res.trims, toEnd: res.toEnd}, nil
+	return res.view(demux), nil
+}
+
+// view is demux held to the cut, whose track keeps the source's ID.
+func (r *cutResult) view(demux container.Demuxer) *cutDemuxer {
+	return &cutDemuxer{Demuxer: demux, cut: r.track, track: r.track.ID, landed: r.landed, windows: r.windows, lastEnd: r.lastEnd,
+		blind: r.blind, damage: container.DamageOf(demux), trims: r.trims, toEnd: r.toEnd}
 }
 
 // cutDemuxer is Cut's view: the windows in source raw coordinates, the walk's
@@ -739,6 +769,7 @@ type cutDemuxer struct {
 	container.Demuxer
 	cut     container.Track
 	track   int
+	landed  []Span // where the windows' audio lies on the source's timeline
 	windows []cutWindow
 	lastEnd int64                  // raw end the walk is held to, -1 for none
 	blind   bool                   // the source's total was absent or advisory
@@ -788,8 +819,27 @@ func (c *cutDemuxer) TruncatedSamples(track int) int64 {
 	return container.TruncatedOf(c.Demuxer, track)
 }
 
-// JoinedTagCount forwards the source's count (container.JoinedTags).
-func (c *cutDemuxer) JoinedTagCount() int { return container.JoinedTagsOf(c.Demuxer) }
+// UnplayedBytes forwards the source's count (container.Unplayed) for a cut that
+// reaches the end of the source, by TruncatedSamples' rule.
+func (c *cutDemuxer) UnplayedBytes() int64 {
+	if !c.toEnd {
+		return 0
+	}
+	return container.UnplayedOf(c.Demuxer)
+}
+
+// DamageCount forwards the source's count (container.Damaged), which its
+// Warnings may be capped short of.
+func (c *cutDemuxer) DamageCount() int { return container.DamageOf(c.Demuxer) }
+
+// JoinedStreams is the streams the cut plays any of (container.Joined): those a
+// walk listed on the source's track, or those its read has met.
+func (c *cutDemuxer) JoinedStreams() []container.JoinedStream {
+	if c.cut.Joined != nil {
+		return c.cut.Joined
+	}
+	return cutJoined(container.JoinedOf(c.Demuxer), c.landed)
+}
 
 func (c *cutDemuxer) ReadPacket(pkt *container.Packet) error {
 	for {

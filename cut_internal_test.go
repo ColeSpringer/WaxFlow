@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/codec/opus"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/waxerr"
 )
 
@@ -1375,6 +1377,102 @@ func TestCutReachingTheEndForwardsTruncation(t *testing.T) {
 			if got := container.TruncatedOf(view, 0); got != c.want {
 				t.Errorf("pre-skip %d, %s: %d samples truncated, want %d", preSkip, c.name, got, c.want)
 			}
+		}
+	}
+}
+
+// keepingDemuxer is a gridDemuxer of 100 packets of 960 that keeps every finding
+// and count a demuxer can. Its damage is more than it lists, as past the list's cap.
+type keepingDemuxer struct{ gridDemuxer }
+
+func (*keepingDemuxer) Warnings() []container.Warning {
+	return []container.Warning{{Offset: 7, Msg: "16 unparsable bytes skipped"}, {Offset: 9, Msg: "tags between frames", Kind: container.Note}}
+}
+func (*keepingDemuxer) DamageCount() int           { return 5 }
+func (*keepingDemuxer) TruncatedSamples(int) int64 { return 4800 }
+func (*keepingDemuxer) UnplayedBytes() int64       { return 900 }
+func (*keepingDemuxer) JoinedStreams() []container.JoinedStream {
+	return []container.JoinedStream{{Samples: 48000, End: 1000}, {Start: 48000, Samples: 48000, Offset: 1000, End: 2000, Unread: true}}
+}
+
+// TestTheCutViewCarriesEveryCountItsSourceKeeps: a copy reads its input's findings
+// off the view, so what the view does not forward reads as none with nothing
+// failing. The set is the one every Media wrapper is held to
+// (TestEveryWrapperCarriesEveryLiveField), but for the fill a decode counts. A cut
+// that stops short of the end says nothing of what lies behind it.
+func TestTheCutViewCarriesEveryCountItsSourceKeeps(t *testing.T) {
+	const grid, samples = 960, 96000
+	track := opusTrack(0, samples)
+	found := func(d container.Demuxer) (live format.Info) {
+		var pkt container.Packet
+		for err := error(nil); err != io.EOF; err = d.ReadPacket(&pkt) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		info := format.Info{Tracks: []container.Track{track}}
+		format.RefreshWarnings(&info, d)
+		live.AdoptLive(&info)
+		return live
+	}
+	cut := func(spans ...Span) format.Info {
+		view, err := Cut(&keepingDemuxer{gridDemuxer{n: samples / grid, dur: grid}}, track, TranscodeOptions{}, spans, grid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found(view)
+	}
+	want, got := found(&keepingDemuxer{gridDemuxer{n: samples / grid, dur: grid}}), cut(Span{0, ToEnd})
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the view of a whole source says %+v, the source %+v", got, want)
+	}
+	var full, adopted format.Info
+	fillInfo(reflect.ValueOf(&full).Elem())
+	adopted.AdoptLive(&full)
+	for field, v := range reflect.ValueOf(adopted).Fields() {
+		if !v.IsZero() && field.Name != "Lost" && reflect.ValueOf(got).FieldByName(field.Name).IsZero() {
+			t.Errorf("Info.%s is zero through the cut view, and its source keeps one", field.Name)
+		}
+	}
+	short := cut(Span{0, samples - grid})
+	if short.Truncated != 0 || short.Unplayed != 0 {
+		t.Errorf("a cut a packet short of the end says %d samples are truncated and %d bytes unplayed, want none", short.Truncated, short.Unplayed)
+	}
+	if short.Damage != want.Damage {
+		t.Errorf("a cut a packet short of the end counts %d damages, want the %d its source met", short.Damage, want.Damage)
+	}
+}
+
+// TestACutListsTheStreamsItsSpansReach: on the output's timeline, where each span
+// lands behind the ones before it; the cut's track says so before anything runs.
+func TestACutListsTheStreamsItsSpansReach(t *testing.T) {
+	const grid = 1024
+	streams := []container.JoinedStream{{Samples: 40960, End: 1000, Unread: true}, {Start: 40960, Samples: 20480, Offset: 1000, End: 1500, Unread: true},
+		{Start: 61440, Samples: 40960, Offset: 1500, End: 2500}}
+	track := aacTrack(0, 102400)
+	track.Joined = streams
+	at := func(i int, start, samples int64) container.JoinedStream {
+		s := streams[i]
+		s.Start, s.Samples = start, samples
+		return s
+	}
+	for _, tc := range []struct {
+		name  string
+		spans []Span
+		want  []container.JoinedStream
+	}{
+		{"the whole", []Span{{0, ToEnd}}, streams},
+		{"the second cut away", []Span{{0, 40960}, {61440, ToEnd}}, []container.JoinedStream{at(0, 0, 40960), at(2, 40960, 40960)}},
+		{"two spans of one", []Span{{0, 10240}, {20480, 30720}}, []container.JoinedStream{at(0, 0, 10240), at(0, 10240, 10240)}},
+		// The first tail snaps in to 38912, the second head to 41984.
+		{"edges off the grid", []Span{{0, 39000}, {41000, 61440}}, []container.JoinedStream{at(0, 0, 38912), at(1, 38912, 19456)}},
+	} {
+		cut, _, err := CutTrack(track, TranscodeOptions{}, tc.spans, grid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cut.Joined, tc.want) {
+			t.Errorf("%s: the cut's track lists %+v, want %+v", tc.name, cut.Joined, tc.want)
 		}
 	}
 }

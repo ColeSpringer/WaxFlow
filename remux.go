@@ -428,8 +428,12 @@ func (e *Engine) RemuxInitSegment(plan *RemuxSegmentPlan) ([]byte, error) {
 // declines, an inner trim among them, is refused with CodeInvalidRequest
 // before a segment goes out; a packet off the grid, or a mid-stream start on
 // a container that cannot seek, ends the run with CodeUnsupportedFormat.
+//
+// measured is the source's measured track, the one the plan was made from; a
+// negative Samples takes the header's own. Handed none for a chained source,
+// whose open cannot tell whether its later links play, the run walks it once.
 func (e *Engine) RemuxSegments(ctx context.Context, src container.Source, hint string, opts TranscodeOptions,
-	segOpts SegmentedOptions, emit func(mp4.Segment) error) (*SegmentedResult, error) {
+	measured container.Track, segOpts SegmentedOptions, emit func(mp4.Segment) error) (*SegmentedResult, error) {
 	if err := checkSegmented(opts); err != nil {
 		return nil, err
 	}
@@ -447,12 +451,23 @@ func (e *Engine) RemuxSegments(ctx context.Context, src container.Source, hint s
 	if err != nil {
 		return nil, err
 	}
-	track := info.Default()
+	track := adoptMeasured(info.Default(), measured)
 	// PlanRemuxSegments' depth rule, so this refuses the copy the plan
 	// declines (a 20-bit FLAC a browser cannot append).
-	rp, _, err := e.planRemux(track, segmentBitDepth(opts, track.Fmt), true)
+	planOpts := segmentBitDepth(opts, track.Fmt)
+	rp, _, err := e.planRemux(measuredAtBest(track), planOpts, true)
 	if err != nil {
 		return nil, err
+	}
+	if rp != nil {
+		if track.Chained > 0 && track.TrimsUnread {
+			if track, _, err = measuredSource(ctx, demux, track, nil); err != nil {
+				return nil, err
+			}
+		}
+		if rp, _, err = e.planRemux(track, planOpts, true); err != nil {
+			return nil, err
+		}
 	}
 	if rp == nil {
 		return nil, waxerr.New(waxerr.CodeInvalidRequest,
@@ -655,7 +670,9 @@ func (e *Engine) Remux(ctx context.Context, src container.Source, hint string, d
 // filters on track.ID, and a plan's track is renumbered to 0.
 //
 // On a dst the muxer cannot patch, a declared length nothing checked is
-// confirmed by walking the source first, as the transcode rung does. A source
+// confirmed by walking the source first, as the transcode rung does. An MP3
+// with trims nothing has read, and a chained source nothing has measured, are
+// walked first for any dst, unless the caller hands in a measurement. A source
 // whose trims ride on its packets (container.Track.TrimsUnread) and that
 // declares no delay, or no length beside its delay (an estimate counts as
 // none on such a dst), is walked first too for the fragmented MP4 muxer,
@@ -666,23 +683,8 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 	x := newRunConfig(run)
 	patchable := muxseek.CanSeek(dst)
 	walked := false
-	// An MP3 copy states its trims in a frame written before the packets, so
-	// trims riding on them that nothing has read are measured first, by the
-	// caller or a walk (mpa.RemuxFits). A caller's measurement may also have
-	// met free-format frames the open did not (container.Track.FreeFormat).
-	if track.Codec == codec.MP3 {
-		switch {
-		case track.TrimsUnread:
-			var err error
-			if track, walked, err = measuredSource(ctx, demux, track, x.measured); err != nil {
-				return nil, err
-			}
-		case x.measured != nil:
-			track.FreeFormat = adoptMeasured(track, *x.measured).FreeFormat
-		}
-	}
-	plan, err := e.runPlan(track, opts)
-	if err != nil {
+	// What no measure of the track could allow is refused before one is taken.
+	if _, err := e.runPlan(measuredAtBest(track), opts); err != nil {
 		return nil, err
 	}
 	row, err := remuxRow(track, opts.Format)
@@ -690,6 +692,25 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 		return nil, err
 	}
 	fm, err := row.form(opts.Container)
+	if err != nil {
+		return nil, err
+	}
+	// An MP3 copy states its trims in a frame written before the packets, so
+	// trims riding on them that nothing has read are measured first, by the
+	// caller or a walk (mpa.RemuxFits). A chained track is too: its open could
+	// not tell whether what lies behind its first link plays. A caller's
+	// measurement may also have met free-format frames the open did not
+	// (container.Track.FreeFormat).
+	switch {
+	case track.TrimsUnread && (track.Codec == codec.MP3 || track.Chained > 0):
+		var err error
+		if track, walked, err = measuredSource(ctx, demux, track, x.measured); err != nil {
+			return nil, err
+		}
+	case track.Codec == codec.MP3 && x.measured != nil:
+		track.FreeFormat = adoptMeasured(track, *x.measured).FreeFormat
+	}
+	plan, err := e.runPlan(track, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -835,7 +856,7 @@ func (e *Engine) RemuxDemuxer(ctx context.Context, demux container.Demuxer, trac
 	return &TranscodeResult{Samples: trailer.Samples, Format: track.Fmt, Container: plan.Container,
 		InputWarnings: found.Warnings, LostSamples: copied.lost,
 		TruncatedSamples: container.TruncatedOf(demux, track.ID),
-		UnplayedBytes:    found.Unplayed, JoinedTags: found.JoinedTags}, nil
+		UnplayedBytes:    found.Unplayed, Joined: found.Joined}, nil
 }
 
 // runPlan is planRemux for a run, which refuses what a plan declines.
@@ -854,6 +875,13 @@ func (e *Engine) runPlan(track container.Track, opts TranscodeOptions) (*RemuxPl
 				track.Codec, opts.Format))
 	}
 	return plan, nil
+}
+
+// measuredAtBest is t as the measure most in a copy's favor would leave it: its trims
+// read, and nothing that plays chained on behind its first stream.
+func measuredAtBest(t container.Track) container.Track {
+	t.TrimsUnread, t.Chained = false, 0
+	return t
 }
 
 // measuredSource is track with its trims read: the caller's measurement, or

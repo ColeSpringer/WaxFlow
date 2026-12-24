@@ -493,7 +493,7 @@ func (w *Walker) peel(floor int64) (closing closingTags, err error) {
 // lands on one is a join only where something says the stream ends there:
 // tags, a metadata frame, or its own frame count (countsAgree).
 func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo) (VBRInfo, error) {
-	out, open := tag, false
+	out, open, run := tag, false, w.w.DataEnd()-first
 	if !tag.Vouched {
 		out.Frames = 0
 	}
@@ -520,8 +520,8 @@ func (w *Walker) joined(at, first int64, ref mp3.Header, free int64, tag VBRInfo
 			if room := w.w.DataEnd() - next - size; t.Frames > MaxFrames(room) {
 				refused = w.warn(next, "the metadata frame declares %d frames, more than %d bytes can hold; ignored", t.Frames, room)
 				t.Frames, t.Padding = 0, -1
-			} else if sum, room := out.Frames+1+t.Frames, w.w.DataEnd()-first; out.Frames > 0 && t.Frames > 0 && sum > MaxFrames(room) {
-				refused = w.warn(next, "the joined metadata frames declare %d frames, more than %d bytes can hold; ignored", sum, room)
+			} else if sum := out.Frames + 1 + t.Frames; out.Frames > 0 && t.Frames > 0 && sum > MaxFrames(run) {
+				refused = w.warn(next, "the joined metadata frames declare %d frames, more than %d bytes can hold; ignored", sum, run)
 				t.Frames, t.Padding = 0, -1
 			}
 			if t.Frames > 0 {
@@ -828,11 +828,17 @@ func (w *Walker) compare() error {
 // or is merely loose, and 0 when the frames missing were only padding.
 func (w *Walker) Truncated() int64 { return w.truncated }
 
-// JoinedTags is container.JoinedTags' count for a bare run. The walk stands in
-// its last stream once the run has ended, or behind the last join where the
-// head names them all.
-func (w *Walker) JoinedTags() int {
-	return w.joints.Unread(w.done || !w.open && w.joins == len(w.chain))
+// Streams is a bare run's streams as far as the joints the walk passed tell them
+// apart, nil for one. The walk stands in the last once the run has ended, or
+// behind the last join where the head names them all.
+func (w *Walker) Streams() []jointtag.Part {
+	return w.joints.Streams(w.done || !w.open && w.joins == len(w.chain))
+}
+
+// StreamStart is where the stream whose first frame is frame starts on the
+// track's timeline, which leaves out the trims of the streams in front of it.
+func (w *Walker) StreamStart(frame int64) int64 {
+	return max(frame*w.spf-w.trimmedBefore(frame)-w.stated.Delay, 0)
 }
 
 // runEnd is where the last indexed frame ends, which is where a count that
@@ -1022,7 +1028,7 @@ func (w *Walker) extend(ctx context.Context) (bool, error) {
 			return false, err
 		case r.On:
 			w.note(next, "%d bytes of tags between frames, where another stream was joined on", r.At-next)
-			w.joints.Took(r.Closes, r.Opens)
+			w.joints.Took(r.Closes, r.Opens, r.Split, int64(len(w.idx)))
 			took = true
 			cand, nh, nsize, free, ok, w.skipped = r.At, r.Frame.h, r.Frame.size, r.Frame.nfree, true, true
 		case r.Tags > 0 && r.At == w.w.DataEnd() && !r.Over:
@@ -1062,7 +1068,7 @@ func (w *Walker) extend(ctx context.Context) (bool, error) {
 	k := int64(len(w.idx) - 1)
 	w.takeFree(k, free)
 	if w.openStream(k, cand, nh, nsize, w.w.BytesAt) && !took {
-		w.joints.Took(nil, nil)
+		w.joints.Took(nil, nil, cand, k)
 	}
 	return true, nil
 }

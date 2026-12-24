@@ -15,7 +15,8 @@ import (
 // runs to tens of bytes (an AAC ASC is ~5, a FLAC STREAMINFO 34, an OpusHead
 // 19), plus for a Matroska with trims inside its run the walk's record of
 // them (MidTrims, at most 64 KiB, and one entry per mkvmerge seam in
-// practice). So a full cache is well under a megabyte for a real library, and
+// practice), and for streams joined into one file the list of them (Joined, 48
+// bytes each). So a full cache is a megabyte or so for a real library, and
 // the cap is about lifetime rather than size: keyed by identity and
 // invalidated only by replacement, the memo would otherwise grow once per file
 // for the process's life, and a library-wide sweep would pin the whole catalog.
@@ -239,13 +240,16 @@ func (s *Server) trackOnce(ctx context.Context, src *source.File, exact bool) (c
 			track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
 			track.TrimsUnread = measured.TrimsUnread
 			// A walk can meet free-format frames joined behind a head of stated
-			// rates, or links the open could not see, which a plan read from
-			// this memo declines as it does the head's, and links of other
-			// widths, whose conversion the plan refuses as the run would.
+			// rates, which a plan read from this memo declines as it does the
+			// head's. It counts the links of a chained file, none where nothing
+			// behind the first plays, and meets links of other widths, whose
+			// conversion the plan refuses as the run would.
 			track.FreeFormat = track.FreeFormat || measured.FreeFormat
-			track.Chained = max(track.Chained, measured.Chained)
+			track.Chained = measured.Chained
 			track.LinkWidthsDiffer = track.LinkWidthsDiffer || measured.LinkWidthsDiffer
 			track.LinkWidthsKnown = track.LinkWidthsKnown || measured.LinkWidthsKnown
+			// A split job says from it whose tags its pieces lack.
+			track.Joined = measured.Joined
 		}
 		s.trackCache.put(key, track, info.Tags)
 		return track, nil

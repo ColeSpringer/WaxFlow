@@ -301,7 +301,7 @@ func (s *Server) startPipeline(ctx context.Context, entry *cache.Entry, p pipeli
 				s.met.Degradations.Add(1)
 			}
 			s.log.Debug("pipeline finished", "src", source.Ref(p.ref), "rung", rungName(p.rung),
-				"samples", res.Samples, "clipped", res.ClippedSamples, "truePeak", res.TruePeak,
+				"samples", res.Samples, "clipped", res.ClippedSamples, "truePeak", res.TruePeak, "lost", res.LostSamples,
 				"degraded", entry.Degraded())
 		}
 	}()

@@ -49,8 +49,14 @@ type media struct {
 	// earlier landing carries it and none is tried.
 	hole bool
 	// held is the packet after a hole, its Lost what silence the hole still
-	// owes before it (container.Packet.Lost).
-	held *container.Packet
+	// owes before it (container.Packet.Lost). It has no data where the hole is a
+	// packet the decoder refused (lose), which it is where decodes says that a
+	// packet of the stream has decoded. refused counts the packets refused in a row,
+	// and strict is the open's: it takes no refusal for a hole.
+	held    *container.Packet
+	decodes bool
+	refused int
+	strict  bool
 	// head is the raw position of the next frame the decode emits, and fills
 	// are the runs of that timeline emitted as a hole's silence which no read
 	// has delivered yet, in order. lost is what reads did deliver of them
@@ -80,7 +86,7 @@ type media struct {
 	ownFn func(*audio.Buffer) error
 }
 
-func newMedia(info *Info, demux container.Demuxer) (Media, error) {
+func newMedia(info *Info, demux container.Demuxer, strict bool) (Media, error) {
 	if len(info.Tracks) == 0 {
 		return nil, waxerr.New(waxerr.CodeUnsupportedFormat, "format: no audio tracks")
 	}
@@ -89,7 +95,7 @@ func newMedia(info *Info, demux container.Demuxer) (Media, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &media{info: info, demux: demux, track: track, decoder: dec,
+	m := &media{info: info, demux: demux, track: track, decoder: dec, strict: strict,
 		delay: track.Delay, skip: track.Delay, rawEnd: rawEndFor(track)}
 	m.stashFn, m.ownFn = m.stash, m.collect
 	if s, ok := demux.(container.Seeker); ok {
@@ -190,9 +196,10 @@ func (m *media) adoptLength() {
 		m.track.MidPadding, m.track.MidTrims = t.MidPadding, t.MidTrims
 		m.track.TrimsUnread = t.TrimsUnread
 		// A walk counts the streams chained on behind the first, which an
-		// open that saw no more than one could not, and says whether their
-		// widths differ.
+		// open that saw no more than one could not, says whether their widths
+		// differ, and lists the streams joined in a file of any format.
 		m.track.Chained, m.track.LinkWidthsDiffer, m.track.LinkWidthsKnown = t.Chained, t.LinkWidthsDiffer, t.LinkWidthsKnown
+		m.track.Joined = container.JoinedOf(m.demux)
 		m.track.SamplesExact = t.SamplesExact
 		m.track.SamplesAdvisory = t.SamplesAdvisory
 		// Frames of the free format the walk met behind the head, which no
@@ -461,7 +468,7 @@ func (m *media) land(ctx context.Context, at int64) (int64, error) {
 	if p, ok := m.decoder.(codec.Positioner); ok {
 		p.SetPosition(landed)
 	}
-	m.landed, m.hole = landed, false
+	m.landed, m.hole, m.refused = landed, false, 0
 	// The fills pending go with the frames that held them. None of those is
 	// in a chunk half delivered: a read lands again only with no hole passed
 	// since its last landing (see hole), so there was no fill to hold.
@@ -558,7 +565,9 @@ func (m *media) fill(dst *audio.Buffer) error {
 			return m.silence(dst)
 		}
 		m.held = nil
-		return m.decode(dst, *h)
+		if h.Data != nil {
+			return m.decode(dst, *h)
+		}
 	}
 	var pkt container.Packet
 	for {
@@ -595,7 +604,7 @@ func (m *media) fill(dst *audio.Buffer) error {
 		// sits where the stream puts it. The packet waits, copied, since a
 		// demuxer reuses its data.
 		held := pkt
-		held.Data = append([]byte(nil), pkt.Data...)
+		held.Data = append([]byte{}, pkt.Data...) // never nil, which is no packet (lose)
 		held.Config = slices.Clone(pkt.Config)
 		m.held = &held
 		return m.silence(dst)
@@ -615,10 +624,44 @@ func (m *media) decode(dst *audio.Buffer, pkt container.Packet) error {
 	if m.conv != nil {
 		return m.decodeConverted(pkt)
 	}
+	var err error
 	if pkt.Padding <= 0 && pkt.Skip <= 0 {
-		return m.decoder.Decode(pkt.Data, m.stashFn)
+		err = m.decoder.Decode(pkt.Data, m.stashFn)
+	} else {
+		err = m.decodeTrimmed(dst, pkt)
 	}
-	return m.decodeTrimmed(dst, pkt)
+	if err != nil {
+		return m.lose(dst, pkt, err)
+	}
+	m.decodes, m.refused = true, 0
+	return nil
+}
+
+// maxRefused bounds the packets in a row lose makes holes of. A stream spliced where a
+// connection dropped has one or two that do not decode; one that no decoder of its codec
+// reads, encrypted say, has them throughout, but for a few that decode by chance.
+const maxRefused = 3
+
+// lose makes a hole of pkt, which the decoder refused with err, where the decoder says
+// that its stream plays on (codec.Mender). err stands in a strict read, behind maxRefused
+// others, and where nothing of the stream has decoded: behind a landing, what lies ahead
+// of it is asked first (codec.ErrNeedsHistory).
+func (m *media) lose(dst *audio.Buffer, pkt container.Packet, err error) error {
+	d, ok := m.decoder.(codec.Mender)
+	code := waxerr.CodeOf(err)
+	switch {
+	case !ok || m.strict || code != waxerr.CodeMalformedInput && code != waxerr.CodeUnsupportedFormat:
+		return err
+	case !m.decodes && m.landed > 0 && !m.hole:
+		return errors.Join(err, codec.ErrNeedsHistory)
+	case !m.decodes || m.refused == maxRefused:
+		return err
+	}
+	m.refused++
+	m.hole = true
+	m.decoder.Reset()
+	m.held = &container.Packet{Track: pkt.Track, Lost: max(d.PacketSamples()-max(pkt.Skip, 0)-max(pkt.Padding, 0), 0)}
+	return m.silence(dst)
 }
 
 // chained builds the decoder of the chained stream cfg configures. A stream

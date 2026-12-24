@@ -507,6 +507,9 @@ type SegmentedResult struct {
 	// (see TranscodeResult.TruePeak). It spans the priming too, which is
 	// harmless since workers' peaks combine by max.
 	TruePeak float64
+	// LostSamples counts samples that are silence standing in for damaged audio
+	// (see TranscodeResult.LostSamples), over the priming too, as ClippedSamples.
+	LostSamples int64
 }
 
 // TranscodeSegments decodes src and emits numbered CMAF media segments in
@@ -639,11 +642,13 @@ func (e *Engine) TranscodeSegmentsMedia(ctx context.Context, med format.Media, o
 	floor := headroomFloor(med, chain)
 	pChain, pEnc := primeStarts(p0, f.Rate, frame, chain.Horizon(), floor)
 
+	l, m := chain.Ratio()
+	lostBefore := med.Info().Lost
 	if pChain != 0 {
 		// To the source timeline, at or before pChain: floor, then one more
 		// sample back. The first chunk's Pos places the excess, dropped below.
 		srcPos := pChain
-		if l, m := chain.Ratio(); l != m {
+		if l != m {
 			srcPos = floorDiv(pChain*int64(m), int64(l)) - 1
 		}
 		if _, err := med.SeekSample(ctx, srcPos); err != nil {
@@ -745,8 +750,9 @@ func (e *Engine) TranscodeSegmentsMedia(ctx context.Context, med format.Media, o
 	res.Samples = pEnc + trailer.Samples
 	res.ClippedSamples = chain.Clipped()
 	res.TruePeak = chain.TruePeak()
+	res.LostSamples = rescale(med.Info().Lost-lostBefore, l, m)
 	e.log.Debug("segmented transcode finished", "samples", res.Samples, "segments", res.Segments,
-		"clipped", res.ClippedSamples, "truePeak", res.TruePeak)
+		"clipped", res.ClippedSamples, "truePeak", res.TruePeak, "lost", res.LostSamples)
 	return res, nil
 }
 

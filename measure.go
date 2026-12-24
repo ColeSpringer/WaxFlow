@@ -16,7 +16,8 @@ import (
 const measureCeiling = int64(1) << 61
 
 // MeasureLength returns med's default track with its length measured, exact
-// and not advisory, with any trims a walk settled. The answer does not
+// and not advisory, with any trims a walk settled and the joined streams it
+// listed (container.Track.Joined). The answer does not
 // depend on where med is, and a media at its start (as OpenStream leaves it)
 // stays there. Errors keep their codes. The cheapest route that works: a
 // length the open settled costs no read; a deferred walk (MP3, Matroska,

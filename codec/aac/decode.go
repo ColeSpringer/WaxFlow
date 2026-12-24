@@ -7,6 +7,7 @@ import (
 
 var (
 	_ codec.Decoder  = (*Decoder)(nil)
+	_ codec.Mender   = (*Decoder)(nil)
 	_ codec.Releaser = (*Decoder)(nil)
 )
 
@@ -197,7 +198,7 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 		if err := d.decodeSBRFrame(r); err != nil {
 			return err
 		}
-		return emit(d.buf)
+		return d.deliver(emit)
 	}
 	// elem walks the frame's channel sequence; d.slots turns that position
 	// into the output channel, which past stereo is not the same number.
@@ -261,6 +262,23 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 		}
 	}
 done:
+	return d.deliver(emit)
+}
+
+// maxLevel is the most a frame may decode to, full scale being 1. Clipped noise at a low
+// rate reaches 4. The head of one frame with the tail of another, as a dropped connection
+// leaves them, can parse and decode to thousands.
+const maxLevel = 16
+
+// deliver emits the decoded frame, or refuses it as damage where it is past maxLevel.
+func (d *Decoder) deliver(emit func(*audio.Buffer) error) error {
+	for c := range d.fmt.Channels {
+		for _, v := range d.buf.ChanF(c)[:d.outLen] {
+			if !(v <= maxLevel && v >= -maxLevel) { // so NaN is
+				return malformed("a frame decodes to %g times full scale", v)
+			}
+		}
+	}
 	return emit(d.buf)
 }
 
@@ -435,6 +453,9 @@ func (d *Decoder) decodeSBRFrame(r *bitReader) error {
 	flush()
 	return nil
 }
+
+// PacketSamples implements codec.Mender: an access unit is one frame, whatever it holds.
+func (d *Decoder) PacketSamples() int64 { return int64(d.outLen) }
 
 // Drain is a no-op: each access unit emits its full frame, and the
 // trailing filterbank overlap belongs to no further frame.

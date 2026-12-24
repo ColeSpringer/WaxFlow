@@ -162,7 +162,7 @@ data track occupies part of the file the split says what it skipped.`,
 				track.Samples, track.SamplesExact = measured.Samples, measured.SamplesExact
 				track.SamplesAdvisory = measured.SamplesAdvisory
 				track.Padding, track.MidPadding, track.MidTrims = measured.Padding, measured.MidPadding, measured.MidTrims
-				track.Chained = max(track.Chained, measured.Chained)
+				track.Chained = measured.Chained
 			}
 
 			// ofN is TRACKTOTAL: the disc's own track count, which a sheet
@@ -243,7 +243,7 @@ data track occupies part of the file the split says what it skipped.`,
 				sp.readMeta(cmd, info.Tags, plan.Format.Channels != track.Fmt.Channels)
 			}
 
-			joined := 0 // the joined streams whose tags the pieces' reads passed
+			var joined []container.JoinedStream // the source's streams the pieces play
 			for _, p := range pieces {
 				if p.skip != "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "skipping %s\n", p.skip)
@@ -257,9 +257,9 @@ data track occupies part of the file the split says what it skipped.`,
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", name)
 				clippingNote(cmd.ErrOrStderr(), res)
 				lossNote(cmd.ErrOrStderr(), res) // this piece's own, not the source's
-				joined = max(joined, res.JoinedTags)
+				joined = append(joined, res.Joined...)
 			}
-			sp.album.NoteJoinedTags(joined)
+			sp.album.NoteJoinedTags(container.UnreadJoined(joined))
 			return nil
 		},
 	}

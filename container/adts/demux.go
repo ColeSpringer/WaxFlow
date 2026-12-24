@@ -22,6 +22,7 @@ var (
 	_ container.Seeker  = (*Demuxer)(nil)
 	_ container.Warner  = (*Demuxer)(nil)
 	_ container.Tagger  = (*Demuxer)(nil)
+	_ container.Joined  = (*Demuxer)(nil)
 )
 
 // DemuxerVersion is this demuxer's term in the cache key, carried
@@ -59,8 +60,10 @@ type Demuxer struct {
 	cur        int64   // next frame number ReadPacket delivers
 
 	w srcwin.Window
-	// joints passes the tags between joined streams.
+	// joints passes the tags between joined streams, and joined is what
+	// JoinedStreams handed out of them.
 	joints jointtag.Joints
+	joined jointtag.Listed
 }
 
 // NewDemuxer parses the stream head (ID3 tags, the first frame), peels the
@@ -337,8 +340,16 @@ func (d *Demuxer) Tags() map[string][]string { return d.tags }
 // DamageCount implements container.Damaged.
 func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
 
-// JoinedTagCount implements container.JoinedTags.
-func (d *Demuxer) JoinedTagCount() int { return d.joints.Unread(d.done) }
+// JoinedStreams implements container.Joined.
+func (d *Demuxer) JoinedStreams() []container.JoinedStream {
+	return d.joined.Of(d.joints.Streams(d.done), d.Walked(), func(frame int64) int64 { return frame * d.spf }, d.log.At,
+		func() (end, total int64) {
+			if !d.Walked() {
+				return -1, -1
+			}
+			return d.log.At(d.src.Size()), int64(len(d.idx)) * d.spf
+		})
+}
 
 // extend grows the frame index by one and reports whether it did. The
 // window is trimmed to the last indexed frame first, and the next header is
@@ -419,7 +430,7 @@ func (d *Demuxer) extend(ctx context.Context) (bool, error) {
 			case found:
 			case r.On:
 				d.note(next, "%d bytes of tags between frames, where another stream was joined on", r.At-next)
-				d.joints.Took(r.Closes, r.Opens)
+				d.joints.Took(r.Closes, r.Opens, r.Split, int64(len(d.idx)))
 				cand, nh, joined = r.At, r.Frame, true
 			case r.Tags > 0 && r.At == d.w.DataEnd() && !r.Over:
 				d.done = true

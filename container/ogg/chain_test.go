@@ -953,23 +953,105 @@ func TestAStreamThatEndsFirstInItsGroupReadsToItsEnd(t *testing.T) {
 	}
 }
 
+// songLink is an Opus link with comments, of one packet of 960 samples behind a
+// pre-skip of 312, or of its headers alone.
+func songLink(serial uint32, audio bool, comments ...string) []byte {
+	tags := binary.LittleEndian.AppendUint32([]byte("OpusTags\x02\x00\x00\x00me"), uint32(len(comments)))
+	for _, c := range comments {
+		tags = append(binary.LittleEndian.AppendUint32(tags, uint32(len(c))), c...)
+	}
+	out := slices.Concat(buildPage(flagBOS, 0, serial, 0, muxOpusHead(312)), buildPage(0, 0, serial, 1, tags))
+	if !audio {
+		return append(out, buildPage(flagEOS, 1, serial, 2)...)
+	}
+	return append(out, buildPage(flagEOS, 960, serial, 2, []byte{31<<3 | 0x4, 0, 0})...)
+}
+
+// TestAChainListsTheLinksThatPlay: each by its first sample, its length and its
+// bytes, as far as a read or the walk has met it; a link of headers alone plays
+// nothing and is not listed. A restored link table lists what the walk did.
+func TestAChainListsTheLinksThatPlay(t *testing.T) {
+	const plays = 960 - 312
+	one, two, three, none := songLink(1, true, "TITLE=a"), songLink(2, true), songLink(3, true, "TITLE=c"), songLink(4, false, "TITLE=d")
+	for _, tc := range []struct {
+		name  string
+		links [][]byte
+		list  []int // the links listed, by index
+		tags  []bool
+		saves bool // the walk notes nothing past the open, so its table is kept
+	}{
+		{"three songs, the second untagged", [][]byte{one, two, three}, []int{0, 1, 2}, []bool{false, false, true}, true},
+		{"headers alone in front", [][]byte{none, one, three}, []int{1, 2}, []bool{false, true}, true},
+		{"headers alone between", [][]byte{one, none, three}, []int{0, 2}, []bool{false, true}, false},
+		{"headers alone behind", [][]byte{one, three, none}, []int{0, 1}, []bool{false, true}, false},
+		{"one song and headers alone", [][]byte{one, none}, nil, nil, false},
+	} {
+		raw := slices.Concat(tc.links...)
+		d, err := NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Base: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.JoinedStreams(); got != nil {
+			t.Errorf("%s: the open lists %+v", tc.name, got)
+		}
+		walk(t, d)
+		var want []container.JoinedStream
+		for n, i := range tc.list {
+			at := len(slices.Concat(tc.links[:i]...))
+			s := container.JoinedStream{Start: int64(n) * plays, Samples: plays, Offset: int64(7 + at), End: int64(7 + at + len(tc.links[i])), Unread: tc.tags[n]}
+			if i == 0 {
+				s.Offset = 0
+			}
+			want = append(want, s)
+		}
+		got := d.JoinedStreams()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the walk lists %+v, want %+v", tc.name, got, want)
+		}
+		if allocs := testing.AllocsPerRun(10, func() { d.JoinedStreams() }); allocs != 0 {
+			t.Errorf("%s: a second look at the list allocates %v times", tc.name, allocs)
+		}
+		if !tc.saves {
+			continue
+		}
+		restored, err := NewDemuxer(container.BytesSource(raw), &container.DemuxerOptions{Base: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !restored.RestoreIndex(d.IndexSnapshot()) {
+			t.Fatalf("%s: the link table did not restore", tc.name)
+		}
+		if got := restored.JoinedStreams(); !slices.Equal(got, want) {
+			t.Errorf("%s: a restored link table lists %+v, want %+v", tc.name, got, want)
+		}
+	}
+
+	// A read into the second link knows where it starts and no more.
+	d := open(t, slices.Concat(one, two, three), false)
+	var pkt container.Packet
+	for d.JoinedStreams() == nil {
+		if err := d.ReadPacket(&pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	met := d.JoinedStreams()
+	want := []container.JoinedStream{{Samples: plays, End: int64(len(one))}, {Start: plays, Samples: -1, Offset: int64(len(one)), End: -1}}
+	if !slices.Equal(met, want) {
+		t.Errorf("a read into the second link lists %+v, want %+v", met, want)
+	}
+	walk(t, d)
+	if !slices.Equal(met, want) {
+		t.Errorf("the walk changed the list handed out in front of it to %+v", met)
+	}
+}
+
 // TestAChainCountsTheLinksWhoseTagsAreUnread: a reader of a chained file's tags
 // reads the first link that plays, so those of each link behind it that plays
 // are unread, where it holds any: an Icecast source names each song in a link of
 // its own, liquidsoap names none and opens a file with headers alone, and an
 // encoder given nothing to name leaves its stamp.
 func TestAChainCountsTheLinksWhoseTagsAreUnread(t *testing.T) {
-	link := func(serial uint32, audio bool, comments ...string) []byte {
-		tags := binary.LittleEndian.AppendUint32([]byte("OpusTags\x02\x00\x00\x00me"), uint32(len(comments)))
-		for _, c := range comments {
-			tags = append(binary.LittleEndian.AppendUint32(tags, uint32(len(c))), c...)
-		}
-		out := slices.Concat(buildPage(flagBOS, 0, serial, 0, muxOpusHead(312)), buildPage(0, 0, serial, 1, tags))
-		if !audio {
-			return append(out, buildPage(flagEOS, 1, serial, 2)...)
-		}
-		return append(out, buildPage(flagEOS, 960, serial, 2, []byte{31<<3 | 0x4, 0, 0})...)
-	}
+	link := songLink
 	for _, tc := range []struct {
 		name string
 		raw  []byte
@@ -999,7 +1081,7 @@ func TestAChainCountsTheLinksWhoseTagsAreUnread(t *testing.T) {
 					t.Fatal("the link table did not restore")
 				}
 				// A split's pieces each restore it and read a part.
-				if got := restored.JoinedTagCount(); got != tc.want {
+				if got := container.UnreadJoined(restored.JoinedStreams()); got != tc.want {
 					t.Errorf("a restored link table counts %d, want %d", got, tc.want)
 				}
 			}
@@ -1007,7 +1089,7 @@ func TestAChainCountsTheLinksWhoseTagsAreUnread(t *testing.T) {
 				if _, err := readEvery(d); err != io.EOF {
 					t.Fatal(err)
 				}
-				if got := d.JoinedTagCount(); got != tc.want {
+				if got := container.UnreadJoined(d.JoinedStreams()); got != tc.want {
 					t.Errorf("%s counts %d, want %d", how, got, tc.want)
 				}
 			}

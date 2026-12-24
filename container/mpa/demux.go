@@ -7,6 +7,7 @@ import (
 	"github.com/colespringer/waxflow/codec"
 	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/diag"
+	"github.com/colespringer/waxflow/container/internal/jointtag"
 	"github.com/colespringer/waxflow/container/internal/mpegframes"
 	"github.com/colespringer/waxflow/container/internal/trailer"
 	"github.com/colespringer/waxflow/internal/id3"
@@ -17,6 +18,7 @@ var (
 	_ container.Demuxer = (*Demuxer)(nil)
 	_ container.Seeker  = (*Demuxer)(nil)
 	_ container.Warner  = (*Demuxer)(nil)
+	_ container.Joined  = (*Demuxer)(nil)
 )
 
 // Hostile-input caps. The walk's own caps live in
@@ -31,7 +33,7 @@ const (
 // DemuxerVersion is this demuxer's term in the cache key, carried
 // by its track. Bump it for a change that makes the demuxer deliver other
 // samples for a file that has not changed.
-const DemuxerVersion = "mpa-demux-6"
+const DemuxerVersion = "mpa-demux-7"
 
 // Demuxer reads one MP3 track from an elementary stream source.
 type Demuxer struct {
@@ -44,13 +46,15 @@ type Demuxer struct {
 	log   diag.Log
 	// indexer answers container.Indexer and container.Walker over pkts.
 	indexer mpegframes.Indexed
+	size    int64           // the source's
+	joined  jointtag.Listed // what JoinedStreams handed out
 }
 
 // NewDemuxer parses the stream head (tags, the VBR metadata frame) and
 // positions on the first audio frame. The returned Demuxer implements
 // container.Seeker and container.Warner.
 func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
-	d := &Demuxer{log: diag.New("mp3: ", opts)}
+	d := &Demuxer{log: diag.New("mp3: ", opts), size: src.Size()}
 	var front map[string][]string
 	if opts != nil {
 		front = opts.Front
@@ -138,8 +142,19 @@ func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
 // count declares past the run, known once the walk has reached its end.
 func (d *Demuxer) TruncatedSamples(int) int64 { return d.walk.Truncated() }
 
-// JoinedTagCount implements container.JoinedTags.
-func (d *Demuxer) JoinedTagCount() int { return d.walk.JoinedTags() }
+// JoinedStreams implements container.Joined.
+func (d *Demuxer) JoinedStreams() []container.JoinedStream {
+	return d.joined.Of(d.walk.Streams(), d.walk.Done(), d.walk.StreamStart, d.log.At, func() (end, total int64) {
+		if !d.walk.Done() {
+			return -1, -1
+		}
+		t := d.Tracks()[0]
+		if err := d.pkts.SettleLength(&t); err != nil {
+			return -1, -1 // refused, so not the end
+		}
+		return d.log.At(d.size), t.Samples
+	})
+}
 
 // recognizedTrailer reports whether the region from off to the end of
 // data is plain tag baggage: ID3v1, APEv2, an appended ID3v2, Lyrics3,

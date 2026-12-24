@@ -1408,8 +1408,8 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 			total += end - sp[0]
 		}
 	}
-	var base int64 // written samples ahead of this piece
-	joined := 0    // the joined streams whose tags the pieces' reads passed
+	var base int64                      // written samples ahead of this piece
+	var joined []container.JoinedStream // the source's streams the pieces play
 	for i, sp := range spans {
 		if req.Skipped(i) {
 			continue
@@ -1463,7 +1463,7 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 				r.warnErr(j.ID, "metadata post-pass of "+name, err)
 			})
 		}, progress, waxflow.WithTags(tags), waxflow.WithArt(album.Art))
-		joined = max(joined, sl.Info().JoinedTags)
+		joined = append(joined, sl.Info().Joined...)
 		sl.Close()
 		if err != nil {
 			return err
@@ -1482,7 +1482,7 @@ func (r *Runner) runSplit(ctx context.Context, j *Job) error {
 			report(base, total)
 		}
 	}
-	album.NoteJoinedTags(joined)
+	album.NoteJoinedTags(container.UnreadJoined(joined))
 	r.store.update(j.ID, false, func(job *Job) { job.Outputs = outs })
 	return nil
 }

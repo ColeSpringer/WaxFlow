@@ -505,6 +505,21 @@ func TestAJoinedCountPastTheBytesIsIgnored(t *testing.T) {
 	}
 }
 
+// TestAJoinedCountIsHeldToTheWholeRun: the streams' counts are held together to what
+// the run's bytes can hold from its first frame on, not from the stream in hand: a
+// long first file in front of short ones is a whole book, and is read as one.
+func TestAJoinedCountIsHeldToTheWholeRun(t *testing.T) {
+	var o walkOpts
+	w, tag := beginBare(t, slices.Concat(stream(400, 576, 1000), stream(3, 576, 1000), stream(3, 576, 1200)), &o)
+	if tag.Frames != 408 || len(o.msgs) != 0 {
+		t.Errorf("the open counts %d frames and says %q, want 408 and nothing", tag.Frames, o.msgs)
+	}
+	const want = 406*frameSPF - 3*1105 - 2*471 - 671
+	if tr := settled(t, w); w.Stated().Samples != want || tr.Samples != want || tr.Padding != 671 {
+		t.Errorf("the open states %d samples and a walk settles %d, padding %d; want %d and 671", w.Stated().Samples, tr.Samples, tr.Padding, want)
+	}
+}
+
 // splitPiece is streamCounting whose extension's music length is music
 // rather than the byte count, as mp3splt leaves a piece's: it rewrites the
 // counts and keeps its source's extension.

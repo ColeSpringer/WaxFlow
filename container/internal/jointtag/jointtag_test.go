@@ -226,6 +226,30 @@ func TestAPassTellsWhatTheTagsSay(t *testing.T) {
 	}
 }
 
+// TestAPassTellsWhereTheNextFileOpens: the file behind begins with its first ID3v2
+// tag, or with its frames where it opens with none, so the ID3v1 and APEv2 tags
+// ahead of that are the front file's last bytes.
+func TestAPassTellsWhereTheNextFileOpens(t *testing.T) {
+	v1 := make([]byte, 128)
+	copy(v1, "TAGtitle")
+	for _, tc := range []struct {
+		name string
+		tags []byte
+		want int64
+	}{
+		{"an ID3v1 tag, then an ID3v2 one", slices.Concat(v1, tagOver(0)), 128},
+		{"an ID3v1 tag alone", v1, 128},
+		{"an ID3v2 tag alone", tagOver(0), 0},
+		{"two ID3v2 tags", slices.Concat(tagOver(0), tagOver(0)), 0},
+		{"all a chapter carries", slices.Concat([]byte(gainTag), v1, tagOver(0)), int64(len(gainTag)) + 128},
+	} {
+		r, err := pass(context.Background(), container.BytesSource(slices.Concat(tc.tags, units(3))))
+		if err != nil || !r.On || r.At != int64(len(tc.tags)) || r.Split != tc.want {
+			t.Errorf("%s: %+v, %v; want the next file to open at %d", tc.name, r, err, tc.want)
+		}
+	}
+}
+
 // TestAReservedVersionIsATag: an ID3v2 header whose version or revision byte
 // is 0xFF, which ID3v2 reserves and waxlabel takes for no tag, is passed at
 // its size between joined streams as any other: taken for bytes that are no

@@ -65,6 +65,16 @@ type chain struct {
 	unplayed  int64  // what the file goes on for behind the last link played
 	read      cursor // the read's
 	sent      int    // the link the packets delivered so far came from
+	// joined is the list playing last built, and seen what it was built of.
+	joined []container.JoinedStream
+	seen   linksSeen
+}
+
+// linksSeen is what a pass changes in the links: how many there are, and the
+// last of them.
+type linksSeen struct {
+	n    int
+	last link
 }
 
 // link is one link of a chain.
@@ -200,6 +210,38 @@ func (d *Demuxer) seamFound(s seam) error {
 		return d.warn(s.orphanAt, "%d bytes of pages of a stream whose first page is missing, passed over", s.orphans)
 	}
 	return nil
+}
+
+// playing is the links that play as container.Joined lists them, at mapping a
+// source offset to the file's; nil for fewer than two. It is built again once a
+// link is met, counted or ended.
+func (c *chain) playing(at func(off int64) int64) []container.JoinedStream {
+	seen := linksSeen{len(c.links), c.links[len(c.links)-1]}
+	if seen == c.seen {
+		return c.joined
+	}
+	starts := func(raw int64) int64 { return max(raw-c.first.Delay, 0) } // on the track's timeline
+	var out []container.JoinedStream
+	for i, l := range c.links {
+		if l.empty {
+			continue
+		}
+		s := container.JoinedStream{Start: starts(l.base), Samples: -1, End: at(l.end), Unread: l.tagged && len(out) > 0}
+		if i > 0 { // the file's first begins with the file, whatever lies there
+			s.Offset = at(l.start)
+		}
+		if i+1 < len(c.links) {
+			s.Samples = starts(c.links[i+1].base) - s.Start
+		} else if l.samples >= 0 {
+			s.Samples = starts(l.base+l.samples) - s.Start
+		}
+		out = append(out, s)
+	}
+	if len(out) < 2 {
+		out = nil
+	}
+	c.joined, c.seen = out, seen
+	return out
 }
 
 // openLink opens the link whose first page is at start as a link behind the

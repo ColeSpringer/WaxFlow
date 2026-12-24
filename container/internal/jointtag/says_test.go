@@ -118,3 +118,124 @@ func TestAnAPETagIsReadPastItsCover(t *testing.T) {
 		t.Errorf("a tag cut inside its second item reads %v, want its first", got)
 	}
 }
+
+// TestTheTallyListsItsStreams: each joint taken lists the stream behind it, where
+// its bytes and its frames begin, and settles whether the tags of the one in
+// front go unread. The newest's wait for the run's end.
+func TestTheTallyListsItsStreams(t *testing.T) {
+	chapter, book := Says{"TITLE": {"chapter"}}, Says{"TITLE": {"book"}}
+	for _, tc := range []struct {
+		name  string
+		drive func(*tally)
+		want  []Part // at the run's end
+		open  bool   // whether the newest is unread before it
+	}{
+		{"chapters tagged in front", func(j *tally) {
+			j.Front(chapter)
+			j.Took(nil, chapter, 1000, 10)
+			j.Took(nil, chapter, 2000, 20)
+		}, []Part{{0, 0, false}, {1000, 10, true}, {2000, 20, true}}, true},
+		{"chapters tagged behind, the last's the file's", func(j *tally) {
+			j.Back(chapter, nil)
+			j.Took(chapter, nil, 1000, 10)
+			j.Took(chapter, nil, 2000, 20)
+		}, []Part{{0, 0, true}, {1000, 10, true}, {2000, 20, false}}, false},
+		{"chapters tagged at both ends, then the whole", func(j *tally) {
+			j.Front(book)
+			j.Back(book, nil)
+			j.Took(chapter, chapter, 1000, 10)
+			j.Took(chapter, chapter, 2000, 20)
+		}, []Part{{0, 0, true}, {1000, 10, true}, {2000, 20, true}}, true},
+		{"no joint", func(j *tally) { j.Front(book) }, nil, false},
+	} {
+		var j tally
+		tc.drive(&j)
+		if got := j.Streams(true); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: the run's streams are %v, want %v", tc.name, got, tc.want)
+		}
+		if before := j.Streams(false); len(before) > 0 && before[len(before)-1].Unread != tc.open {
+			t.Errorf("%s: before the run's end the newest is unread %v, want %v", tc.name, !tc.open, tc.open)
+		}
+	}
+}
+
+// TestTheTallyListsNoMoreThanMaxStreams: the joints past the last one listed
+// leave the list as it is.
+func TestTheTallyListsNoMoreThanMaxStreams(t *testing.T) {
+	var j tally
+	for i := range int64(MaxStreams + 10) {
+		j.Took(nil, Says{"TITLE": {"chapter"}}, 100*(i+1), i+1)
+	}
+	got := j.Streams(true)
+	if len(got) != MaxStreams {
+		t.Fatalf("%d streams listed, want %d", len(got), MaxStreams)
+	}
+	if last := got[MaxStreams-1]; last != (Part{100 * (MaxStreams - 1), MaxStreams - 1, true}) {
+		t.Errorf("the last listed is %v, want the one %d joints opened, its own tag unread", last, MaxStreams-1)
+	}
+	if allocs := testing.AllocsPerRun(10, func() { j.Streams(true) }); allocs != 0 {
+		t.Errorf("a look at the list allocates %v times", allocs)
+	}
+}
+
+// TestAListStatesEachStreamsExtent: a stream ends where the next begins, and the
+// last where the run does, once that is met. A head's count can end the track in
+// front of a stream the run holds, which the track then does not play.
+func TestAListStatesEachStreamsExtent(t *testing.T) {
+	streams := []Part{{0, 0, false}, {1000, 10, true}, {2000, 20, false}}
+	start, at := func(frame int64) int64 { return frame * 100 }, func(off int64) int64 { return off + 7 }
+	for _, tc := range []struct {
+		name       string
+		end, total int64
+		want       []container.JoinedStream
+	}{
+		{"before the end", -1, -1, []container.JoinedStream{{Samples: 1000, End: 1007},
+			{Start: 1000, Samples: 1000, Offset: 1007, End: 2007, Unread: true}, {Start: 2000, Samples: -1, Offset: 2007, End: -1}}},
+		{"at it", 9000, 2500, []container.JoinedStream{{Samples: 1000, End: 1007},
+			{Start: 1000, Samples: 1000, Offset: 1007, End: 2007, Unread: true}, {Start: 2000, Samples: 500, Offset: 2007, End: 9000}}},
+		{"where the track ends inside the last, before the run's end", -1, 2200, []container.JoinedStream{{Samples: 1000, End: 1007},
+			{Start: 1000, Samples: 1000, Offset: 1007, End: 2007, Unread: true}, {Start: 2000, Samples: -1, Offset: 2007, End: -1}}},
+		{"where it ends in front of the last", 9000, 1500, []container.JoinedStream{{Samples: 1000, End: 1007},
+			{Start: 1000, Samples: 500, Offset: 1007, End: 2007, Unread: true}}},
+		{"the same, before the run's end", -1, 1500, []container.JoinedStream{{Samples: 1000, End: 1007},
+			{Start: 1000, Samples: 500, Offset: 1007, End: 2007, Unread: true}}},
+	} {
+		if got := List(streams, start, at, tc.end, tc.total); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if List(nil, start, at, 9000, 2500) != nil {
+		t.Error("a run of one stream lists it")
+	}
+}
+
+// TestAListIsBuiltOnceForItsStreams: again where a stream is joined on, where the
+// newest's tags are settled and at the run's end, and not for another look, though
+// it holds fewer streams than the run does.
+func TestAListIsBuiltOnceForItsStreams(t *testing.T) {
+	parts := []Part{{0, 0, false}, {1000, 10, true}, {2000, 20, false}}
+	var l Listed
+	built := 0
+	look := func(n int, done bool) {
+		l.Of(parts[:n], done, func(frame int64) int64 { return frame * 100 }, func(off int64) int64 { return off },
+			func() (end, total int64) { built++; return -1, 1500 })
+	}
+	for _, step := range []struct {
+		name  string
+		n     int
+		done  bool
+		flip  bool
+		built int
+	}{
+		{"two streams", 2, false, false, 1}, {"another look", 2, false, false, 1},
+		{"a third", 3, false, false, 2}, {"another look at three", 3, false, false, 2},
+		{"its tags settled", 3, false, true, 3}, {"the run's end", 3, true, false, 4}, {"a look behind it", 3, true, false, 4},
+	} {
+		if step.flip {
+			parts[2].Unread = true
+		}
+		if look(step.n, step.done); built != step.built {
+			t.Errorf("%s: the list was built %d times, want %d", step.name, built, step.built)
+		}
+	}
+}

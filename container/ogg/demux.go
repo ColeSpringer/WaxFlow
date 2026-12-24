@@ -22,6 +22,7 @@ var (
 	_ container.Seeker   = (*Demuxer)(nil)
 	_ container.Warner   = (*Demuxer)(nil)
 	_ container.Measurer = (*Demuxer)(nil)
+	_ container.Joined   = (*Demuxer)(nil)
 )
 
 // Hostile-input caps.
@@ -1195,23 +1196,13 @@ func (d *Demuxer) UnplayedBytes() int64 {
 	return d.chain.unplayed
 }
 
-// JoinedTagCount implements container.JoinedTags: the links with tags behind
-// the first that plays.
-func (d *Demuxer) JoinedTagCount() int {
+// JoinedStreams implements container.Joined: the links of a chained file that
+// play, a reader of whose tags takes the first's.
+func (d *Demuxer) JoinedStreams() []container.JoinedStream {
 	if d.chain == nil {
-		return 0
+		return nil
 	}
-	n, playing := 0, false
-	for _, l := range d.chain.links {
-		if l.empty {
-			continue
-		}
-		if playing && l.tagged {
-			n++
-		}
-		playing = true
-	}
-	return n
+	return d.chain.playing(d.log.At)
 }
 
 // ReadPacket yields one codec packet. Packet data is reused across calls.

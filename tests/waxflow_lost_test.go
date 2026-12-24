@@ -8,12 +8,14 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
+	"github.com/colespringer/waxflow/container/mp4"
 	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/internal/testutil"
 	"github.com/colespringer/waxflow/waxerr"
@@ -595,5 +597,52 @@ func TestFailedReadInsideTheFrontTrimKeepsItsPlace(t *testing.T) {
 	}
 	if i := sameFrames(got, 0, want, 0, want.N); i >= 0 {
 		t.Fatalf("the read after the failure differs from the clean decode at sample %d: the front trim started over", i)
+	}
+}
+
+// TestADamagedAACFrameCostsItsOwnLength: an M4A one of whose frames is damaged on the
+// disk converts whole, that frame as silence, which the result counts as lost. The
+// container has no checksum over a frame, so nothing but the decode can tell.
+func TestADamagedAACFrameCostsItsOwnLength(t *testing.T) {
+	for _, name := range []string{"container/mp4/testdata/cover-ffmpeg.m4a", "codec/aac/testdata/fdk_he_v2.m4a"} {
+		raw, err := os.ReadFile(repoPath(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		demux, _, err := format.OpenDemuxer(container.BytesSource(raw), "m4a", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pkt container.Packet
+		for range 10 {
+			if err := demux.ReadPacket(&pkt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := bytes.Index(raw, pkt.Data)
+		if at < 0 || bytes.Count(raw, pkt.Data) != 1 {
+			t.Fatalf("%s: frame 10 is not in the file once", name)
+		}
+		convert := func() ([]byte, *waxflow.TranscodeResult) {
+			var out bytes.Buffer
+			res, err := waxflow.New().Transcode(context.Background(), container.BytesSource(raw), "m4a", &out, waxflow.TranscodeOptions{Format: "wav"})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return out.Bytes(), res
+		}
+		whole, _ := convert()
+		for i := range pkt.Data {
+			raw[at+i] = 0x40 // a coupling channel, then more of them
+		}
+		got, res := convert()
+		if len(got) != len(whole) || res.LostSamples != pkt.Dur {
+			t.Errorf("%s: %d bytes, %d samples lost; want the undamaged file's %d and the frame's %d", name, len(got), res.LostSamples, len(whole), pkt.Dur)
+		}
+		segs, err := waxflow.New().TranscodeSegments(context.Background(), container.BytesSource(raw), "m4a", waxflow.TranscodeOptions{Format: "flac"},
+			waxflow.SegmentedOptions{SegmentSamples: 4096}, func(mp4.Segment) error { return nil })
+		if err != nil || segs.LostSamples != pkt.Dur {
+			t.Errorf("%s: a segmented run reports %+v (%v), want the frame's %d samples lost", name, segs, err, pkt.Dur)
+		}
 	}
 }

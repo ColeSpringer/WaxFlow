@@ -5,7 +5,8 @@
 // it is as long as it declares. An APEv2 tag, which mp3gain and other taggers
 // leave behind a file, is as long as its header and its footer both declare. An
 // ID3v1 tag is known by its magic alone where the stream goes on behind it.
-// The package counts the streams whose tags nothing reads, too (says.go).
+// The package lists the streams the joints tell apart, and which hold tags
+// nothing reads, too (says.go).
 package jointtag
 
 import (
@@ -50,14 +51,15 @@ type Stream[F any] interface {
 	Runs(read Reader, at, to int64) bool
 }
 
-// Result is what Pass finds: At, where the tags it passed end; Tags, how many;
-// On, whether the stream goes on at At, Frame being the frame it opens with
-// there; Over, whether a tag was taken as long as it declares though nothing
-// read in it bears that out; Closes, what the APEv2 and ID3v1 tags say, which
-// the file in front ends with, and Opens the ID3v2 ones, which the one behind
-// opens with.
+// Result is what Pass finds: At, where the tags it passed end; Split, where
+// those of the file behind begin, its first ID3v2 tag or At where it opens with
+// none; Tags, how many; On, whether the stream goes on at At, Frame being the
+// frame it opens with there; Over, whether a tag was taken as long as it
+// declares though nothing read in it bears that out; Closes, what the APEv2 and
+// ID3v1 tags say, which the file in front ends with, and Opens the ID3v2 ones,
+// which the one behind opens with.
 type Result[F any] struct {
-	At            int64
+	At, Split     int64
 	Tags          int
 	On            bool
 	Over          bool
@@ -65,8 +67,8 @@ type Result[F any] struct {
 	Frame         F
 }
 
-// Joints is a run's passes, what they have read, and the streams whose tags go
-// unread. They read the source a run's window reads through windows of their
+// Joints is a run's passes, what they have read, and the streams they told
+// apart. They read the source a run's window reads through windows of their
 // own, so the walk's stays where it is.
 type Joints struct {
 	tally
@@ -108,6 +110,9 @@ func Pass[F any](ctx context.Context, j *Joints, off int64, s Stream[F]) (Result
 	}
 	if p.err != nil {
 		return Result[F]{}, p.err
+	}
+	if r.Split < 0 {
+		r.Split = r.At
 	}
 	return r, nil
 }
@@ -195,9 +200,9 @@ func (p *pass) runs(follow func(read Reader, at, to int64) bool, at, to int64) b
 	return follow(read, at, to) && p.err == nil
 }
 
-// passTags is Pass's rule.
+// passTags is Pass's rule, its Split -1 where no ID3v2 tag was met.
 func passTags[F any](p *pass, off int64, s Stream[F]) Result[F] {
-	r := Result[F]{At: off}
+	r := Result[F]{At: off, Split: -1}
 	for range MaxTags {
 		n, kind := jointTag(p.read, r.At)
 		to := r.At + n
@@ -210,6 +215,9 @@ func passTags[F any](p *pass, off int64, s Stream[F]) Result[F] {
 		case ape:
 			r.Closes = both(r.Closes, speaking(apeItems(p.read, r.At, n)))
 		case id3v2:
+			if r.Split < 0 {
+				r.Split = r.At
+			}
 			landed, asked := false, false
 			lands := func() bool {
 				if !asked {

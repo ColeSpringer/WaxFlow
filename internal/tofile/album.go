@@ -138,8 +138,8 @@ func (a Album) noteDropped(keys []string) {
 }
 
 // NoteJoinedTags reports, once the pieces are written, the streams joined into
-// the source whose tags no piece carries: n is the most that any piece's read
-// passed (format.Info.JoinedTags).
+// the source whose tags no piece carries: n is those the pieces play, one that
+// several of them do counted once (container.UnreadJoined).
 func (a Album) NoteJoinedTags(n int) {
 	if a.mapper != nil && a.note != nil {
 		noteJoinedTags(n, a.note)

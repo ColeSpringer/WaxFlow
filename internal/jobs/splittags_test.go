@@ -504,7 +504,8 @@ func TestAJobWarnsOfAStreamThatDoesNotPlay(t *testing.T) {
 }
 
 // TestJobsWarnOfJoinedTags: a split or a transcode job of chapters joined into
-// one MP3 warns, once, that the later chapters' tags are in no output.
+// one MP3 warns, once, that the later chapters' tags are in no output: those of
+// the chapters its pieces play, each once.
 func TestJobsWarnOfJoinedTags(t *testing.T) {
 	raw, err := os.ReadFile(testutil.PkgFile("..", "..", "testdata", "sine-cbr128.mp3"))
 	if err != nil {
@@ -517,21 +518,31 @@ func TestJobsWarnOfJoinedTags(t *testing.T) {
 	}
 	const ref = "lib/book.mp3"
 	res := openRoots(t, root)
-	for _, req := range []Request{
-		{Type: TypeSplit, Cuts: []int64{1000}},
-		{Type: TypeTranscode},
+	const chapter = 22050 // samples
+	one, two := []string{"the tags of a joined stream were not read"}, []string{"the tags of 2 joined streams were not read"}
+	for _, tc := range []struct {
+		name string
+		req  Request
+		want []string
+	}{
+		{"a transcode", Request{Type: TypeTranscode}, two},
+		{"a split", Request{Type: TypeSplit, Cuts: []int64{1000}}, two},
+		{"a split into the chapters", Request{Type: TypeSplit, Cuts: []int64{chapter, 2 * chapter}}, two},
+		{"two pieces of the last", Request{Type: TypeSplit, Cuts: []int64{2 * chapter, 2*chapter + 1000}, Skip: []int{0}}, one},
+		{"the last left out", Request{Type: TypeSplit, Cuts: []int64{chapter, 2 * chapter}, Skip: []int{2}}, one},
+		{"the first alone", Request{Type: TypeSplit, Cuts: []int64{chapter}, Skip: []int{1}}, nil},
 	} {
-		t.Run(string(req.Type), func(t *testing.T) {
-			r := openRunner(t, Config{Dir: t.TempDir(), Resolver: res,
+		req := tc.req
+		t.Run(tc.name, func(t *testing.T) {
+			r := openRunner(t, Config{Dir: t.TempDir(), Resolver: res, MeasureTrack: measureTrack(),
 				Meta: &recordingMapper{info: &meta.Info{Tags: map[string][]string{"ALBUM": {"The Book"}}}}})
 			req.Src, req.SourceID, req.Params = source.Ref(ref), pinID(t, res, ref), outshape.Params{Format: "flac", FLACLevel: -1}
 			j, err := r.Create(req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"the tags of 2 joined streams were not read"}
-			if done := waitJob(t, r, j.ID, StateDone); !slices.Equal(done.Warnings, want) {
-				t.Errorf("warnings = %q, want %q", done.Warnings, want)
+			if done := waitJob(t, r, j.ID, StateDone); !slices.Equal(done.Warnings, tc.want) {
+				t.Errorf("warnings = %q, want %q", done.Warnings, tc.want)
 			}
 		})
 	}

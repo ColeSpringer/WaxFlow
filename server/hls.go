@@ -1503,8 +1503,8 @@ func (s *Server) hlsSpawner(req *hlsRequest, variant *cache.Variant, probe *hlsP
 // so every rung reports the same way and a session can be filtered by which
 // one ran it. res is the run's result on the rung that has one. A variant
 // worker has no caller to warn, so the log line is the whole surface; the
-// clipped/truePeak keys appear only when the rung measured (the count spans
-// the priming feed, hence per worker, not summed).
+// clipped, truePeak and lost keys appear only when the rung measured (the
+// counts span the priming feed, hence per worker, not summed).
 func (s *Server) logHLSWorkerResult(ctx context.Context, key cache.Key, ref, rung string, members int, start int64,
 	res *waxflow.SegmentedResult, err error) error {
 	if err != nil {
@@ -1526,7 +1526,7 @@ func (s *Server) logHLSWorkerResult(ctx context.Context, key cache.Key, ref, run
 		return nil
 	}
 	s.log.Debug("hls worker finished", "src", source.Ref(ref), "rung", rung, "members", members,
-		"start", start, "clipped", res.ClippedSamples, "truePeak", res.TruePeak)
+		"start", start, "clipped", res.ClippedSamples, "truePeak", res.TruePeak, "lost", res.LostSamples)
 	return nil
 }
 
@@ -1564,7 +1564,7 @@ func (s *Server) runHLSRemuxWorker(ctx context.Context, m memberSource, opts wax
 		}
 	}
 	s.met.Remuxes.Add(1)
-	_, err = s.eng.RemuxSegments(ctx, src, m.Ext, opts,
+	_, err = s.eng.RemuxSegments(ctx, src, m.Ext, opts, m.Track,
 		waxflow.SegmentedOptions{SegmentSamples: plan.SegmentSamples, StartSegment: start}, publish)
 	return err
 }

@@ -158,6 +158,16 @@ type Decoder interface {
 	Reset()
 }
 
+// Mender is implemented by a decoder whose stream plays on past a packet it refuses.
+// Every packet decodes to one length, and damage in one shows nowhere but in the
+// decode: the format layer resets the decoder and makes a hole of the packet, a few in a
+// row at most, counted as any other is (format.Info.Lost). Decode refuses a packet before
+// it emits any of it.
+type Mender interface {
+	// PacketSamples is how many samples a packet decodes to.
+	PacketSamples() int64
+}
+
 // Releaser is optionally implemented by decoders and encoders that hold
 // pooled scratch buffers. Release returns them to the pool; the codec
 // must not be used afterward. format.Media calls it on Close, so codecs

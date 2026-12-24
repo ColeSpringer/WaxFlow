@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/colespringer/waxflow/container"
 	"github.com/colespringer/waxflow/container/internal/apev2"
 	"github.com/colespringer/waxflow/container/internal/srcwin"
 	"github.com/colespringer/waxflow/container/internal/trailer"
@@ -19,15 +20,29 @@ import (
 // what this package does not read.
 type Says = map[string][]string
 
-// tally counts the joined streams that hold tags nothing reads. A reader of the
-// file takes the ID3v2 tag it opens with (front), or, where it opens with none,
-// the APEv2 and ID3v1 tags it ends with (back).
+// MaxStreams bounds the streams a tally lists. What the joints past it open is
+// the last one's.
+const MaxStreams = 1 << 12
+
+// Part is one of a run's streams as the joints taken tell them apart: where its
+// bytes begin in the source, its owner's number for its first frame, and whether
+// it holds tags nothing reads (container.JoinedStream.Unread).
+type Part struct {
+	At, Frame int64
+	Unread    bool
+}
+
+// tally lists the joined streams and says which hold tags nothing reads. A
+// reader of the file takes the ID3v2 tag it opens with (front), or, where it
+// opens with none, the APEv2 and ID3v1 tags it ends with (back).
 type tally struct {
 	front, back Says
-	joints      int
-	unread      int // of the streams in front of the newest
-	// opens says that the newest stream is one of them by the ID3v2 tag it opens
-	// with, and last that it is one where the run ends with it.
+	// parts is nil until a joint is taken. The newest's Unread waits for the
+	// next joint or the run's end; full says it is not listed (MaxStreams).
+	parts []Part
+	full  bool
+	// opens says that the newest stream is unread by the ID3v2 tag it opens
+	// with, and last that it is where the run ends with it.
 	opens, last bool
 }
 
@@ -44,20 +59,26 @@ func (t *tally) Back(ape map[string][]string, v1 []byte) {
 	t.back = both(speaking(ape), id3v1Says(v1))
 }
 
-// Took counts a joint the run went on behind, whose tags say closes of the file
-// in front and opens of the one behind (Result).
-func (t *tally) Took(closes, opens Says) {
-	switch {
-	case t.joints == 0 && t.front != nil:
-		// The first file's own closing tag stands where the whole was tagged
-		// over its opening one.
-		if closes != nil && apart(t.front, closes) {
-			t.unread++
+// Took lists the stream behind a joint the run went on past, its bytes from at
+// on (Result.Split) and its first frame number frame. The joint's tags say
+// closes of the file in front and opens of the one behind (Result).
+func (t *tally) Took(closes, opens Says, at, frame int64) {
+	unread := closes != nil || t.opens
+	if t.parts == nil {
+		t.parts = []Part{{}}
+		if t.front != nil {
+			// The first file's own closing tag stands where the whole was
+			// tagged over its opening one.
+			unread = closes != nil && apart(t.front, closes)
 		}
-	case closes != nil || t.opens:
-		t.unread++
 	}
-	t.joints, t.opens = t.joints+1, opens != nil
+	if !t.full {
+		t.parts[len(t.parts)-1].Unread = unread
+		if t.full = len(t.parts) == MaxStreams; !t.full {
+			t.parts = append(t.parts, Part{At: at, Frame: frame})
+		}
+	}
+	t.opens = opens != nil
 	switch {
 	case t.back == nil:
 		t.last = t.opens
@@ -70,14 +91,79 @@ func (t *tally) Took(closes, opens Says) {
 	}
 }
 
-// Unread is how many streams hold tags nothing reads, as far as the joints
-// taken go (container.JoinedTags). ended says that the newest stream is the
-// run's last, whose the tags at the end of the file are.
-func (t *tally) Unread(ended bool) int {
-	if ended && t.last || !ended && t.opens {
-		return t.unread + 1
+// Streams is the run's streams as far as the joints taken go, nil while none is.
+// ended says that the newest is the run's last, whose the tags at the end of the
+// file are. The slice is the tally's own, good until the next joint.
+func (t *tally) Streams(ended bool) []Part {
+	if t.parts != nil && !t.full {
+		t.parts[len(t.parts)-1].Unread = ended && t.last || !ended && t.opens
 	}
-	return t.unread
+	return t.parts
+}
+
+// List is parts as container.Joined lists them, those the track plays any of.
+// start places a stream's first frame on the track's timeline, and at maps a
+// source offset to the file's. end is the file's size once the run has ended, -1
+// before. total is the track's length, -1 while nothing states it: a head's count
+// can end the track in front of streams the run holds.
+func List(parts []Part, start func(frame int64) int64, at func(off int64) int64, end, total int64) []container.JoinedStream {
+	if len(parts) == 0 {
+		return nil
+	}
+	starts := func(i int) int64 {
+		n := start(parts[i].Frame)
+		if total >= 0 {
+			n = min(n, total)
+		}
+		return n
+	}
+	out := make([]container.JoinedStream, 0, len(parts))
+	next := starts(0)
+	for i, p := range parts {
+		s := container.JoinedStream{Start: next, Samples: -1, End: end, Unread: p.Unread}
+		if i > 0 { // the first begins with the file, whatever tags lie there
+			s.Offset = at(p.At)
+		}
+		if i+1 < len(parts) {
+			next = starts(i + 1)
+			s.Samples, s.End = next-s.Start, at(parts[i+1].At)
+		} else if end >= 0 {
+			s.Samples = total - s.Start
+		}
+		if s.Samples != 0 && s.Start != total {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Listed is a run's list as its owner hands it out: built again once a joint is
+// taken, the newest stream's tags are settled or the run's end is met, and the
+// same slice until then.
+type Listed struct {
+	list []container.JoinedStream
+	of   listedOf
+}
+
+// listedOf is what a list was built of: how many parts, whether the newest was
+// unread, and whether the run had ended.
+type listedOf struct {
+	parts        int
+	unread, done bool
+}
+
+// Of is the List of parts. done says the run has ended, and extent answers for
+// List's end and total.
+func (l *Listed) Of(parts []Part, done bool, start func(frame int64) int64, at func(off int64) int64, extent func() (end, total int64)) []container.JoinedStream {
+	of := listedOf{parts: len(parts), done: done}
+	if len(parts) > 0 {
+		of.unread = parts[len(parts)-1].Unread
+	}
+	if of != l.of {
+		end, total := extent()
+		l.list, l.of = List(parts, start, at, end, total), of
+	}
+	return l.list
 }
 
 // speaking is tags where they say something of a recording, else nil. An ID3v1

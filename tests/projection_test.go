@@ -220,6 +220,53 @@ func TestProjectionMissIsSourceDamage(t *testing.T) {
 	}
 }
 
+// TestAResampledRunFromASampleStatesWhatItWrites: past a seek the resampler keeps
+// the source's grid, so a run from inside a source writes the whole output less
+// what lies ahead of its start, which can be a sample fewer than the length of
+// what is left. The header a pipe takes and the plan both say so: one that states
+// a sample more fails a FLAC or WAV run at its end, and an MP3 says it holds it.
+func TestAResampledRunFromASampleStatesWhatItWrites(t *testing.T) {
+	raw, err := os.ReadFile(repoPath("testdata", "sine-s16.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := container.BytesSource(raw)
+	track := probeTrack(t, raw, "wav")
+	const total, rate = 2205, 44100
+	if track.Samples != total || track.Fmt.Rate != rate {
+		t.Fatalf("the fixture holds %d samples at %d Hz; this test is written to %d at %d", track.Samples, track.Fmt.Rate, total, rate)
+	}
+	e := waxflow.New()
+	for _, to := range []int64{48000, 32000, 22050, 96000} {
+		at := func(sample int64) int64 { return (sample*to + rate - 1) / rate } // the first output sample at or past it
+		for _, from := range []int64{0, 1, 146, 147, 1000, 1001, 1002, 1003, total - 1, total, total + 5} {
+			want := at(total) - at(min(from, total))
+			for _, out := range []string{"wav", "flac", "mp3"} {
+				if out == "mp3" && (to == 96000 || want == 0) {
+					continue // no such rate, and no frame to state a length in front of
+				}
+				opts := waxflow.TranscodeOptions{Format: out, Rate: int(to), FromSample: from}
+				plan, err := e.PlanTranscode(track, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if plan.Samples != want {
+					t.Errorf("from %d to %s at %d Hz: the plan projects %d samples, want %d", from, out, to, plan.Samples, want)
+				}
+				var buf bytes.Buffer
+				res, err := e.Transcode(context.Background(), src, "wav", &buf, opts)
+				if err != nil {
+					t.Errorf("from %d to %s at %d Hz, to a pipe: %v", from, out, to, err)
+					continue
+				}
+				if got := probeTrack(t, buf.Bytes(), out).Samples; res.Samples != want || got != want {
+					t.Errorf("from %d to %s at %d Hz: %d samples written, the header says %d; want %d", from, out, to, res.Samples, got, want)
+				}
+			}
+		}
+	}
+}
+
 // TestTruncatedXingMP3ToAPipe is the deferred entry's own shape, end to end on
 // a real file: an MP3 whose Xing header counts 22050 samples, cut short so the
 // frames hold fewer, transcoded to a destination that cannot be patched.

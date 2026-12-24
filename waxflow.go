@@ -33,6 +33,7 @@ import (
 	"github.com/colespringer/waxflow/container/riff"
 	"github.com/colespringer/waxflow/container/wv"
 	"github.com/colespringer/waxflow/dsp"
+	"github.com/colespringer/waxflow/dsp/resample"
 	"github.com/colespringer/waxflow/format"
 	"github.com/colespringer/waxflow/internal/muxseek"
 	"github.com/colespringer/waxflow/waxerr"
@@ -178,9 +179,18 @@ type TranscodeResult struct {
 	// does not play on from its track (format.Info.Unplayed), so the output
 	// lacks what they hold.
 	UnplayedBytes int64
-	// JoinedTags counts the streams joined into the source whose tags nothing
-	// reads (format.Info.JoinedTags), so the output lacks them.
-	JoinedTags int
+	// Joined lists the streams joined into the source that the output's audio
+	// is of (format.Info.Joined), where the output plays them, at Format.Rate.
+	Joined []container.JoinedStream
+}
+
+// JoinedTags counts the streams of Joined whose tags nothing reads, so the
+// output lacks them.
+func (r *TranscodeResult) JoinedTags() int {
+	if r == nil {
+		return 0
+	}
+	return container.UnreadJoined(r.Joined)
 }
 
 // LossNote returns the one warning line LostSamples and TruncatedSamples
@@ -326,10 +336,6 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 			srcTrack = med.Info().Default()
 		}
 	}
-	srcSamples := srcTrack.Samples
-	if srcSamples >= 0 {
-		srcSamples = max(0, srcSamples-landed)
-	}
 	// Where this run's read begins: a caller's Media may have been read
 	// already, and the seek and walk above deliver nothing.
 	lostBefore := med.Info().Lost
@@ -355,7 +361,10 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 	// count the source could confirm projects only once confirmed, and one it
 	// cannot confirm projects as declared. An advisory total projects nothing
 	// (-1).
-	projected := srcSamples
+	l, m := chain.Ratio()
+	// Progress keeps the headers' estimate, which promises nothing.
+	progressTotal := outputFrom(landed, srcTrack.Samples, l, m)
+	projected := progressTotal
 	if projectedLength(srcTrack, med, patchable) < 0 {
 		projected = -1
 	}
@@ -363,11 +372,9 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 		Codec:       row.codecID,
 		CodecConfig: enc.CodecConfig(),
 		Fmt:         f,
-		Samples:     chain.OutputSamples(projected),
+		Samples:     projected,
 		Default:     true,
 	}
-	// Progress keeps the headers' estimate, which promises nothing.
-	progressTotal := chain.OutputSamples(srcSamples)
 	// Encoders with priming declare it; muxers that can signal it (the fMP4
 	// edit list) read it from the track, and the trailer restates it at End.
 	if d, ok := enc.(interface{ Delay() int }); ok {
@@ -426,14 +433,17 @@ func (e *Engine) TranscodeMedia(ctx context.Context, med format.Media, dst io.Wr
 	clipped, truePeak := chain.Clipped(), chain.TruePeak()
 	e.log.Debug("transcode finished", "samples", trailer.Samples, "clipped", clipped, "truePeak", truePeak)
 	found := med.Info()
-	l, m := chain.Ratio()
+	// Placed before it is cut to the run: past a seek the chain keeps the
+	// source's grid.
+	from := chain.OutputSamples(landed)
+	joined := container.JoinedWithin(joinedThrough(chain, found.Joined), from, from+trailer.Samples)
 	return &TranscodeResult{Samples: trailer.Samples, Format: f, Container: containerName,
 		ClippedSamples: clipped, TruePeak: truePeak, Quantized: chain.Quantized(),
 		InputWarnings:    slices.Clone(found.Warnings),
 		LostSamples:      rescale(found.Lost-lostBefore, l, m),
 		TruncatedSamples: rescale(found.Truncated, l, m),
 		UnplayedBytes:    found.Unplayed,
-		JoinedTags:       found.JoinedTags}, nil
+		Joined:           joined}, nil
 }
 
 // lengthWalker is the deferred walk both domains expose under the same two
@@ -479,6 +489,17 @@ func projectedLength(t container.Track, src any, patchable bool) int64 {
 		return -1
 	}
 	return t.Samples
+}
+
+// outputFrom is how many samples a run from sample from of a source of total
+// writes at a rate change of l/m (dsp.Chain.Ratio). The resampler keeps the
+// source's grid past a seek, so it is the whole output less what lies ahead of
+// from, not the output of what is left. An unknown total stays unknown.
+func outputFrom(from, total int64, l, m int) int64 {
+	if total < 0 {
+		return -1
+	}
+	return resample.OutputLen(total, m, l) - resample.OutputLen(min(from, total), m, l)
 }
 
 // missedProjection reclassifies a muxer's End failure on an unpatchable dst
@@ -723,14 +744,7 @@ func (e *Engine) PlanTranscode(track container.Track, opts TranscodeOptions) (*T
 	if track.LinkWidthsDiffer && core.format.Channels != track.Fmt.Channels {
 		return nil, chainRefusal(track.Fmt.Channels, core.format.Channels)
 	}
-	remaining := track.Samples
-	if remaining >= 0 {
-		remaining = max(0, remaining-opts.FromSample)
-	}
-	samples := remaining
-	if samples >= 0 {
-		samples = (samples*int64(core.l) + int64(core.m) - 1) / int64(core.m)
-	}
+	samples := outputFrom(opts.FromSample, track.Samples, core.l, core.m)
 	// A lossy target rate overrides the per-sample derivation PCM uses.
 	// Unconstrained VBR and lossless report both 0, leaving size and rate
 	// unknown.

@@ -436,7 +436,7 @@ func (r *run) encode(dst io.Writer) (*waxflow.TranscodeResult, error) {
 	}
 	r.noteInput(res.InputWarnings)
 	if !r.req.NoMetadata && r.req.Mapper != nil {
-		noteJoinedTags(res.JoinedTags, r.note)
+		noteJoinedTags(res.JoinedTags(), r.note)
 	}
 	return res, nil
 }
